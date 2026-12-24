@@ -10,17 +10,17 @@ A few short programs that show what is different about qdx. Each one is compiled
 A test sits right after the function it checks and is compiled with every build. Moving or deleting the function takes its tests along, and since qdx has no comments, the tests are also its documentation.
 
 ```qdx
-record roll { a: i64, b: i64 }
+record Roll { a: i64, b: i64 }
 
-fn score(self: roll) -> i64 {
+fn score(self: Roll) -> i64 {
   let sum = self.a + self.b;
   if self.a == self.b { sum * 2 } else { sum }
 }
-test doubles_count_twice { roll(a: 6, b: 6).score() == 24 }
-test others_count_once { roll(a: 2, b: 5).score() == 7 }
+test doubles_count_twice { Roll(a: 6, b: 6).score() == 24 }
+test others_count_once { Roll(a: 2, b: 5).score() == 7 }
 
 fn main() -> i64 {
-  let r = roll(a: 3, b: 3);
+  let r = Roll(a: 3, b: 3);
   print("scored {}", r.score())
 }
 ```
@@ -31,14 +31,14 @@ scored 12
 
 ## Errors are values
 
-A function that can fail returns a `result`. Writing `?` after a call returns early with its error, and when the outer error type has a case that holds the inner one, `?` puts the error in that case. Nothing is thrown.
+A function that can fail returns a `Result`. Writing `?` after a call returns early with its error, and when the outer error type has a case that holds the inner one, `?` puts the error in that case. Nothing is thrown.
 
 ```qdx
-union port_error { parse(error: parse_error), zero() }
+union PortError { Parse(error: ParseError), Zero() }
 
-fn port(text: string) -> result[i64, port_error] {
+fn port(text: string) -> Result[i64, PortError] {
   let n = text.parse()?;
-  if n > 0 { ok(value: n) } else { err(error: zero()) }
+  if n > 0 { Ok(value: n) } else { Err(error: Zero()) }
 }
 
 fn main() -> i64 {
@@ -49,9 +49,9 @@ fn main() -> i64 {
 ```
 
 ```output
-ok(value: 8080)
-err(error: zero())
-err(error: parse(error: invalid_digit(at: 2)))
+Ok(value: 8080)
+Err(error: Zero())
+Err(error: Parse(error: InvalidDigit(at: 2)))
 ```
 
 ## Names carry their address
@@ -106,12 +106,12 @@ fn main() -> i64 { greet("qdx") }
 A `match` covers every case of a union and has no catch-all arm, so adding a case to a union makes the compiler point at each `match` that does not handle it yet.
 
 ```qdx
-union light { red(), amber(), green() }
+union Light { Red(), Amber(), Green() }
 
-fn next(self: light) -> light {
+fn next(self: Light) -> Light {
   match self {
-    red() => green(),
-    green() => amber()
+    Red() => Green(),
+    Green() => Amber()
   }
 }
 
@@ -119,5 +119,5 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-4:3: error: match on 'light' is missing: amber
+4:3: error: match on 'Light' is missing: Amber
 ```

@@ -15,18 +15,18 @@ In `std/text/string/`, for the type [`string`]({{< relref "/language/types#text"
 | `s.is_boundary(at: i64)` | `bool` | Whether `at` is between two characters of `s`, or at either end. | |
 | `s.char_at(at: i64)` | `char` | The character that starts at `at`. | |
 | `s.char_end(at: i64)` | `i64` | The position after the character that starts at `at`. | |
-| `s.chars()` | `vec[char]` | Every character in order. | Grows with `s`. |
+| `s.chars()` | `Vec[char]` | Every character in order. | Grows with `s`. |
 | `s.starts_at(part: string, at: i64)` | `bool` | Whether `part` appears in `s` at position `at`. | |
 | `s.starts_with(start: string)` | `bool` | Whether `s` starts with `start`. | |
 | `s.ends_with(ending: string)` | `bool` | Whether `s` ends with `ending`. | |
 | `s.contains(part: string)` | `bool` | Whether `part` appears anywhere in `s`. | As `index_of`. |
-| `s.index_of(part: string, from: i64)` | `option[i64]` | The first position of `part` at or after `from`, or `none()`. | Up to the length of `s` times the length of `part`. |
-| `s.split(separator: string)` | `list[string]` | The pieces of `s` between separators, one more than there are separators. Stops if `separator` is empty. | As `index_of`, and a copy of each piece. |
-| `s.lines()` | `list[string]` | `s` split at each line end. A line end at the very end adds no empty item. | A copy of each line. |
+| `s.index_of(part: string, from: i64)` | `Option[i64]` | The first position of `part` at or after `from`, or `None()`. | Up to the length of `s` times the length of `part`. |
+| `s.split(separator: string)` | `List[string]` | The pieces of `s` between separators, one more than there are separators. Stops if `separator` is empty. | As `index_of`, and a copy of each piece. |
+| `s.lines()` | `List[string]` | `s` split at each line end. A line end at the very end adds no empty item. | A copy of each line. |
 | `s.trim()` | `string` | `s` without ASCII white space at its ends, which is the space and the five characters from `\t` to `\x0d`. | Copies the rest. |
 | `s.replace(old: string, new: string)` | `string` | `s` with every `old` changed to `new`, from left to right. Stops if `old` is empty. | As `split`, and a copy. |
 | `s.ascii_lower()`, `s.ascii_upper()` | `string` | `s` with the case of its ASCII letters changed. Every other character stays as it is. | Copies `s`. |
-| `b.to_string()` | `result[string, utf8_error]` | The bytes `b` as a string, or `invalid_utf8(at: i64)` with the first position that belongs to no character. | Reads `b`, 32 bytes at a time while they are ASCII, and copies nothing. |
+| `b.to_string()` | `Result[string, Utf8Error]` | The bytes `b` as a string, or `InvalidUtf8(at: i64)` with the first position that belongs to no character. | Reads `b`, 32 bytes at a time while they are ASCII, and copies nothing. |
 
 `s.quote()`, in `std/fmt/`, is `s` as a string literal. It leaves characters beyond ASCII as they are and writes a control character as `\u{...}`. `join`, on the [collections page]({{< relref "/library/collections" >}}), makes one string of a list of them, and `parse` and `to_text`, on the [bytes page]({{< relref "/library/bytes#integers" >}}), go between text and numbers.
 
@@ -52,11 +52,11 @@ fn main() -> i64 {
 split: ["name=Zoë", "  age=31"]
 contains: true
 lines: ["one", "two"]
-index_of: some(value: 17)
+index_of: Some(value: 17)
 replaced: name: Zoë;  age: 31
 ascii_upper: ZOë
-chars: vec['Z', 'o', 'ë']
-to_string: err(error: invalid_utf8(at: 2))
+chars: Vec['Z', 'o', 'ë']
+to_string: Err(error: InvalidUtf8(at: 2))
 ```
 
 Two strings are equal when their bytes are, so two that look alike can differ, as `é` written as one character and as an `e` followed by an accent. Upper and lower case beyond ASCII would need the tables of Unicode, which the library does not hold.
@@ -68,7 +68,7 @@ In `std/text/char/`, for the type `char`. `u32(c)` gives a character's number, a
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `c.to_string()` | `string` | The text of the character `c`, which takes one to four bytes. |
-| `code.to_char()` | `option[char]` | The character with the `u32` number `code`, or `none()` for a surrogate and for a number above `0x10FFFF`. |
+| `code.to_char()` | `Option[char]` | The character with the `u32` number `code`, or `None()` for a surrogate and for a number above `0x10FFFF`. |
 
 ```qdx
 fn main() -> i64 {

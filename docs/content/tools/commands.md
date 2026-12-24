@@ -128,7 +128,7 @@ A report's size depends on what differs, not on how large the values are. The sh
 
   ```text
   FAIL game/route.qdx:11:1 square nested_parts_give_their_path
-    claim: square() == route(name: "sq", points: [point(x: 0, y: 0), point(x: 1, y: 1)])
+    claim: square() == Route(name: "sq", points: [Point(x: 0, y: 0), Point(x: 1, y: 1)])
     differs at .points[1].y: left 0, right 1
   ```
 

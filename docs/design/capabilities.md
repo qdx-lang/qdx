@@ -14,9 +14,9 @@ A function that uses anything outside, directly or through what it calls, says s
 
 ```qdx
 #[fs.read, net.connect]
-pub fn sync(path: &string) -> result[(), sync_error]
+pub fn sync(path: &string) -> Result[(), sync_error]
 
-fn total(prices: &vec[i64]) -> i64
+fn total(prices: &Vec[i64]) -> i64
 ```
 
 - A missing word and one that is not needed are both refused. The error lists every function to change, each with its finished line.
@@ -29,7 +29,7 @@ About 500 of the 6,730 functions in the repository need a line, by a count on 23
 
 ### Closures
 
-A closure's permission counts for the function that writes the closure, so `fold` and `map` need no line. Of about 5,100 closures in the repository 32 use anything outside.
+A closure's permission counts for the function that writes the closure, so `fold` and `Map` need no line. Of about 5,100 closures in the repository 32 use anything outside.
 
 - `join` refuses a closure that uses a permission. A function that passes a closure on to `join` has to say so in its own signature, and how that is written is open.
 - A stored `dyn` closure that uses one says it in its type, so it cannot be hidden in a record. How that is written is open.
@@ -129,7 +129,7 @@ Not needed now. Until it exists, never return such memory as a plain `pointer`.
 
 ## Raw memory
 
-A typed block that knows its size, such as `buffer[T]`, would let `vec` and `map` use checked reads and writes instead of `raw_` functions. The optimizer removes the checks it can prove. Only the allocator and a few OS structures would then need `raw_` and `pointer`.
+A typed block that knows its size, such as `Buffer[T]`, would let `Vec` and `Map` use checked reads and writes instead of `raw_` functions. The optimizer removes the checks it can prove. Only the allocator and a few OS structures would then need `raw_` and `pointer`.
 
 A test build can also check every remaining `raw_` read and write against the live blocks, which catches out-of-bounds and use-after-free on the paths the tests run. No compiler can prove this for every input.
 
@@ -155,5 +155,5 @@ The full classification of all 37 raw functions, 76 Linux calls and 31 Windows f
 
 1. After ownership, typed `extern` with `call`, and a separate type for each kind of handle.
 2. After the manifest, `permissions` and `extern` in `qdx.json`, and `#[...]` in place of `io` and `arguments` everywhere in one change.
-3. `buffer[T]` in `vec` and `map`.
+3. `Buffer[T]` in `Vec` and `Map`.
 4. `volatile[T]`, with the first library that needs it.

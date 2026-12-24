@@ -29,5 +29,5 @@ Recorded at `67b8b7da`. Re-run `qdx bench` to refresh.
 
 ## Notes
 
-- Measures scalar `f64` and packed `f32` (`vec[f32]`, 4 bytes per element) dot products and a register-resident `f64` Horner polynomial loop (`0` memory ops, `0 B` heap).
+- Measures scalar `f64` and packed `f32` (`Vec[f32]`, 4 bytes per element) dot products and a register-resident `f64` Horner polynomial loop (`0` memory ops, `0 B` heap).
 - Values stay in XMM registers across the tail-recursive loop with hardware MXCSR checks for NaN and infinity.

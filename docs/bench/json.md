@@ -18,5 +18,5 @@ Recorded at `67b8b7da`. Re-run `qdx bench` to refresh.
 
 ## Notes
 
-- Encodes, parses to `json` DOM, and decodes `vec[item]` records (`i64`, `string`, `bool`, `f64`, `list[string]`) using `std/encoding/json`.
+- Encodes, parses to a tree of `Json`, and decodes `Vec[Item]` records (`i64`, `string`, `bool`, `f64`, `List[string]`) using `std/encoding/json`.
 - Highlights high per-item call counts (~746 calls/item encode, ~1,048 calls/item decode) and ~7.5x DOM memory ratio as targets for future `std/encoding/json` optimisation.

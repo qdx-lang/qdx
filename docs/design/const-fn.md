@@ -15,10 +15,10 @@ The evaluator's fallback makes it worse. A condition it cannot decide at the top
 A function written `const fn` makes its body part of its interface, as a `pub const` makes its value part of its interface today. A refusal reads only constants, `const` parameters, reflection forms and calls to `const fn`.
 
 ```qdx
-pub const fn unwrap_or[T](self: option[T], fallback: T) -> T {
+pub const fn unwrap_or[T](self: Option[T], fallback: T) -> T {
   match self {
-    some(value) => value,
-    none() => fallback
+    Some(value) => value,
+    None() => fallback
   }
 }
 ```

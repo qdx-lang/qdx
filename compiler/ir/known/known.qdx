@@ -2,197 +2,197 @@ const known_mark = "%known"
 
 const cap_param_mark = "%kcap"
 
-record pass_edge { from: i64, to_label: string, to_index: i64 }
+record PassEdge { from: i64, to_label: string, to_index: i64 }
 
-record param_facts { called: list[i64], escaped: list[i64], passes: list[pass_edge] }
+record ParamFacts { called: List[i64], escaped: List[i64], passes: List[PassEdge] }
 
-record func_facts { label: string, params: list[string], facts: param_facts, rebound: list[string] }
+record FuncFacts { label: string, params: List[string], facts: ParamFacts, rebound: List[string] }
 
-union known_kind {
-  kk_fn(target: string),
-  kk_closure(target: string, cap_count: i64)
+union KnownKind {
+  KkFn(target: string),
+  KkClosure(target: string, cap_count: i64)
 }
 
-record known_arg { index: i64, kind: known_kind }
+record KnownArg { index: i64, kind: KnownKind }
 
-record local_closure { target: string, caps: list[atom@compiler/ir/tree] }
+record LocalClosure { target: string, caps: List[Atom@compiler/ir/tree] }
 
-record copy_request { key: string, label: string, known: list[known_arg] }
+record CopyRequest { key: string, label: string, known: List[KnownArg] }
 
-record known_settling { table: ordered_map@std/collections/ordered_map[string, list[i64]], changed: bool }
+record KnownSettling { table: OrderedMap@std/collections/ordered_map[string, List[i64]], changed: bool }
 
-record known_rules { callable: ordered_map@std/collections/ordered_map[string, list[i64]], unboxable: ordered_map@std/collections/ordered_map[string, list[i64]] }
+record KnownRules { callable: OrderedMap@std/collections/ordered_map[string, List[i64]], unboxable: OrderedMap@std/collections/ordered_map[string, List[i64]] }
 
-fn index_in(self: list[string], name: string, at: i64) -> i64 {
+fn index_in(self: List[string], name: string, at: i64) -> i64 {
   match self {
-    nil() => -1,
-    cons(head, tail) => if head == name { at } else { tail.index_in(name, at + 1) }
+    Nil() => -1,
+    Cons(head, tail) => if head == name { at } else { tail.index_in(name, at + 1) }
   }
 }
 
-fn passes_of(self: list[atom@compiler/ir/tree], params: list[string], label: string, index: i64, acc: list[pass_edge]) -> list[pass_edge] {
+fn passes_of(self: List[Atom@compiler/ir/tree], params: List[string], label: string, index: i64, acc: List[PassEdge]) -> List[PassEdge] {
   match self {
-    nil() => acc,
-    cons(head, tail) => tail.passes_of(params, label, index + 1, match head.kind {
-      a_var(name) => {
+    Nil() => acc,
+    Cons(head, tail) => tail.passes_of(params, label, index + 1, match head.kind {
+      AVar(name) => {
         let from = params.index_in(name, 0);
-        if from < 0 { acc } else { cons(head: pass_edge(from: from, to_label: label, to_index: index), tail: acc) }
+        if from < 0 { acc } else { Cons(head: PassEdge(from: from, to_label: label, to_index: index), tail: acc) }
       },
-      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => acc
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => acc
     })
   }
 }
 
-fn facts_in(self, params: list[string], facts: param_facts) -> param_facts derived {
-  self.fold_fields(facts, |s, field| { if type_holds[field.type, atom@compiler/ir/tree]() { field.value.facts_in(params, s) } else { s } })
+fn facts_in(self, params: List[string], facts: ParamFacts) -> ParamFacts derived {
+  self.fold_fields(facts, |s, field| { if type_holds[field.type, Atom@compiler/ir/tree]() { field.value.facts_in(params, s) } else { s } })
 }
 
-fn facts_in(self: atom@compiler/ir/tree, params: list[string], facts: param_facts) -> param_facts {
+fn facts_in(self: Atom@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
   match self.kind {
-    a_var(name) => {
+    AVar(name) => {
       let idx = params.index_in(name, 0);
-      if idx < 0 or facts.escaped.contains(idx) { facts } else { let mut updated = facts; updated.escaped = cons(head: idx, tail: facts.escaped); updated }
+      if idx < 0 or facts.escaped.contains(idx) { facts } else { let mut updated = facts; updated.escaped = Cons(head: idx, tail: facts.escaped); updated }
     },
-    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => facts
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => facts
   }
 }
 
-fn facts_in(self: value@compiler/ir/tree, params: list[string], facts: param_facts) -> param_facts {
+fn facts_in(self: Value@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
   match self.kind {
-    v_call(name, type_args, args) =>
+    VCall(name, type_args, args) =>
       { let mut updated = facts; updated.passes = args.passes_of(params, name.call_label@compiler/ir/tree(type_args), 0, facts.passes); updated },
-    v_call_indirect(callee, args, _) => {
+    VCallIndirect(callee, args, _) => {
       let with_args = args.facts_in(params, facts);
       match callee.kind {
-        a_var(name) => {
+        AVar(name) => {
           let index = params.index_in(name, 0);
-          if index < 0 { with_args } else { let mut updated = with_args; updated.called = cons(head: index, tail: with_args.called); updated }
+          if index < 0 { with_args } else { let mut updated = with_args; updated.called = Cons(head: index, tail: with_args.called); updated }
         },
-        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => with_args
+        AInt(_) | ABool(_) | ABytes(_) | AFn(_) => with_args
       }
     },
     others => derived self.facts_in(params, facts)
   }
 }
 
-fn funcs_facts(self: list[ir_func@compiler/ir/tree]) -> list[func_facts] {
+fn funcs_facts(self: List[IrFunc@compiler/ir/tree]) -> List[FuncFacts] {
   match self {
-    nil() => [],
-    cons(head, tail) => cons(head: func_facts(label: head.name, params: head.params,
-      facts: head.body.facts_in(head.params, param_facts(called: [], escaped: [], passes: [])),
+    Nil() => [],
+    Cons(head, tail) => Cons(head: FuncFacts(label: head.name, params: head.params,
+      facts: head.body.facts_in(head.params, ParamFacts(called: [], escaped: [], passes: [])),
       rebound: head.body.names_bound@compiler/ir/tree([])), tail: tail.funcs_facts())
   }
 }
 
-fn unbound_indices(self: list[i64], params: list[string], rebound: list[string]) -> list[i64] {
+fn unbound_indices(self: List[i64], params: List[string], rebound: List[string]) -> List[i64] {
   match self {
-    nil() => [],
-    cons(head, tail) =>
+    Nil() => [],
+    Cons(head, tail) =>
       if rebound.contains(params.name_at(head)) { tail.unbound_indices(params, rebound) }
-      else { cons(head: head, tail: tail.unbound_indices(params, rebound)) }
+      else { Cons(head: head, tail: tail.unbound_indices(params, rebound)) }
   }
 }
 
-fn rebound_indices(self: list[string], rebound: list[string], index: i64, acc: list[i64]) -> list[i64] {
+fn rebound_indices(self: List[string], rebound: List[string], index: i64, acc: List[i64]) -> List[i64] {
   match self {
-    nil() => acc,
-    cons(head, tail) => tail.rebound_indices(rebound, index + 1,
-      if rebound.contains(head) and not acc.contains(index) { cons(head: index, tail: acc) } else { acc })
+    Nil() => acc,
+    Cons(head, tail) => tail.rebound_indices(rebound, index + 1,
+      if rebound.contains(head) and not acc.contains(index) { Cons(head: index, tail: acc) } else { acc })
   }
 }
 
-fn name_at(self: list[string], index: i64) -> string {
+fn name_at(self: List[string], index: i64) -> string {
   match self {
-    nil() => "",
-    cons(head, tail) => if index == 0 { head } else { tail.name_at(index - 1) }
+    Nil() => "",
+    Cons(head, tail) => if index == 0 { head } else { tail.name_at(index - 1) }
   }
 }
 
-fn call_table(self: list[func_facts], table: ordered_map@std/collections/ordered_map[string, list[i64]]) -> ordered_map@std/collections/ordered_map[string, list[i64]] {
+fn call_table(self: List[FuncFacts], table: OrderedMap@std/collections/ordered_map[string, List[i64]]) -> OrderedMap@std/collections/ordered_map[string, List[i64]] {
   match self {
-    nil() => table,
-    cons(head, tail) => tail.call_table(
+    Nil() => table,
+    Cons(head, tail) => tail.call_table(
       table.with_entry(head.label, head.facts.called.unbound_indices(head.params, head.rebound)))
   }
 }
 
-fn escape_table(self: list[func_facts], table: ordered_map@std/collections/ordered_map[string, list[i64]]) -> ordered_map@std/collections/ordered_map[string, list[i64]] {
+fn escape_table(self: List[FuncFacts], table: OrderedMap@std/collections/ordered_map[string, List[i64]]) -> OrderedMap@std/collections/ordered_map[string, List[i64]] {
   match self {
-    nil() => table,
-    cons(head, tail) => tail.escape_table(
+    Nil() => table,
+    Cons(head, tail) => tail.escape_table(
       table.with_entry(head.label, head.params.rebound_indices(head.rebound, 0, head.facts.escaped)))
   }
 }
 
-fn index_in_table(self: ordered_map@std/collections/ordered_map[string, list[i64]], label: string, index: i64) -> bool {
+fn index_in_table(self: OrderedMap@std/collections/ordered_map[string, List[i64]], label: string, index: i64) -> bool {
   match self.value_of(label) {
-    some(indices) => indices.contains(index),
-    none() => false
+    Some(indices) => indices.contains(index),
+    None() => false
   }
 }
 
-fn settle_callable_edges(self: list[pass_edge], f: func_facts, s: known_settling) -> known_settling {
+fn settle_callable_edges(self: List[PassEdge], f: FuncFacts, s: KnownSettling) -> KnownSettling {
   match self {
-    nil() => s,
-    cons(head, tail) => tail.settle_callable_edges(f,
+    Nil() => s,
+    Cons(head, tail) => tail.settle_callable_edges(f,
       if s.table.index_in_table(head.to_label, head.to_index) and not s.table.index_in_table(f.label, head.from)
         and not f.rebound.contains(f.params.name_at(head.from)) {
-        known_settling(table: s.table.with_entry(f.label, cons(head: head.from,
+        KnownSettling(table: s.table.with_entry(f.label, Cons(head: head.from,
           tail: s.table.value_of(f.label).unwrap_or([]))), changed: true)
       } else { s })
   }
 }
 
-fn settle_callable_round(self: list[func_facts], s: known_settling) -> known_settling {
+fn settle_callable_round(self: List[FuncFacts], s: KnownSettling) -> KnownSettling {
   match self {
-    nil() => s,
-    cons(head, tail) => tail.settle_callable_round(head.facts.passes.settle_callable_edges(head, s))
+    Nil() => s,
+    Cons(head, tail) => tail.settle_callable_round(head.facts.passes.settle_callable_edges(head, s))
   }
 }
 
-fn settle_callable(self: list[func_facts], callable: ordered_map@std/collections/ordered_map[string, list[i64]]) -> ordered_map@std/collections/ordered_map[string, list[i64]] {
-  let round = self.settle_callable_round(known_settling(table: callable, changed: false));
+fn settle_callable(self: List[FuncFacts], callable: OrderedMap@std/collections/ordered_map[string, List[i64]]) -> OrderedMap@std/collections/ordered_map[string, List[i64]] {
+  let round = self.settle_callable_round(KnownSettling(table: callable, changed: false));
   if round.changed { self.settle_callable(round.table) } else { round.table }
 }
 
-fn settle_escape_edges(self: list[pass_edge], f: func_facts, s: known_settling) -> known_settling {
+fn settle_escape_edges(self: List[PassEdge], f: FuncFacts, s: KnownSettling) -> KnownSettling {
   match self {
-    nil() => s,
-    cons(head, tail) => tail.settle_escape_edges(f,
+    Nil() => s,
+    Cons(head, tail) => tail.settle_escape_edges(f,
       if (not s.table.contains(head.to_label) or s.table.index_in_table(head.to_label, head.to_index))
         and not s.table.index_in_table(f.label, head.from) {
-        known_settling(table: s.table.with_entry(f.label, cons(head: head.from,
+        KnownSettling(table: s.table.with_entry(f.label, Cons(head: head.from,
           tail: s.table.value_of(f.label).unwrap_or([]))), changed: true)
       } else { s })
   }
 }
 
-fn settle_escape_round(self: list[func_facts], s: known_settling) -> known_settling {
+fn settle_escape_round(self: List[FuncFacts], s: KnownSettling) -> KnownSettling {
   match self {
-    nil() => s,
-    cons(head, tail) => tail.settle_escape_round(head.facts.passes.settle_escape_edges(head, s))
+    Nil() => s,
+    Cons(head, tail) => tail.settle_escape_round(head.facts.passes.settle_escape_edges(head, s))
   }
 }
 
-fn settle_escapes(self: list[func_facts], escaped: ordered_map@std/collections/ordered_map[string, list[i64]]) -> ordered_map@std/collections/ordered_map[string, list[i64]] {
-  let round = self.settle_escape_round(known_settling(table: escaped, changed: false));
+fn settle_escapes(self: List[FuncFacts], escaped: OrderedMap@std/collections/ordered_map[string, List[i64]]) -> OrderedMap@std/collections/ordered_map[string, List[i64]] {
+  let round = self.settle_escape_round(KnownSettling(table: escaped, changed: false));
   if round.changed { self.settle_escapes(round.table) } else { round.table }
 }
 
-fn without_escaped(self: list[i64], escaped: list[i64]) -> list[i64] {
+fn without_escaped(self: List[i64], escaped: List[i64]) -> List[i64] {
   match self {
-    nil() => [],
-    cons(head, tail) =>
+    Nil() => [],
+    Cons(head, tail) =>
       if escaped.contains(head) { tail.without_escaped(escaped) }
-      else { cons(head: head, tail: tail.without_escaped(escaped)) }
+      else { Cons(head: head, tail: tail.without_escaped(escaped)) }
   }
 }
 
-fn unboxable_table(self: list[func_facts], callable: ordered_map@std/collections/ordered_map[string, list[i64]], escaped: ordered_map@std/collections/ordered_map[string, list[i64]],
-  table: ordered_map@std/collections/ordered_map[string, list[i64]]) -> ordered_map@std/collections/ordered_map[string, list[i64]] {
+fn unboxable_table(self: List[FuncFacts], callable: OrderedMap@std/collections/ordered_map[string, List[i64]], escaped: OrderedMap@std/collections/ordered_map[string, List[i64]],
+  table: OrderedMap@std/collections/ordered_map[string, List[i64]]) -> OrderedMap@std/collections/ordered_map[string, List[i64]] {
   match self {
-    nil() => table,
-    cons(head, tail) => {
+    Nil() => table,
+    Cons(head, tail) => {
       let c = callable.value_of(head.label).unwrap_or([]);
       let e = escaped.value_of(head.label).unwrap_or([]);
       tail.unboxable_table(callable, escaped, table.with_entry(head.label, c.without_escaped(e)))
@@ -200,129 +200,129 @@ fn unboxable_table(self: list[func_facts], callable: ordered_map@std/collections
   }
 }
 
-fn closures_without_name(self: list[map_entry[string, local_closure]], name: string,
-  acc: ordered_map@std/collections/ordered_map[string, local_closure]) -> ordered_map@std/collections/ordered_map[string, local_closure] {
+fn closures_without_name(self: List[MapEntry[string, LocalClosure]], name: string,
+  acc: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   match self {
-    nil() => acc,
-    cons(head, tail) => tail.closures_without_name(name,
+    Nil() => acc,
+    Cons(head, tail) => tail.closures_without_name(name,
       if head.key == name or head.value.caps.mentions@compiler/ir/tree(name) { acc }
       else { acc.with_entry(head.key, head.value) })
   }
 }
 
-fn without_bound_name(self: ordered_map@std/collections/ordered_map[string, local_closure], name: string) -> ordered_map@std/collections/ordered_map[string, local_closure] {
+fn without_bound_name(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], name: string) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   if self.is_empty() { self }
   else { self.entries().closures_without_name(name, empty_ordered_map@std/collections/ordered_map()) }
 }
 
-fn without_bound_names(self: ordered_map@std/collections/ordered_map[string, local_closure], names: list[string]) -> ordered_map@std/collections/ordered_map[string, local_closure] {
+fn without_bound_names(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], names: List[string]) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   match names {
-    nil() => self,
-    cons(head, tail) => self.without_bound_name(head).without_bound_names(tail)
+    Nil() => self,
+    Cons(head, tail) => self.without_bound_name(head).without_bound_names(tail)
   }
 }
 
-fn closures_after_step(self: ordered_map@std/collections/ordered_map[string, local_closure], s: step@compiler/ir/tree) -> ordered_map@std/collections/ordered_map[string, local_closure] {
+fn closures_after_step(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], s: Step@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   match s {
-    st_let(name, _, bound) => {
+    StLet(name, _, bound) => {
       let cleared = self.without_bound_name(name);
       match bound.kind {
-        v_builtin(which, args) => match which {
-          m_closure(target) => cleared.with_entry(name, local_closure(target: target, caps: args)),
-          m_halt() | m_stop() | m_len() | m_raw(_) | m_heap_offset() | m_page_offset() | m_extern(_) | m_heap_size() | m_float(_) | m_byte()
-            | m_opaque(_) | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_no_pointer() | m_expect() | m_vec(_)
-            | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_mul_high(_) | m_leading_zeros(_) | m_overflows(..) | m_compared_int(_) | m_compared_bytes()
-            | m_function_hash() | m_fn_case_index() | m_case_number(_) | m_function_count(_) | m_function_at(..) | m_function_hash_at(..)
-            | m_fn_case_of(_) | m_simd(_) => cleared
+        VBuiltin(which, args) => match which {
+          MClosure(target) => cleared.with_entry(name, LocalClosure(target: target, caps: args)),
+          MHalt() | MStop() | MLen() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte()
+            | MOpaque(_) | MByteAt() | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MVec(_)
+            | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_) | MOverflows(..) | MComparedInt(_) | MComparedBytes()
+            | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_) | MFunctionAt(..) | MFunctionHashAt(..)
+            | MFnCaseOf(_) | MSimd(_) => cleared
         },
-        v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
-          | v_compare(..) | v_if(..) | v_call(..) | v_call_indirect(..)
-          | v_make(..) | v_block(_) | v_get(..) | v_region(..) | v_switch(..) => cleared
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+          | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+          | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => cleared
       }
     },
-    st_fields(names, _, _) => self.without_bound_names(names),
-    st_run(_) => self
+    StFields(names, _, _) => self.without_bound_names(names),
+    StRun(_) => self
   }
 }
 
-fn known_args(self: list[atom@compiler/ir/tree], callable: list[i64], unboxable: list[i64], closures: ordered_map@std/collections/ordered_map[string, local_closure],
-  index: i64) -> list[known_arg] {
+fn known_args(self: List[Atom@compiler/ir/tree], callable: List[i64], unboxable: List[i64], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure],
+  index: i64) -> List[KnownArg] {
   match self {
-    nil() => [],
-    cons(head, tail) => match head.kind {
-      a_fn(target) =>
+    Nil() => [],
+    Cons(head, tail) => match head.kind {
+      AFn(target) =>
         if callable.contains(index) {
-          cons(head: known_arg(index: index, kind: kk_fn(target: target)),
+          Cons(head: KnownArg(index: index, kind: KkFn(target: target)),
             tail: tail.known_args(callable, unboxable, closures, index + 1))
         } else { tail.known_args(callable, unboxable, closures, index + 1) },
-      a_var(name) =>
+      AVar(name) =>
         if unboxable.contains(index) {
           match closures.value_of(name) {
-            some(lc) => cons(head: known_arg(index: index, kind: kk_closure(target: lc.target, cap_count: lc.caps.len())),
+            Some(lc) => Cons(head: KnownArg(index: index, kind: KkClosure(target: lc.target, cap_count: lc.caps.len())),
               tail: tail.known_args(callable, unboxable, closures, index + 1)),
-            none() => tail.known_args(callable, unboxable, closures, index + 1)
+            None() => tail.known_args(callable, unboxable, closures, index + 1)
           }
         } else { tail.known_args(callable, unboxable, closures, index + 1) },
-      a_int(_) | a_bool(_) | a_bytes(_) => tail.known_args(callable, unboxable, closures, index + 1)
+      AInt(_) | ABool(_) | ABytes(_) => tail.known_args(callable, unboxable, closures, index + 1)
     }
   }
 }
 
-fn known_text(self: list[known_arg]) -> string {
+fn known_text(self: List[KnownArg]) -> string {
   match self {
-    nil() => "",
-    cons(head, tail) => match head.kind {
-      kk_fn(target) => "|" ++ head.index.to_text() ++ "=" ++ target ++ tail.known_text(),
-      kk_closure(target, count) => "|" ++ head.index.to_text() ++ "=" ++ target ++ "#" ++ count.to_text() ++ tail.known_text()
+    Nil() => "",
+    Cons(head, tail) => match head.kind {
+      KkFn(target) => "|" ++ head.index.to_text() ++ "=" ++ target ++ tail.known_text(),
+      KkClosure(target, count) => "|" ++ head.index.to_text() ++ "=" ++ target ++ "#" ++ count.to_text() ++ tail.known_text()
     }
   }
 }
 
-fn is_known_at(self: list[known_arg], index: i64) -> bool {
+fn is_known_at(self: List[KnownArg], index: i64) -> bool {
   match self {
-    nil() => false,
-    cons(head, tail) => head.index == index or tail.is_known_at(index)
+    Nil() => false,
+    Cons(head, tail) => head.index == index or tail.is_known_at(index)
   }
 }
 
-fn without_with_known_fns(self: list[atom@compiler/ir/tree], known: list[known_arg], index: i64) -> list[atom@compiler/ir/tree] {
+fn without_with_known_fns(self: List[Atom@compiler/ir/tree], known: List[KnownArg], index: i64) -> List[Atom@compiler/ir/tree] {
   match self {
-    nil() => [],
-    cons(head, tail) =>
+    Nil() => [],
+    Cons(head, tail) =>
       if known.is_known_at(index) { tail.without_with_known_fns(known, index + 1) }
-      else { cons(head: head, tail: tail.without_with_known_fns(known, index + 1)) }
+      else { Cons(head: head, tail: tail.without_with_known_fns(known, index + 1)) }
   }
 }
 
-fn nth_atom(self: list[atom@compiler/ir/tree], index: i64) -> atom@compiler/ir/tree {
+fn nth_atom(self: List[Atom@compiler/ir/tree], index: i64) -> Atom@compiler/ir/tree {
   match self {
-    nil() => panic("a known closure argument index was out of range"),
-    cons(head, tail) => if index == 0 { head } else { tail.nth_atom(index - 1) }
+    Nil() => panic("a known closure argument index was out of range"),
+    Cons(head, tail) => if index == 0 { head } else { tail.nth_atom(index - 1) }
   }
 }
 
-fn extra_closure_args(self: list[known_arg], args: list[atom@compiler/ir/tree], closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> list[atom@compiler/ir/tree] {
+fn extra_closure_args(self: List[KnownArg], args: List[Atom@compiler/ir/tree], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> List[Atom@compiler/ir/tree] {
   match self {
-    nil() => [],
-    cons(head, tail) => match head.kind {
-      kk_fn(_) => tail.extra_closure_args(args, closures),
-      kk_closure(..) => match args.nth_atom(head.index).kind {
-        a_var(name) => match closures.value_of(name) {
-          some(lc) => lc.caps ++ tail.extra_closure_args(args, closures),
-          none() => panic("a known closure argument lost its local closure")
+    Nil() => [],
+    Cons(head, tail) => match head.kind {
+      KkFn(_) => tail.extra_closure_args(args, closures),
+      KkClosure(..) => match args.nth_atom(head.index).kind {
+        AVar(name) => match closures.value_of(name) {
+          Some(lc) => lc.caps ++ tail.extra_closure_args(args, closures),
+          None() => panic("a known closure argument lost its local closure")
         },
-        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => panic("a known closure argument was not a variable")
+        AInt(_) | ABool(_) | ABytes(_) | AFn(_) => panic("a known closure argument was not a variable")
       }
     }
   }
 }
 
-fn without_known_params(self: list[string], known: list[known_arg], index: i64) -> list[string] {
+fn without_known_params(self: List[string], known: List[KnownArg], index: i64) -> List[string] {
   match self {
-    nil() => [],
-    cons(head, tail) =>
+    Nil() => [],
+    Cons(head, tail) =>
       if known.is_known_at(index) { tail.without_known_params(known, index + 1) }
-      else { cons(head: head, tail: tail.without_known_params(known, index + 1)) }
+      else { Cons(head: head, tail: tail.without_known_params(known, index + 1)) }
   }
 }
 
@@ -330,242 +330,242 @@ fn cap_param_name(param_index: i64, cap_index: i64) -> string {
   cap_param_mark ++ param_index.to_text() ++ "_" ++ cap_index.to_text()
 }
 
-fn cap_param_names(param_index: i64, index: i64, count: i64) -> list[string] {
+fn cap_param_names(param_index: i64, index: i64, count: i64) -> List[string] {
   if index >= count { [] }
-  else { cons(head: cap_param_name(param_index, index), tail: cap_param_names(param_index, index + 1, count)) }
+  else { Cons(head: cap_param_name(param_index, index), tail: cap_param_names(param_index, index + 1, count)) }
 }
 
-fn cap_param_atoms(at: pos@compiler/source, param_index: i64, index: i64, count: i64) -> list[atom@compiler/ir/tree] {
+fn cap_param_atoms(at: Pos@compiler/source, param_index: i64, index: i64, count: i64) -> List[Atom@compiler/ir/tree] {
   if index >= count { [] }
   else {
-    cons(head: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: cap_param_name(param_index, index))),
+    Cons(head: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: cap_param_name(param_index, index))),
       tail: cap_param_atoms(at, param_index, index + 1, count))
   }
 }
 
-fn extra_closure_params(self: list[known_arg]) -> list[string] {
+fn extra_closure_params(self: List[KnownArg]) -> List[string] {
   match self {
-    nil() => [],
-    cons(head, tail) => match head.kind {
-      kk_fn(_) => tail.extra_closure_params(),
-      kk_closure(_, count) => cap_param_names(head.index, 0, count) ++ tail.extra_closure_params()
+    Nil() => [],
+    Cons(head, tail) => match head.kind {
+      KkFn(_) => tail.extra_closure_params(),
+      KkClosure(_, count) => cap_param_names(head.index, 0, count) ++ tail.extra_closure_params()
     }
   }
 }
 
-fn last_flags(self: list[bool], count: i64) -> list[bool] {
+fn last_flags(self: List[bool], count: i64) -> List[bool] {
   if self.len() <= count { self } else {
     match self {
-      nil() => [],
-      cons(_, tail) => tail.last_flags(count)
+      Nil() => [],
+      Cons(_, tail) => tail.last_flags(count)
     }
   }
 }
 
-fn extra_closure_ymm(self: list[known_arg], table: map[string, ir_func@compiler/ir/tree]) -> list[bool] {
+fn extra_closure_ymm(self: List[KnownArg], table: Map[string, IrFunc@compiler/ir/tree]) -> List[bool] {
   match self {
-    nil() => [],
-    cons(head, tail) => match head.kind {
-      kk_fn(_) => tail.extra_closure_ymm(table),
-      kk_closure(target, count) => match table.value_of(target) {
-        some(f) => f.param_ymm.last_flags(count) ++ tail.extra_closure_ymm(table),
-        none() => panic("a known closure names no function")
+    Nil() => [],
+    Cons(head, tail) => match head.kind {
+      KkFn(_) => tail.extra_closure_ymm(table),
+      KkClosure(target, count) => match table.value_of(target) {
+        Some(f) => f.param_ymm.last_flags(count) ++ tail.extra_closure_ymm(table),
+        None() => panic("a known closure names no function")
       }
     }
   }
 }
 
-fn known_fn_params(self: list[known_arg], params: list[string], table: ordered_map@std/collections/ordered_map[string, string]) -> ordered_map@std/collections/ordered_map[string, string] {
+fn known_fn_params(self: List[KnownArg], params: List[string], table: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {
   match self {
-    nil() => table,
-    cons(head, tail) => tail.known_fn_params(params, match head.kind {
-      kk_fn(target) => table.with_entry(params.name_at(head.index), target),
-      kk_closure(..) => table
+    Nil() => table,
+    Cons(head, tail) => tail.known_fn_params(params, match head.kind {
+      KkFn(target) => table.with_entry(params.name_at(head.index), target),
+      KkClosure(..) => table
     })
   }
 }
 
-fn known_closure_params(self: list[known_arg], at: pos@compiler/source, params: list[string],
-  table: ordered_map@std/collections/ordered_map[string, local_closure]) -> ordered_map@std/collections/ordered_map[string, local_closure] {
+fn known_closure_params(self: List[KnownArg], at: Pos@compiler/source, params: List[string],
+  table: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   match self {
-    nil() => table,
-    cons(head, tail) => tail.known_closure_params(at, params, match head.kind {
-      kk_fn(_) => table,
-      kk_closure(target, count) =>
+    Nil() => table,
+    Cons(head, tail) => tail.known_closure_params(at, params, match head.kind {
+      KkFn(_) => table,
+      KkClosure(target, count) =>
         table.with_entry(params.name_at(head.index),
-          local_closure(target: target, caps: cap_param_atoms(at, head.index, 0, count)))
+          LocalClosure(target: target, caps: cap_param_atoms(at, head.index, 0, count)))
     })
   }
 }
 
-fn request_of(self: value@compiler/ir/tree, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> option[copy_request] {
+fn request_of(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Option[CopyRequest] {
   match self.kind {
-    v_call(name, type_args, args) => {
+    VCall(name, type_args, args) => {
       let label = name.call_label@compiler/ir/tree(type_args);
       match rules.callable.value_of(label) {
-        none() => none(),
-        some(indices) => {
+        None() => None(),
+        Some(indices) => {
           let unboxable = rules.unboxable.value_of(label).unwrap_or([]);
           match args.known_args(indices, unboxable, closures, 0) {
-            nil() => none(),
-            cons(first, rest) => {
-              let known = cons(head: first, tail: rest);
-              some(value: copy_request(key: label ++ known_mark ++ known.known_text(), label: label, known: known))
+            Nil() => None(),
+            Cons(first, rest) => {
+              let known = Cons(head: first, tail: rest);
+              Some(value: CopyRequest(key: label ++ known_mark ++ known.known_text(), label: label, known: known))
             }
           }
         }
       }
     },
-    v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
-      | v_compare(..) | v_if(..) | v_call_indirect(..) | v_builtin(..)
-      | v_make(..) | v_block(_) | v_get(..) | v_region(..) | v_switch(..) => none()
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+      | VCompare(..) | VIf(..) | VCallIndirect(..) | VBuiltin(..)
+      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
   }
 }
 
-fn requests(self, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure], acc: list[copy_request])
-  -> list[copy_request] derived {
-  self.fold_fields(acc, |s, field| { if type_holds[field.type, value@compiler/ir/tree]() { field.value.requests(rules, closures, s) } else { s } })
+fn requests(self, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+  -> List[CopyRequest] derived {
+  self.fold_fields(acc, |s, field| { if type_holds[field.type, Value@compiler/ir/tree]() { field.value.requests(rules, closures, s) } else { s } })
 }
 
-fn requests(self: term@compiler/ir/tree, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure], acc: list[copy_request])
-  -> list[copy_request] {
+fn requests(self: Term@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+  -> List[CopyRequest] {
   self.steps.requests_before(self.result, rules, closures, acc)
 }
 
-fn requests_before(self: list[step@compiler/ir/tree], result: value@compiler/ir/tree, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure],
-  acc: list[copy_request]) -> list[copy_request] {
+fn requests_before(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure],
+  acc: List[CopyRequest]) -> List[CopyRequest] {
   match self {
-    nil() => result.requests(rules, closures, acc),
-    cons(head, tail) =>
+    Nil() => result.requests(rules, closures, acc),
+    Cons(head, tail) =>
       tail.requests_before(result, rules, closures.closures_after_step(head), head.requests(rules, closures, acc))
   }
 }
 
-fn requests(self: ir_arm@compiler/ir/tree, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure], acc: list[copy_request])
-  -> list[copy_request] {
+fn requests(self: IrArm@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+  -> List[CopyRequest] {
   self.body.requests(rules, closures.without_bound_names(self.bound_names()), acc)
 }
 
-fn requests(self: value@compiler/ir/tree, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure], acc: list[copy_request])
-  -> list[copy_request] {
+fn requests(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+  -> List[CopyRequest] {
   match self.kind {
-    v_call(..) => match self.request_of(rules, closures) {
-      some(request) => cons(head: request, tail: acc),
-      none() => acc
+    VCall(..) => match self.request_of(rules, closures) {
+      Some(request) => Cons(head: request, tail: acc),
+      None() => acc
     },
     others => derived self.requests(rules, closures, acc)
   }
 }
 
-fn is_closure_value(self: value@compiler/ir/tree) -> bool {
+fn is_closure_value(self: Value@compiler/ir/tree) -> bool {
   match self.kind {
-    v_builtin(which, _) => match which {
-      m_closure(_) => true,
-      m_halt() | m_stop() | m_len() | m_raw(_) | m_heap_offset() | m_page_offset() | m_extern(_) | m_heap_size() | m_float(_) | m_byte()
-        | m_opaque(_) | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_no_pointer() | m_expect() | m_vec(_) | m_rotate_right(_)
-        | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_mul_high(_) | m_leading_zeros(_) | m_overflows(..) | m_compared_int(_) | m_compared_bytes() | m_function_hash()
-        | m_fn_case_index() | m_case_number(_) | m_function_count(_) | m_function_at(..) | m_function_hash_at(..) | m_fn_case_of(_) | m_simd(_) => false
+    VBuiltin(which, _) => match which {
+      MClosure(_) => true,
+      MHalt() | MStop() | MLen() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte()
+        | MOpaque(_) | MByteAt() | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MVec(_) | MRotateRight(_)
+        | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_) | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash()
+        | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_) | MFunctionAt(..) | MFunctionHashAt(..) | MFnCaseOf(_) | MSimd(_) => false
     },
-    v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
-      | v_compare(..) | v_if(..) | v_call(..) | v_call_indirect(..)
-      | v_make(..) | v_block(_) | v_get(..) | v_region(..) | v_switch(..) => false
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+      | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
   }
 }
 
-fn redirect_calls(self, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> self derived {
+fn redirect_calls(self, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self derived {
   let rebuilt = self.map_fields_with(closures, |state, field| {
-    part(value: if type_holds[field.type, term@compiler/ir/tree]() { field.value.redirect_calls(rules, state) } else { field.value },
+    Part(value: if type_holds[field.type, Term@compiler/ir/tree]() { field.value.redirect_calls(rules, state) } else { field.value },
       state: state)
   });
   rebuilt.value
 }
 
-fn redirect_calls(self: term@compiler/ir/tree, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> term@compiler/ir/tree {
+fn redirect_calls(self: Term@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Term@compiler/ir/tree {
   self.steps.redirect_calls_steps(self.result, rules, closures)
 }
 
-fn redirect_calls_steps(self: list[step@compiler/ir/tree], result: value@compiler/ir/tree, rules: known_rules,
-  closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> term@compiler/ir/tree {
+fn redirect_calls_steps(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree, rules: KnownRules,
+  closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Term@compiler/ir/tree {
   match self {
-    nil() => term@compiler/ir/tree(steps: [], result: result.redirect_calls(rules, closures)),
-    cons(head, tail) => {
+    Nil() => Term@compiler/ir/tree(steps: [], result: result.redirect_calls(rules, closures)),
+    Cons(head, tail) => {
       let next_closures = closures.closures_after_step(head);
       let rest = tail.redirect_calls_steps(result, rules, next_closures);
       match head {
-        st_let(name, made, bound) =>
+        StLet(name, made, bound) =>
           if bound.is_closure_value() and not rest.mentions@compiler/ir/tree(name) { rest }
           else {
             let mut updated = rest;
-            updated.steps = cons(head: st_let@compiler/ir/tree(name: name, made: made,
+            updated.steps = Cons(head: StLet@compiler/ir/tree(name: name, made: made,
             value: bound.redirect_calls(rules, closures)), tail: rest.steps);
             updated
           },
-        st_fields(names, vectors, bound) =>
+        StFields(names, vectors, bound) =>
           {
             let mut updated = rest;
-            updated.steps = cons(head: st_fields@compiler/ir/tree(names: names, vectors: vectors,
+            updated.steps = Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors,
             value: bound.redirect_calls(rules, closures)), tail: rest.steps);
             updated
           },
-        st_run(ran) =>
-          { let mut updated = rest; updated.steps = cons(head: st_run@compiler/ir/tree(value: ran.redirect_calls(rules, closures)), tail: rest.steps); updated }
+        StRun(ran) =>
+          { let mut updated = rest; updated.steps = Cons(head: StRun@compiler/ir/tree(value: ran.redirect_calls(rules, closures)), tail: rest.steps); updated }
       }
     }
   }
 }
 
-fn redirect_calls(self: ir_arm@compiler/ir/tree, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> ir_arm@compiler/ir/tree {
+fn redirect_calls(self: IrArm@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> IrArm@compiler/ir/tree {
   let mut updated = self; updated.body = self.body.redirect_calls(rules, closures.without_bound_names(self.bound_names())); updated
 }
 
-fn redirect_calls(self: value@compiler/ir/tree, rules: known_rules, closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> value@compiler/ir/tree {
+fn redirect_calls(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Value@compiler/ir/tree {
   match self.kind {
-    v_call(_, _, args) => match self.request_of(rules, closures) {
-      some(request) => {
+    VCall(_, _, args) => match self.request_of(rules, closures) {
+      Some(request) => {
         let mut updated = self;
-        updated.kind = v_call@compiler/ir/tree(name: request.key, type_args: [],
+        updated.kind = VCall@compiler/ir/tree(name: request.key, type_args: [],
         args: args.without_with_known_fns(request.known, 0) ++ request.known.extra_closure_args(args, closures));
         updated
       },
-      none() => self
+      None() => self
     },
     others => derived self.redirect_calls(rules, closures)
   }
 }
 
-fn known_atom(self: atom@compiler/ir/tree, known: ordered_map@std/collections/ordered_map[string, string]) -> atom@compiler/ir/tree {
+fn known_atom(self: Atom@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string]) -> Atom@compiler/ir/tree {
   match self.kind {
-    a_var(name) => match known.value_of(name) {
-      some(target) => atom@compiler/ir/tree(at: self.at, kind: a_fn@compiler/ir/tree(name: target)),
-      none() => self
+    AVar(name) => match known.value_of(name) {
+      Some(target) => Atom@compiler/ir/tree(at: self.at, kind: AFn@compiler/ir/tree(name: target)),
+      None() => self
     },
-    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
   }
 }
 
-fn fns_known(self, known: ordered_map@std/collections/ordered_map[string, string], closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> self derived {
+fn fns_known(self, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self derived {
   let rebuilt = self.map_fields_with(known, |state, field| {
-    part(value: if type_holds[field.type, atom@compiler/ir/tree]() { field.value.fns_known(state, closures) } else { field.value },
+    Part(value: if type_holds[field.type, Atom@compiler/ir/tree]() { field.value.fns_known(state, closures) } else { field.value },
       state: state)
   });
   rebuilt.value
 }
 
-fn fns_known(self: atom@compiler/ir/tree, known: ordered_map@std/collections/ordered_map[string, string], closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> atom@compiler/ir/tree { self.known_atom(known) }
+fn fns_known(self: Atom@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Atom@compiler/ir/tree { self.known_atom(known) }
 
-fn fns_known(self: value@compiler/ir/tree, known: ordered_map@std/collections/ordered_map[string, string], closures: ordered_map@std/collections/ordered_map[string, local_closure]) -> value@compiler/ir/tree {
+fn fns_known(self: Value@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Value@compiler/ir/tree {
   match self.kind {
-    v_call_indirect(callee, args, ret_ymm) => {
+    VCallIndirect(callee, args, ret_ymm) => {
       let replaced_args = args.fns_known(known, closures);
       {
         let mut updated = self;
         updated.kind = match callee.known_atom(known).kind {
-        a_fn(target) => v_call@compiler/ir/tree(name: target, type_args: [], args: replaced_args),
-        a_var(name) => match closures.value_of(name) {
-          some(lc) => v_call@compiler/ir/tree(name: lc.target, type_args: [], args: replaced_args ++ lc.caps),
-          none() => v_call_indirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
+        AFn(target) => VCall@compiler/ir/tree(name: target, type_args: [], args: replaced_args),
+        AVar(name) => match closures.value_of(name) {
+          Some(lc) => VCall@compiler/ir/tree(name: lc.target, type_args: [], args: replaced_args ++ lc.caps),
+          None() => VCallIndirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
         },
-        a_int(_) | a_bool(_) | a_bytes(_) => v_call_indirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
+        AInt(_) | ABool(_) | ABytes(_) => VCallIndirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
       };
         updated
       }
@@ -574,68 +574,68 @@ fn fns_known(self: value@compiler/ir/tree, known: ordered_map@std/collections/or
   }
 }
 
-fn copies_made(self: list[copy_request], table: map[string, ir_func@compiler/ir/tree], rules: known_rules,
-  made: ordered_map@std/collections/ordered_map[string, bool], done: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
+fn copies_made(self: List[CopyRequest], table: Map[string, IrFunc@compiler/ir/tree], rules: KnownRules,
+  made: OrderedMap@std/collections/ordered_map[string, bool], done: List[IrFunc@compiler/ir/tree]) -> List[IrFunc@compiler/ir/tree] {
   match self {
-    nil() => done,
-    cons(head, tail) =>
+    Nil() => done,
+    Cons(head, tail) =>
       if made.contains(head.key) { tail.copies_made(table, rules, made, done) }
       else {
         match table.value_of(head.label) {
-          none() => panic("a call to copy for a known function names no function"),
-          some(f) => {
+          None() => panic("a call to copy for a known function names no function"),
+          Some(f) => {
             let fn_map = head.known.known_fn_params(f.params, empty_ordered_map@std/collections/ordered_map());
             let cl_map = head.known.known_closure_params(f.body.result.at, f.params, empty_ordered_map@std/collections/ordered_map());
             let body = f.body.fns_known(fn_map, cl_map);
             let extra_params = head.known.extra_closure_params();
-            let copy = ir_func@compiler/ir/tree(name: head.key,
+            let copy = IrFunc@compiler/ir/tree(name: head.key,
               params: f.params.without_known_params(head.known, 0) ++ extra_params,
               param_ymm: f.param_ymm.without_known_bools(head.known, 0) ++ head.known.extra_closure_ymm(table),
               ret_ymm: f.ret_ymm,
               ret_places: f.ret_places,
               body: body.redirect_calls(rules, cl_map));
             body.requests(rules, cl_map, tail)
-              .copies_made(table, rules, made.with_entry(head.key, true), cons(head: copy, tail: done))
+              .copies_made(table, rules, made.with_entry(head.key, true), Cons(head: copy, tail: done))
           }
         }
       }
   }
 }
 
-fn without_known_bools(self: list[bool], known: list[known_arg], index: i64) -> list[bool] {
+fn without_known_bools(self: List[bool], known: List[KnownArg], index: i64) -> List[bool] {
   match self {
-    nil() => [],
-    cons(head, tail) =>
+    Nil() => [],
+    Cons(head, tail) =>
       if known.is_known_at(index) { tail.without_known_bools(known, index + 1) }
-      else { cons(head: head, tail: tail.without_known_bools(known, index + 1)) }
+      else { Cons(head: head, tail: tail.without_known_bools(known, index + 1)) }
   }
 }
 
-fn redirect_funcs(self: list[ir_func@compiler/ir/tree], rules: known_rules) -> list[ir_func@compiler/ir/tree] {
+fn redirect_funcs(self: List[IrFunc@compiler/ir/tree], rules: KnownRules) -> List[IrFunc@compiler/ir/tree] {
   match self {
-    nil() => [],
-    cons(head, tail) => cons(head: { let mut updated = head; updated.body = head.body.redirect_calls(rules, empty_ordered_map@std/collections/ordered_map()); updated },
+    Nil() => [],
+    Cons(head, tail) => Cons(head: { let mut updated = head; updated.body = head.body.redirect_calls(rules, empty_ordered_map@std/collections/ordered_map()); updated },
       tail: tail.redirect_funcs(rules))
   }
 }
 
-fn funcs_requests(self: list[ir_func@compiler/ir/tree], rules: known_rules, acc: list[copy_request]) -> list[copy_request] {
+fn funcs_requests(self: List[IrFunc@compiler/ir/tree], rules: KnownRules, acc: List[CopyRequest]) -> List[CopyRequest] {
   match self {
-    nil() => acc,
-    cons(head, tail) => tail.funcs_requests(rules, head.body.requests(rules, empty_ordered_map@std/collections/ordered_map(), acc))
+    Nil() => acc,
+    Cons(head, tail) => tail.funcs_requests(rules, head.body.requests(rules, empty_ordered_map@std/collections/ordered_map(), acc))
   }
 }
 
-pub fn copy_known_functions(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+pub fn copy_known_functions(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
   if self.program_hashes().by_func.is_empty() { self } else {
     let facts = self.program_funcs().funcs_facts();
     let callable = facts.settle_callable(facts.call_table(empty_ordered_map@std/collections/ordered_map()));
     let escaped = facts.settle_escapes(facts.escape_table(empty_ordered_map@std/collections/ordered_map()));
-    let rules = known_rules(callable: callable, unboxable: facts.unboxable_table(callable, escaped, empty_ordered_map@std/collections/ordered_map()));
+    let rules = KnownRules(callable: callable, unboxable: facts.unboxable_table(callable, escaped, empty_ordered_map@std/collections/ordered_map()));
     let requests = self.program_funcs().funcs_requests(rules, []);
     match requests {
-      nil() => self,
-      cons(..) => self.with_program_funcs(self.program_funcs().redirect_funcs(rules)
+      Nil() => self,
+      Cons(..) => self.with_program_funcs(self.program_funcs().redirect_funcs(rules)
         ++ requests.copies_made(self.program_funcs().funcs_by_label@compiler/ir/tree(empty_map()), rules, empty_ordered_map@std/collections/ordered_map(), []).reverse())
     }
   }

@@ -5,22 +5,22 @@ weight: 9
 
 ## Type parameters
 
-A record or union can take type parameters in brackets after its name. Each use of the type gives them: `pair[string, i64]` is a `pair` whose `A` is `string` and whose `B` is `i64`, and it is a different type from `pair[i64, i64]`. A type parameter is written as a capital letter by convention, and it cannot be the name of a type.
+A record or union can take type parameters in brackets after its name. Each use of the type gives them: `pair[string, i64]` is a `Pair` whose `A` is `string` and whose `B` is `i64`, and it is a different type from `pair[i64, i64]`. A type parameter is written as a capital letter by convention, and it cannot be the name of a type.
 
 ```qdx
-union seq[T] { done(), more(head: T, tail: seq[T]) }
+union Seq[T] { Done(), More(head: T, tail: Seq[T]) }
 
-record pair[A, B] { first: A, second: B }
+record Pair[A, B] { first: A, second: B }
 
-fn total(self: seq[i64], sum: i64) -> i64 {
+fn total(self: Seq[i64], sum: i64) -> i64 {
   match self {
-    done() => sum,
-    more(head, tail) => tail.total(sum + head)
+    Done() => sum,
+    More(head, tail) => tail.total(sum + head)
   }
 }
 
 fn main() -> i64 {
-  let p = pair(first: "items", second: more(head: 20, tail: more(head: 22, tail: done())));
+  let p = Pair(first: "items", second: More(head: 20, tail: More(head: 22, tail: Done())));
   p.second.total(0)
 }
 ```
@@ -29,22 +29,22 @@ fn main() -> i64 {
 42
 ```
 
-The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `seq[i64]` from the 20, and the inner `done()` gets `i64` from the `more` around it. Where nothing settles them, as in `let nothing = done();`, write them in brackets after the name (`done[i64]()`) or annotate the `let` (`let nothing: seq[i64] = done();`).
+The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `seq[i64]` from the 20, and the inner `Done()` gets `i64` from the `More` around it. Where nothing settles them, as in `let nothing = Done();`, write them in brackets after the name (`done[i64]()`) or annotate the `let` (`let nothing: seq[i64] = Done();`).
 
-A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[string](names, 0)`. Writing `explicit` before a function's type parameter, as in `fn as_zero[explicit T: integer]() -> T`, requires every call to write the type arguments in brackets instead of leaving them to inference. Records, unions and `impl` headers cannot mark a type parameter `explicit`.
+A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[string](names, 0)`. Writing `explicit` before a function's type parameter, as in `fn as_zero[explicit T: Integer]() -> T`, requires every call to write the type arguments in brackets instead of leaving them to inference. Records, unions and `impl` headers cannot mark a type parameter `explicit`.
 
 ```qdx
-union seq[T] { done(), more(head: T, tail: seq[T]) }
+union Seq[T] { Done(), More(head: T, tail: Seq[T]) }
 
-fn count[T](self: seq[T], so_far: i64) -> i64 {
+fn count[T](self: Seq[T], so_far: i64) -> i64 {
   match self {
-    done() => so_far,
-    more(_, tail) => tail.count(so_far + 1)
+    Done() => so_far,
+    More(_, tail) => tail.count(so_far + 1)
   }
 }
 
 fn main() -> i64 {
-  more(head: "a", tail: done()).count(0) + more(head: 7, tail: more(head: 8, tail: done())).count(0)
+  More(head: "a", tail: Done()).count(0) + More(head: 7, tail: More(head: 8, tail: Done())).count(0)
 }
 ```
 
@@ -54,16 +54,16 @@ fn main() -> i64 {
 
 A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot add to it or look inside it, and can compare it only when the parameter has a constraint.
 
-A function's type parameter can carry constraints, each of which names a [trait]({{< relref "/language/generics#traits" >}}), and several are joined with `+`, as in `T: shown + equality`. `std/ops` declares a trait for each operator, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) lists, and every record and union derives the two traits behind comparison from its fields.
+A function's type parameter can carry constraints, each of which names a [trait]({{< relref "/language/generics#traits" >}}), and several are joined with `+`, as in `T: Show + Equal`. `std/ops` declares a trait for each operator, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) lists, and every record and union derives the two traits behind comparison from its fields.
 
-- `T: equality` takes any type that `==` works on, and lets the function use `==` and `!=` on its `T` values.
-- `T: ordering` takes any type that has an order, and lets the function use `<`, `<=`, `>` and `>=`. `==` needs `equality` as well, since it never falls back to `order`.
-- `T: addition`, and the trait of each other operator, lets the function use that operator, which calls the `impl` the type is copied with.
+- `T: Equal` takes any type that `==` works on, and lets the function use `==` and `!=` on its `T` values.
+- `T: Order` takes any type that has an order, and lets the function use `<`, `<=`, `>` and `>=`. `==` needs `Equal` as well, since it never falls back to `order`.
+- `T: Add`, and the trait of each other operator, lets the function use that operator, which calls the `impl` the type is copied with.
 
 Each copy of the function compares the way its type does, as [comparing values]({{< relref "/language/operators#comparing-values" >}}) describes. The compiler checks the constraint at each call, so a mistake is reported where the function is called, not inside it. Records and unions cannot put a constraint on their type parameters.
 
 ```qdx
-fn smaller[T: ordering](a: T, b: T) -> T { if a < b { a } else { b } }
+fn smaller[T: Order](a: T, b: T) -> T { if a < b { a } else { b } }
 
 fn main() -> i64 {
   if smaller("pear", "fig") == "fig" { smaller(7, 5) } else { 0 }
@@ -76,95 +76,95 @@ fn main() -> i64 {
 
 There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
 
-A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged, or a part of them, as a function on `list[list[i64]]` may call itself on a `list[i64]`. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite, because the type arguments can only shrink.
+A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged, or a part of them, as a function on `List[List[i64]]` may call itself on a `List[i64]`. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite, because the type arguments can only shrink.
 
 ## Traits
 
 A trait names functions that a type can have. Inside a trait, `self` stands for the type that has it, so a first parameter written as plain `self` is a value of that type and the function is [called with a dot]({{< relref "/language/functions#calls-with-self" >}}). An `impl` gives one type its own version of each function, written as an ordinary function with the type filled in.
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64) -> string { self.to_text() }
 }
 
-impl shown for point {
-  fn show(self: point) -> string { "(" ++ self.x.show() ++ ", " ++ self.y.show() ++ ")" }
+impl Show for Point {
+  fn show(self: Point) -> string { "(" ++ self.x.show() ++ ", " ++ self.y.show() ++ ")" }
 }
 
-fn twice[T: shown](value: T) -> string { value.show() ++ " " ++ value.show() }
+fn twice[T: Show](value: T) -> string { value.show() ++ " " ++ value.show() }
 
-fn main() -> i64 { print("{}", twice(point(x: 1, y: 2))) }
+fn main() -> i64 { print("{}", twice(Point(x: 1, y: 2))) }
 ```
 
 ```output
 (1, 2) (1, 2)
 ```
 
-- **Calls.** `p.show()` calls the version for the type of `p`, chosen when the program is compiled, so it costs the same as a call to an ordinary function. A trait function without a `self` parameter, such as `fn start() -> self`, is called with its type in brackets, as in `start[point]()`.
+- **Calls.** `p.show()` calls the version for the type of `p`, chosen when the program is compiled, so it costs the same as a call to an ordinary function. A trait function without a `self` parameter, such as `fn start() -> self`, is called with its type in brackets, as in `start[Point]()`.
 - **Constraints.** A generic function that calls a trait function on its `T` declares `T` with that trait, and each call to the generic function needs an `impl` for the type it is given.
 - **The impl.** It gives every function of the trait, each with the trait's parameters and result where `self` is the type, and nothing else. It takes no `pub`.
-- **Type parameters of a trait function.** A trait function can take type parameters of its own, with constraints, as in `fn fed[M: mixer](self, state: M) -> M`, and a call works them out from its arguments as for any generic function. The `impl` writes them in the same order with the same constraints, under any names it likes, as `fn fed[N: mixer](self: pair, state: N) -> N`. A derived body uses them as the trait wrote them.
-- **Generic types.** One `impl` serves every instance of a generic type. It takes the type's parameters in brackets, each once, with the constraints its functions need, as in `impl[T: shown] shown for list[T]`. A type such as `list[bool]` then has the trait only when `bool` has `shown`.
+- **Type parameters of a trait function.** A trait function can take type parameters of its own, with constraints, as in `fn fed[M: mixer](self, state: M) -> M`, and a call works them out from its arguments as for any generic function. The `impl` writes them in the same order with the same constraints, under any names it likes, as `fn fed[N: mixer](self: Pair, state: N) -> N`. A derived body uses them as the trait wrote them.
+- **Generic types.** One `impl` serves every instance of a generic type. It takes the type's parameters in brackets, each once, with the constraints its functions need, as in `impl[T: Show] Show for List[T]`. A type such as `List[bool]` then has the trait only when `bool` has `Show`.
 - **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
 - **Names.** A trait's functions belong to the trait's directory, so another directory writes them with its address, as in `p.show@texts()`.
 
-`equality` and `ordering` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it.
+`Equal` and `Order` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it.
 
-Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
+Prefer small traits, each with one job, such as `Show` or `Hash`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
 ### Traits with type parameters
 
 A trait can take type parameters in brackets after its name, so one type can have it several times, once for each type its functions work with. A parameter written `out` is decided by the `impl` rather than by the call, and any parameter can give a default after `=`, written with `self` and the parameters before it.
 
 ```qdx
-trait scaled[R, out O = self] {
+trait Scaled[R, out O = self] {
   fn scale(self, by: R) -> O
 }
 
-record pair { x: i64, y: i64 }
+record Pair { x: i64, y: i64 }
 
-impl scaled[i64] for pair {
-  fn scale(self: pair, by: i64) -> pair { pair(x: self.x * by, y: self.y * by) }
+impl Scaled[i64] for Pair {
+  fn scale(self: Pair, by: i64) -> Pair { Pair(x: self.x * by, y: self.y * by) }
 }
 
-impl scaled[pair, i64] for pair {
-  fn scale(self: pair, by: pair) -> i64 { self.x * by.x + self.y * by.y }
+impl Scaled[Pair, i64] for Pair {
+  fn scale(self: Pair, by: Pair) -> i64 { self.x * by.x + self.y * by.y }
 }
 
-fn twice[T: scaled[i64]](value: T) -> T { value.scale(2).scale(2) }
+fn twice[T: Scaled[i64]](value: T) -> T { value.scale(2).scale(2) }
 
-fn main() -> i64 { twice(pair(x: 1, y: 2)).scale(pair(x: 1, y: 1)) }
+fn main() -> i64 { twice(Pair(x: 1, y: 2)).scale(Pair(x: 1, y: 1)) }
 ```
 
 ```status
 12
 ```
 
-- **Arguments.** An `impl` or a constraint writes the trait's arguments in order and may stop before any parameter that has a default, which then takes it, so `impl scaled[i64] for pair` is `impl scaled[i64, pair] for pair`. Once a parameter has a default, every parameter after it has one.
+- **Arguments.** An `impl` or a constraint writes the trait's arguments in order and may stop before any parameter that has a default, which then takes it, so `impl Scaled[i64] for Pair` is `impl Scaled[i64, Pair] for Pair`. Once a parameter has a default, every parameter after it has one.
 - **Choosing the impl.** The arguments that are not `out` are the inputs, and a call takes the `impl` whose inputs are the types of its arguments, so `p.scale(2)` and `p.scale(q)` above call different functions, and the result has the type the chosen `impl` gives its `out` parameter. Two `impl`s for one type with the same inputs are refused. When the type has `impl`s but none takes the arguments, the call is refused with the trait and the argument types named.
 - **Literals.** A literal whose type is not decided yet takes the type of the one `impl` its kind of literal fits, as `2` takes `i64` above. When it fits more than one, the call is refused until the literal has a type.
 - **Inputs have a shape.** An `impl` is chosen by the type of each input, so an input written as one of the `impl`'s own type parameters, which could be any type, is refused.
-- **Constraints.** `T: scaled[i64]` lets the body call `scale` on a `T` with an `i64` and gives the result the type `T`, its default. Each call to the generic function needs that `impl` for the type it is given.
+- **Constraints.** `T: Scaled[i64]` lets the body call `scale` on a `T` with an `i64` and gives the result the type `T`, its default. Each call to the generic function needs that `impl` for the type it is given.
 - **Placement.** When the `self` type is built in, the `impl` lives beside the trait or in the directory that declares the first of the trait's arguments that is not built in.
-- **Operators.** Each operator is a trait with type parameters in `std/ops`, so an `impl` such as `impl multiplication[f64] for vector` gives `vector * 2.0` its meaning, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) describes.
-- **Derived functions.** A trait with type parameters can have [derived functions]({{< relref "/language/generics#derived-functions" >}}) when every parameter has a default. The body is checked with each parameter at its default, so `other: R` with `R = self` has the type being derived, and a `needs` entry takes the defaults for each field's type, so `needs addition` asks each field's type `F` for `addition[F, F]` and lets the body write `field.left + field.right`. A `needs` entry can also write the arguments, with `self` standing for each field's type. A record or union without its own `impl` gets the derived one for the default arguments only, beside any `impl`s written for other inputs, and an `others` arm can hand cases to it only from an `impl` with the default arguments.
+- **Operators.** Each operator is a trait with type parameters in `std/ops`, so an `impl` such as `impl Multiply[f64] for Vector` gives `Vector * 2.0` its meaning, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) describes.
+- **Derived functions.** A trait with type parameters can have [derived functions]({{< relref "/language/generics#derived-functions" >}}) when every parameter has a default. The body is checked with each parameter at its default, so `other: R` with `R = self` has the type being derived, and a `needs` entry takes the defaults for each field's type, so `needs Add` asks each field's type `F` for `Add[F, F]` and lets the body write `field.left + field.right`. A `needs` entry can also write the arguments, with `self` standing for each field's type. A record or union without its own `impl` gets the derived one for the default arguments only, beside any `impl`s written for other inputs, and an `others` arm can hand cases to it only from an `impl` with the default arguments.
 
 ### Closed traits
 
 A closed trait lists its types after `=` and has no functions, as Go's type sets do. Every listed type has it with nothing more written, and no `impl` can give it to another type.
 
 ```qdx
-trait whole = u8 | i16 | i64
+trait Whole = u8 | i16 | i64
 
-fn doubled[T: whole](self: T) -> T { self + self }
+fn doubled[T: Whole](self: T) -> T { self + self }
 
-fn narrowed[T: whole](value: i64) -> T { T(value) }
+fn narrowed[T: Whole](value: i64) -> T { T(value) }
 
 fn main() -> i64 {
   let small: u8 = 200;
@@ -179,7 +179,7 @@ fn main() -> i64 {
 
 - **Checked for every member.** A function whose type parameter has a closed trait is checked once for each listed type, with the parameter replaced by that type. Its body may use whatever every member allows, such as operators, comparisons, conversions written `T(x)` or `i64(x)`, number literals and functions called with a dot, so a literal that one member cannot hold is an error even when no call uses that member. A function that compiles therefore works for every member.
 - **Copies.** A call uses the checked copy for its type, so `self + self` for a `u8` is one 8-bit addition, with no call in between.
-- **Impls.** An `impl` for the parameter of a closed trait, as in `impl[T: whole] shown for T`, is an `impl` for each member, checked as that member's own.
+- **Impls.** An `impl` for the parameter of a closed trait, as in `impl[T: Whole] Show for T`, is an `impl` for each member, checked as that member's own.
 - **Defaults.** When nothing at a call decides a type parameter whose closed trait lists only number types, it takes the type an undecided literal would. It becomes `f64` when the trait lists only float types and `i64` otherwise, so `arg(1).parse().unwrap() + 1` reads an `i64`.
 
 ### Derived functions
@@ -187,7 +187,7 @@ fn main() -> i64 {
 A trait function can have a `derived` body, written once over a type's fields. Every record and union without its own `impl` of the trait then has the trait, provided every field the body calls the trait on has it too, so adding a field or a case needs no edit anywhere else.
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string derived {
     let inside = self.fold_fields("", |text, field| {
       text ++ (if field.index == 0 { "" } else { ", " }) ++ field.name ++ ": " ++ field.value.show()
@@ -196,60 +196,60 @@ trait shown {
   }
 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64) -> string { self.to_text() }
 }
 
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-union shape { circle(centre: point, radius: i64), dot() }
+union Shape { Circle(centre: Point, radius: i64), Dot() }
 
-fn main() -> i64 { print("{}", circle(centre: point(x: 1, y: 2), radius: 3).show()) }
+fn main() -> i64 { print("{}", Circle(centre: Point(x: 1, y: 2), radius: 3).show()) }
 ```
 
 ```output
-circle(centre: point(x: 1, y: 2), radius: 3)
+Circle(centre: Point(x: 1, y: 2), radius: 3)
 ```
 
 Inside a derived body (or in any function on a concrete record, union, tuple or function type), these five reflection methods walk and rebuild a value's fields:
 
-- **`value.fold_fields(start, |state, field| body)`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as a `string`, `field.index` its position from 0 and `field.notes` its [notes]({{< relref "/language/generics#notes-and-refusals" >}}) as a `list[note]`.
-- **`left.fold_fields_with(right, start, |state, field| body, || other)`** goes through two values side by side as `field.left` and `field.right`, and runs `other` when they hold different cases of a union.
+- **`value.fold_fields(start, |state, field| body)`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as a `string`, `field.index` its position from 0 and `field.notes` its [notes]({{< relref "/language/generics#notes-and-refusals" >}}) as a `List[Note]`.
+- **`left.fold_fields_with(right, start, |state, field| body, || Other)`** goes through two values side by side as `field.left` and `field.right`, and runs `other` when they hold different cases of a union.
 - **`value.map_fields(|field| body)`** makes a value of the same case as `value`, with `field.value` giving each old field and `body` giving each new field.
-- **`value.map_fields_with(start, |state, field| body)`** does the same while threading `state` through each field; `body` returns a `part(value: ..., state: ...)` and the call returns a `part[T, S]` with the rebuilt value and final state.
-- **`build_case[T](index, start, |state, field| body, || other)`** makes the case of `T` at `index` (or a record at index 0), with `body` returning `part(value: ..., state: ...)`, and runs `other` when there is no such case.
+- **`value.map_fields_with(start, |state, field| body)`** does the same while threading `state` through each field; `body` returns a `Part(value: ..., state: ...)` and the call returns a `Part[T, S]` with the rebuilt value and final state.
+- **`build_case[T](index, start, |state, field| body, || Other)`** makes the case of `T` at `index` (or a record at index 0), with `body` returning `Part(value: ..., state: ...)`, and runs `other` when there is no such case.
 
-In any of these closures, `field.type` is the type of the field, written where a type goes, as in `decode[field.type](input, at)`. An `if` whose condition is known once the body is unrolled for a type, such as `if type_holds[field.type, leaf]() { ... } else { ... }`, keeps only the branch it takes for each field, so the other branch is not checked for that field. `part[V, S]` is a record of the prelude, found by name from the file the body is written in, as the brackets of a list are.
+In any of these closures, `field.type` is the type of the field, written where a type goes, as in `decode[field.type](input, at)`. An `if` whose condition is known once the body is unrolled for a type, such as `if type_holds[field.type, Leaf]() { ... } else { ... }`, keeps only the branch it takes for each field, so the other branch is not checked for that field. `Part[V, S]` is a record of the prelude, found by name from the file the body is written in, as the brackets of a list are.
 
 The same methods work in an `impl`'s functions and in ordinary functions on any concrete record, union or tuple, where they are unrolled for that type before the body is checked, so each field has its own type and the body may use anything that type has.
 
 ```qdx
-trait summed {
+trait Summed {
   fn total(self) -> i64
 }
 
-impl summed for i64 {
+impl Summed for i64 {
   fn total(self: i64) -> i64 { self }
 }
 
-record point { x: i64, y: i64, z: i64 }
+record Point { x: i64, y: i64, z: i64 }
 
-impl summed for point {
-  fn total(self: point) -> i64 { self.fold_fields(0, |sum, field| sum + field.value.total()) }
+impl Summed for Point {
+  fn total(self: Point) -> i64 { self.fold_fields(0, |sum, field| sum + field.value.total()) }
 }
 
-fn main() -> i64 { point(x: 1, y: 2, z: 3).total() }
+fn main() -> i64 { Point(x: 1, y: 2, z: 3).total() }
 ```
 
 ```status
 6
 ```
 
-The shape functions inspect a type and work in any function, not only a derived body. `value.case_index()`, `value.case_name()` and `value.case_notes()` return the case a value holds and its notes. `value.case_number()` returns the number the value is stored as, which costs nothing. It differs from `case_index` once a union packs a case into its number, since such a case takes one number for each value its fields can hold. Those bits ignore a field type's own `equals`, so hash, compare, sort and encode by `case_index`, which costs the same single read for a union with no packed case. `case_count[T]()` counts the cases of `T`, `case_name_at[T](index)` returns the name of the case at `index` (or `""` past the last), and `case_notes_at[T](index)` returns its notes (or `[]` past the last). `type_name[T]()` returns the type's name without its directory, and `type_notes[T]()` returns the notes attached to `T`. `type_holds[A, B]()` is `true` when a value of `A` can contain a value of `B`, either because `A` is `B` or because one of its fields can reach `B` through any field type, generic type argument or opaque type's fields. A function type holds nothing, since a closure's captured values are not fields. A non-union type has one case named after the type, so a record gives 0, its own name and its own notes. In a generic function each call is evaluated for the concrete type it is copied for. On an `opaque` type every shape function except `type_name` and `type_notes` is refused, since the cases are hidden. `find_case[T](name)` in `std/reflect` finds a case by name as a `option[i64]`, built on `case_count` and `case_name_at`.
+The shape functions inspect a type and work in any function, not only a derived body. `value.case_index()`, `value.case_name()` and `value.case_notes()` return the case a value holds and its notes. `value.case_number()` returns the number the value is stored as, which costs nothing. It differs from `case_index` once a union packs a case into its number, since such a case takes one number for each value its fields can hold. Those bits ignore a field type's own `equals`, so hash, compare, sort and encode by `case_index`, which costs the same single read for a union with no packed case. `case_count[T]()` counts the cases of `T`, `case_name_at[T](index)` returns the name of the case at `index` (or `""` past the last), and `case_notes_at[T](index)` returns its notes (or `[]` past the last). `type_name[T]()` returns the type's name without its directory, and `type_notes[T]()` returns the notes attached to `T`. `type_holds[A, B]()` is `true` when a value of `A` can contain a value of `B`, either because `A` is `B` or because one of its fields can reach `B` through any field type, generic type argument or opaque type's fields. A function type holds nothing, since a closure's captured values are not fields. A non-union type has one case named after the type, so a record gives 0, its own name and its own notes. In a generic function each call is evaluated for the concrete type it is copied for. On an `opaque` type every shape function except `type_name` and `type_notes` is refused, since the cases are hidden. `find_case[T](name)` in `std/reflect` finds a case by name as a `Option[i64]`, built on `case_count` and `case_name_at`.
 
 ### Notes and refusals
 
-A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `string`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, reflection reads them as `list[note]` (`std/reflect/`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
+A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `string`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, reflection reads them as `List[Note]` (`std/reflect/`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
 
 The one exception is `main`, whose notes the compiler reads to name the program in its executable. In the program's own directory, `main` can carry `name` and `version`, both strings and given together.
 
@@ -264,12 +264,12 @@ Inside a `derived` body or an `impl`, `refuse(message)` (type `never`) refuses t
 
 ```qdx
 #[about = "Server settings"]
-record settings {
+record Settings {
   #[help = "Port number", default = 8080]
   port: i64
 }
 
-trait documented {
+trait Documented {
   fn check_docs(self) -> bool derived {
     self.fold_fields(true, |ok, field| {
       if not field.notes.has_note("help") {
@@ -279,11 +279,11 @@ trait documented {
   }
 }
 
-impl documented for i64 { fn check_docs(self: i64) -> bool { true } }
+impl Documented for i64 { fn check_docs(self: i64) -> bool { true } }
 
 fn main() -> i64 {
-  let s = settings(port: 8080);
-  if s.check_docs() { type_notes[settings]().len() } else { 0 }
+  let s = Settings(port: 8080);
+  if s.check_docs() { type_notes[Settings]().len() } else { 0 }
 }
 ```
 
@@ -291,44 +291,44 @@ fn main() -> i64 {
 1
 ```
 
-The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equality`, which lets it use `field.left == field.right`.
+The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs Equal`, which lets it use `field.left == field.right`.
 
 - **When a type has the trait.** It has its own `impl`, or it is a record or union whose field types all have the needs and have the trait wherever the body, unrolled for the type, calls a trait function on the field. A field the body only passes along, or leaves out with a branch that is known once the body is unrolled, needs nothing. Otherwise a use of the trait for it is refused with the field that lacks it.
 - **Bodies that look at no field.** A derived body without `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` or a shape function needs only what it names in `needs`, so it works for every record and union that has those traits, an opaque type included, and runs on the value itself.
-- **Opaque types.** Their fields are never taken apart. A derived function runs on the value the type's `compared as` or `ordered as` function gives, so an `ordered_map` is shown as its entries. An opaque type without a view needs an `impl` beside it.
+- **Opaque types.** Their fields are never taken apart. A derived function runs on the value the type's `compared as` or `ordered as` function gives, so an `OrderedMap` is shown as its entries. An opaque type without a view needs an `impl` beside it.
 - **Cost.** Each reflection walk becomes plain code for each type, one step per field, so it costs what a hand-written `impl` would.
 
 A pass over a tree usually handles a few cases and rebuilds the rest unchanged. Inside an `impl`, a `match` can end with an `others` arm that gives every case not written out to the derived version of the same function, which applies the function to each field and rebuilds the case. Calls on the fields still reach the `impl`, so the cases written out are used all the way down.
 
 ```qdx
-trait renamed {
+trait Renamed {
   fn rename(self, suffix: string) -> self derived {
     self.map_fields(|field| field.value.rename(suffix))
   }
 }
 
-impl renamed for i64 {
+impl Renamed for i64 {
   fn rename(self: i64, suffix: string) -> i64 { self }
 }
 
-impl renamed for string {
+impl Renamed for string {
   fn rename(self: string, suffix: string) -> string { self }
 }
 
-union term { name(text: string), number(value: i64), add(left: term, right: term) }
+union Term { Name(text: string), Number(value: i64), Add(left: Term, right: Term) }
 
-impl renamed for term {
-  fn rename(self: term, suffix: string) -> term {
+impl Renamed for Term {
+  fn rename(self: Term, suffix: string) -> Term {
     match self {
-      name(text) => name(text: text ++ suffix),
+      Name(text) => Name(text: text ++ suffix),
       others => derived self.rename(suffix)
     }
   }
 }
 
 fn main() -> i64 {
-  let t = add(left: name(text: "x"), right: add(left: number(value: 1), right: name(text: "y")));
-  if t.rename("1") == add(left: name(text: "x1"), right: add(left: number(value: 1), right: name(text: "y1"))) { 0 } else { 1 }
+  let t = Add(left: Name(text: "x"), right: Add(left: Number(value: 1), right: Name(text: "y")));
+  if t.rename("1") == Add(left: Name(text: "x1"), right: Add(left: Number(value: 1), right: Name(text: "y1"))) { 0 } else { 1 }
 }
 ```
 
@@ -343,18 +343,18 @@ fn main() -> i64 {
 Functions that take `self` and share a name, as described under calls with `self`, can have a derived function of their own. It is written once, with `self` and no type, followed by `derived` and a body, as a trait function's derived body is, and it serves every record and union for which no function of the family is written. The family's other functions take what it takes, with `self` given a type, and a call on a type with its own function uses that one.
 
 ```qdx
-record leaf { n: i64 }
+record Leaf { n: i64 }
 
-union tree { node(left: tree, right: tree), tip(value: leaf, weight: i64) }
+union Tree { Node(left: Tree, right: Tree), Tip(value: Leaf, weight: i64) }
 
 fn leaves(self, sum: i64) -> i64 derived {
-  self.fold_fields(sum, |s, field| if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s })
+  self.fold_fields(sum, |s, field| if type_holds[field.type, Leaf]() { field.value.leaves(s) } else { s })
 }
 
-fn leaves(self: leaf, sum: i64) -> i64 { sum + self.n }
+fn leaves(self: Leaf, sum: i64) -> i64 { sum + self.n }
 
 fn main() -> i64 {
-  let t = node(left: tip(value: leaf(n: 2), weight: 7), right: tip(value: leaf(n: 3), weight: 9));
+  let t = Node(left: Tip(value: Leaf(n: 2), weight: 7), right: Tip(value: Leaf(n: 3), weight: 9));
   t.leaves(0)
 }
 ```
@@ -363,33 +363,33 @@ fn main() -> i64 {
 5
 ```
 
-Everything about derived bodies holds for it unchanged, and a function of the family can end a `match` with `others => derived self.f(...)`, which gives the cases it does not write to the derived function. A function of the family may be for one instance of a generic type, such as `list[i64]`, which then comes before the derived function for that instance while other lists use the derived one. The `weight` above needs no `leaves`, since the derived body calls it only on fields that can hold a `leaf`.
+Everything about derived bodies holds for it unchanged, and a function of the family can end a `match` with `others => derived self.f(...)`, which gives the cases it does not write to the derived function. A function of the family may be for one instance of a generic type, such as `List[i64]`, which then comes before the derived function for that instance while other lists use the derived one. The `weight` above needs no `leaves`, since the derived body calls it only on fields that can hold a `Leaf`.
 
 A record that keeps its case in one field alongside shared fields is walked by matching on that field. For each case `others` covers, the compiler runs the record's derived body with that field's case already known. The body's call on that field then goes straight to the field type's derived body for that case, unless the field's type defines its own function, which is called as usual.
 
 ```qdx
-record leaf { n: i64 }
+record Leaf { n: i64 }
 
-union form { tip(value: leaf), fork(left: node, right: node), hidden(inner: node) }
+union Form { Tip(value: Leaf), Fork(left: Node, right: Node), Hidden(inner: Node) }
 
-record node { line: i64, form: form }
+record Node { line: i64, form: Form }
 
 fn leaves(self, sum: i64) -> i64 derived {
-  self.fold_fields(sum, |s, field| if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s })
+  self.fold_fields(sum, |s, field| if type_holds[field.type, Leaf]() { field.value.leaves(s) } else { s })
 }
 
-fn leaves(self: leaf, sum: i64) -> i64 { sum + self.n }
+fn leaves(self: Leaf, sum: i64) -> i64 { sum + self.n }
 
-fn leaves(self: node, sum: i64) -> i64 {
+fn leaves(self: Node, sum: i64) -> i64 {
   match self.form {
-    hidden(_) => sum,
+    Hidden(_) => sum,
     others => derived self.leaves(sum)
   }
 }
 
 fn main() -> i64 {
-  let hiding = node(line: 3, form: hidden(inner: node(line: 4, form: tip(value: leaf(n: 3)))));
-  node(line: 1, form: fork(left: node(line: 2, form: tip(value: leaf(n: 2))), right: hiding)).leaves(0)
+  let hiding = Node(line: 3, form: Hidden(inner: Node(line: 4, form: Tip(value: Leaf(n: 3)))));
+  Node(line: 1, form: Fork(left: Node(line: 2, form: Tip(value: Leaf(n: 2))), right: hiding)).leaves(0)
 }
 ```
 

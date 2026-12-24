@@ -6,8 +6,8 @@ Status: draft proposal, 24 November 2026. Not yet approved or scheduled. Builds 
 
 SHA-256 (`std/crypto/sha256`), BLAKE3 (`std/crypto/blake3`), future `M2` codecs (`gzip` sliding windows, Huffman tables, TLS/ChaCha20 state) and `engine` grids all need small, fixed-size indexed buffers such as 16 `u32` words. Today a qdx author has only two choices:
 
-1. **Name every word by hand** (as `std/crypto/sha256` does with the fields `w0` to `w15` of its `window` record, or `std/crypto/blake3` packing `u32` pairs into `u64`).
-2. **Use `list[T]`** (heap-allocated linked list with O(n) indexing, which took about 10 times the instructions in a SHA-256 benchmark since removed).
+1. **Name every word by hand** (as `std/crypto/sha256` does with the fields `w0` to `w15` of its `Window` record, or `std/crypto/blake3` packing `u32` pairs into `u64`).
+2. **Use `List[T]`** (heap-allocated linked list with O(n) indexing, which took about 10 times the instructions in a SHA-256 benchmark since removed).
 
 Neither satisfies requirement 1 of `performance.md` (clean code is never slower than hand-flattened code).
 
@@ -25,12 +25,12 @@ In order of importance:
 Three language/compiler features underpin `[T; N]` (two are already built):
 
 1. **Multi-word value layout (`S2`, built):** Records, stack frames, calling conventions and monomorphized generics support values larger than 1 word (8 bytes).
-2. **Static uniqueness / linear-use analysis (built for `vec` in `compiler/ir/unique`):** An IR pass over ANF that marks in-place updates when a value has no subsequent reads on any control-flow path and does not escape to an outer scope. It needs extending to fixed-size array `with_at`, falling back to copying `N * size_of(T)` bytes when uniqueness cannot be proved.
+2. **Static uniqueness / linear-use analysis (built for `Vec` in `compiler/ir/unique`):** An IR pass over ANF that marks in-place updates when a value has no subsequent reads on any control-flow path and does not escape to an outer scope. It needs extending to fixed-size array `with_at`, falling back to copying `N * size_of(T)` bytes when uniqueness cannot be proved.
 3. **Const generic length parameters (not yet built):** A type such as `array[T, N]` (or `[T; N]`) requires integer constants `N` as type parameters, checked at compile time and specialized during monomorphization alongside type parameters.
 
 ## Open questions (to decide before implementation)
 
-1. **Syntax:** `[u32; 16]` (Rust-style, familiar to coding agents) vs `array[u32, 16]` (uniform with `list[T]` and `map[K, V]`).
+1. **Syntax:** `[u32; 16]` (Rust-style, familiar to coding agents) vs `array[u32, 16]` (uniform with `List[T]` and `Map[K, V]`).
 2. **Stack vs heap threshold:** Small arrays (e.g. `[u32; 16]` = 64 B) live inline on the stack or in records. Should very large arrays (e.g. `[u8; 32768]` for `gzip`) also live inline or be heap-allocated?
 3. **Interaction with `P10`:** Fixed `N` makes `i & (N - 1)` provably in-bounds for power-of-two `N` (such as SHA-256's `w[i & 15]`), eliminating bounds checks with zero runtime cost.
 
@@ -38,5 +38,5 @@ Three language/compiler features underpin `[T; N]` (two are already built):
 
 1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/check/checked/layout.qdx`).
 2. Add const integer parameters to `compiler/source`, `compiler/parse` and `compiler/check`.
-3. Add `[T; N]` / `array[T, N]` with `at`, `with_at`, `len` and derived traits (`equality`, `ordering`, `shown`, `hashed`, `encoded`, `decoded`).
+3. Add `[T; N]` / `array[T, N]` with `at`, `with_at`, `len` and derived traits (`Equal`, `Order`, `Show`, `Hash`, `Encode`, `Decode`).
 4. Extend static uniqueness in `compiler/ir/unique` to lower array `with_at` in place, and measure on `sha256` and `gzip`.

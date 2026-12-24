@@ -7,11 +7,11 @@ qdx has no exceptions and no `null`. A function that can fail says so in its res
 
 ## Results
 
-A function that can fail returns `result[T, E]`, which is either `ok(value: ...)` with a `T` or `err(error: ...)` with an `E`.
+A function that can fail returns `Result[T, E]`, which is either `Ok(value: ...)` with a `T` or `Err(error: ...)` with an `E`.
 
 ```qdx
-fn half(n: i64) -> result[i64, string] {
-  if n % 2 == 0 { ok(value: n / 2) } else { err(error: "odd") }
+fn half(n: i64) -> Result[i64, string] {
+  if n % 2 == 0 { Ok(value: n / 2) } else { Err(error: "odd") }
 }
 
 fn main() -> i64 {
@@ -20,19 +20,19 @@ fn main() -> i64 {
 ```
 
 ```output
-ok(value: 5) err(error: "odd")
+Ok(value: 5) Err(error: "odd")
 ```
 
 ## Passing an error on
 
-Writing `?` after a call takes the value out of an `ok`. On an `err`, it returns that error from the function at once, so a chain of steps that can each fail reads as plain code.
+Writing `?` after a call takes the value out of an `Ok`. On an `Err`, it returns that error from the function at once, so a chain of steps that can each fail reads as plain code.
 
 ```qdx
-fn half(n: i64) -> result[i64, string] {
-  if n % 2 == 0 { ok(value: n / 2) } else { err(error: "odd") }
+fn half(n: i64) -> Result[i64, string] {
+  if n % 2 == 0 { Ok(value: n / 2) } else { Err(error: "odd") }
 }
 
-fn quarter(n: i64) -> result[i64, string] {
+fn quarter(n: i64) -> Result[i64, string] {
   let h = half(n)?;
   half(h)
 }
@@ -43,14 +43,14 @@ fn main() -> i64 {
 ```
 
 ```output
-ok(value: 3) err(error: "odd")
+Ok(value: 3) Err(error: "odd")
 ```
 
 When the error inside `?` has a different type from the function's own, and the function's error type is a union with one case that holds it, `?` wraps the error in that case by itself. The [tour]({{< relref "/learn/tour#errors-are-values" >}}) shows a parse error wrapped this way.
 
 ## A value that may be missing
 
-`option[T]` is either `some(value: ...)` or `none()`. Searching a list gives one, and `unwrap_or` gives a fallback for the missing case.
+`Option[T]` is either `Some(value: ...)` or `None()`. Searching a list gives one, and `unwrap_or` gives a fallback for the missing case.
 
 ```qdx
 fn main() -> i64 {
@@ -61,23 +61,23 @@ fn main() -> i64 {
 ```
 
 ```output
-some(value: 8) none() 0
+Some(value: 8) None() 0
 ```
 
-`?` works on an `option` too, returning `none()` from the function. Inside a function that returns a `result`, `.ok_or(error)` turns the `option` into a `result` first.
+`?` works on an `Option` too, returning `None()` from the function. Inside a function that returns a `Result`, `.ok_or(error)` turns the `Option` into a `Result` first.
 
 ## When main fails
 
-`main` can return `result[i64, E]`. An `ok` gives the exit status, and an `err` writes `error: ` and the shown error to standard error, then exits with status 1.
+`main` can return `Result[i64, E]`. An `Ok` gives the exit status, and an `Err` writes `error: ` and the shown error to standard error, then exits with status 1.
 
 ```qdx
-fn half(n: i64) -> result[i64, string] {
-  if n % 2 == 0 { ok(value: n / 2) } else { err(error: "odd") }
+fn half(n: i64) -> Result[i64, string] {
+  if n % 2 == 0 { Ok(value: n / 2) } else { Err(error: "odd") }
 }
 
-fn main() -> result[i64, string] {
+fn main() -> Result[i64, string] {
   let n = half(7)?;
-  ok(value: n)
+  Ok(value: n)
 }
 ```
 

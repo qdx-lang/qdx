@@ -6,35 +6,35 @@ weight: 4
 ## fields of ... must be named
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { point(3, 4).x }
+fn main() -> i64 { Point(3, 4).x }
 ```
 
 ```error
-fields of 'point' must be named, as in point(field: value)
+fields of 'Point' must be named, as in Point(field: value)
 ```
 
-Write `point(x: 3, y: 4)`.
+Write `Point(x: 3, y: 4)`.
 
 ## ... is made with its fields named, so it takes no value before a dot
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { 1.point(x: 1, y: 2).x }
+fn main() -> i64 { 1.Point(x: 1, y: 2).x }
 ```
 
 ```error
-'point' is a constructor and cannot be called with a dot. Write point(field: value)
+'Point' is a constructor and cannot be called with a dot. Write Point(field: value)
 ```
 
-A record or union case is constructed directly as `point(x: 1, y: 2)`, never after a dot.
+A record or union case is constructed directly as `Point(x: 1, y: 2)`, never after a dot.
 
 ## a list is made with a case that has the field ...
 
 ```qdx
-union list[T] { nil(), cons(first: T, rest: list[T]) }
+union List[T] { Nil(), Cons(first: T, rest: List[T]) }
 
 fn main() -> i64 {
   let xs = [1];
@@ -43,21 +43,21 @@ fn main() -> i64 {
 ```
 
 ```error
-a list is made with a case that has the field 'head', but 'list[T]' has none
+a list is made with a case that has the field 'head', but 'List[T]' has none
 ```
 
-List literals stand for the bare names `nil` and `cons`. When a directory declares its own `cons` case, it must have fields named `head` and `tail`.
+List literals stand for the bare names `Nil` and `Cons`. When a directory declares its own `Cons` case, it must have fields named `head` and `tail`.
 
 ## ... has no field ...
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { point(x: 1, z: 2).x }
+fn main() -> i64 { Point(x: 1, z: 2).x }
 ```
 
 ```error
-'point' has no field 'z'
+'Point' has no field 'z'
 ```
 
 The name after the record or case lists the fields it takes. Fields can be named in any order.
@@ -65,25 +65,25 @@ The name after the record or case lists the fields it takes. Fields can be named
 ## field ... of ... is given more than once
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { point(x: 1, x: 2).x }
+fn main() -> i64 { Point(x: 1, x: 2).x }
 ```
 
 ```error
-field 'x' of 'point' is given more than once
+field 'x' of 'Point' is given more than once
 ```
 
 ## ... is missing field ...
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { point(x: 1).x }
+fn main() -> i64 { Point(x: 1).x }
 ```
 
 ```error
-'point' is missing field 'y'
+'Point' is missing field 'y'
 ```
 
 Every field gets a value when the record or case is made. There are no default values.
@@ -91,25 +91,25 @@ Every field gets a value when the record or case is made. There are no default v
 ## field ... of ... must be ...
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { point(x: true, y: 1).y }
+fn main() -> i64 { Point(x: true, y: 1).y }
 ```
 
 ```error
-field 'x' of 'point' must be i64 but is bool
+field 'x' of 'Point' must be i64 but is bool
 ```
 
 ## record ... has no field ...
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { point(x: 1, y: 2).z }
+fn main() -> i64 { Point(x: 1, y: 2).z }
 ```
 
 ```error
-record 'point' has no field 'z'
+record 'Point' has no field 'z'
 ```
 
 ## only records have fields
@@ -130,23 +130,23 @@ A dot reads a field of a record. To get at the fields of a union value, use `mat
 ## a record changes by assigning a field of a 'let mut'
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { (point(x: 1, y: 2) with { x: 3 }).x }
+fn main() -> i64 { (Point(x: 1, y: 2) with { x: 3 }).x }
 ```
 
 ```error
 a record changes by assigning a field of a 'let mut', as in 'p.x = 1', since 'with' only binds an ambient
 ```
 
-Bind the record with `let mut`, assign the field and use the name, as in `let mut p = point(x: 1, y: 2); p.x = 3;`. When every field changes, make the record by its name.
+Bind the record with `let mut`, assign the field and use the name, as in `let mut p = Point(x: 1, y: 2); p.x = 3;`. When every field changes, make the record by its name.
 
 ## '=' assigns to a name or to a field of one
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn made() -> point { point(x: 1, y: 2) }
+fn made() -> Point { Point(x: 1, y: 2) }
 
 fn main() -> i64 {
   made().x = 3;
@@ -165,7 +165,7 @@ Only a value with a name can change. Bind the result with `let mut` and assign i
 ```qdx
 fn main() -> i64 {
   match 1 {
-    one() => 1
+    One() => 1
   }
 }
 ```
@@ -179,20 +179,20 @@ only unions can be matched, but this is i64
 ## is not a case of ...
 
 ```qdx
-union light { red(), green() }
+union Light { Red(), Green() }
 
-union shape { circle(radius: i64) }
+union Shape { Circle(radius: i64) }
 
 fn main() -> i64 {
-  match red() {
-    red() => 1,
-    circle(radius) => radius
+  match Red() {
+    Red() => 1,
+    Circle(radius) => radius
   }
 }
 ```
 
 ```error
-'circle' is not a case of 'light'
+'Circle' is not a case of 'Light'
 ```
 
 An arm names a case of another union, or a name that is no case at all. There is no catch-all arm.
@@ -200,31 +200,31 @@ An arm names a case of another union, or a name that is no case at all. There is
 ## case ... is matched more than once
 
 ```qdx
-union light { red(), green() }
+union Light { Red(), Green() }
 
 fn main() -> i64 {
-  match red() {
-    red() => 1,
-    red() => 2,
-    green() => 3
+  match Red() {
+    Red() => 1,
+    Red() => 2,
+    Green() => 3
   }
 }
 ```
 
 ```error
-case 'red' is matched more than once
+case 'Red' is matched more than once
 ```
 
 ## pattern ... is already covered
 
 ```qdx
-union stmt { st_let(x: i64), st_nop() }
+union Stmt { StLet(x: i64), StNop() }
 
-fn pick(xs: list[stmt]) -> i64 {
+fn pick(xs: List[Stmt]) -> i64 {
   match xs {
-    nil() => 0,
-    cons(_, _) => 1,
-    cons(st_let(x), _) => x
+    Nil() => 0,
+    Cons(_, _) => 1,
+    Cons(StLet(x), _) => x
   }
 }
 
@@ -232,7 +232,7 @@ fn main() -> i64 { pick([]) }
 ```
 
 ```error
-pattern 'cons(st_let(x), _)' is already covered
+pattern 'Cons(StLet(x), _)' is already covered
 ```
 
 In a nested `match`, arms are checked top to bottom. Put more specific patterns before broader ones that use `_` or a variable in the same position.
@@ -240,68 +240,68 @@ In a nested `match`, arms are checked top to bottom. Put more specific patterns 
 ## match on ... is missing
 
 ```qdx
-union light { red(), green(), blue() }
+union Light { Red(), Green(), Blue() }
 
 fn main() -> i64 {
-  match red() {
-    red() => 1,
-    green() => 2
+  match Red() {
+    Red() => 1,
+    Green() => 2
   }
 }
 ```
 
 ```error
-match on 'light' is missing: blue
+match on 'Light' is missing: Blue
 ```
 
-Add an arm for every case listed. In a nested or tuple `match`, the message shows a concrete missing combination such as `some(d_test())`. This is the error you get at each `match` after adding a case to a union.
+Add an arm for every case listed. In a nested or tuple `match`, the message shows a concrete missing combination such as `Some(d_test())`. This is the error you get at each `match` after adding a case to a union.
 
 ## has ... field(s) but the pattern names ...
 
 ```qdx
-union maybe_pair { pair(first: i64, second: i64), none() }
+union MaybePair { Pair(first: i64, second: i64), None() }
 
 fn main() -> i64 {
-  match none() {
-    pair(a) => a,
-    none() => 0
+  match None() {
+    Pair(a) => a,
+    None() => 0
   }
 }
 ```
 
 ```error
-'pair' has 2 field(s) but the pattern names 1
+'Pair' has 2 field(s) but the pattern names 1
 ```
 
-A pattern gives one name for each field of the case. Write `_` for a field the arm does not use: `pair(a, _)`, or `pair(..)` when it uses none of them.
+A pattern gives one name for each field of the case. Write `_` for a field the arm does not use: `Pair(a, _)`, or `Pair(..)` when it uses none of them.
 
 ## has no fields, so write ...() instead of ...(..)
 
 ```qdx
-union maybe { some(value: i64), none() }
+union Maybe { Some(value: i64), None() }
 
 fn main() -> i64 {
-  match none() {
-    some(x) => x,
-    none(..) => 0
+  match None() {
+    Some(x) => x,
+    None(..) => 0
   }
 }
 ```
 
 ```error
-'none' has no fields, so write 'none()' instead of 'none(..)'
+'None' has no fields, so write 'None()' instead of 'None(..)'
 ```
 
-`..` ignores every field of a case, and a case without fields has none to ignore. Write `none()`.
+`..` ignores every field of a case, and a case without fields has none to ignore. Write `None()`.
 
 ## a match has no catch-all arm
 
 ```qdx
-union light { red(), green() }
+union Light { Red(), Green() }
 
 fn main() -> i64 {
-  match red() {
-    red() => 1,
+  match Red() {
+    Red() => 1,
     _ => 0
   }
 }
@@ -311,7 +311,7 @@ fn main() -> i64 {
 a match has no catch-all arm. Give an arm for every case
 ```
 
-Write an arm for each case, here `green() => 0`. Then adding a case to the union shows every `match` that needs a new arm.
+Write an arm for each case, here `Green() => 0`. Then adding a case to the union shows every `match` that needs a new arm.
 
 ## '_' is not a name
 
@@ -331,12 +331,12 @@ To run an expression only for what it does, write it as a line of its own ending
 ## pattern names ... more than once
 
 ```qdx
-union maybe_pair { pair(first: i64, second: i64), none() }
+union MaybePair { Pair(first: i64, second: i64), None() }
 
 fn main() -> i64 {
-  match none() {
-    pair(a, a) => a,
-    none() => 0
+  match None() {
+    Pair(a, a) => a,
+    None() => 0
   }
 }
 ```
@@ -348,17 +348,17 @@ pattern names 'a' more than once
 ## pattern for ... must bind the same names as ...
 
 ```qdx
-union pair { left(val: i64), right() }
+union Pair { Left(val: i64), Right() }
 
 fn main() -> i64 {
-  match left(val: 1) {
-    left(x) | right() => x
+  match Left(val: 1) {
+    Left(x) | Right() => x
   }
 }
 ```
 
 ```error
-pattern for 'right' must bind the same names as 'left': missing 'x'
+pattern for 'Right' must bind the same names as 'Left': missing 'x'
 ```
 
 Every alternative joined by `|` in an arm must bind the same names (outside `_`) so the arm's body can read every bound variable regardless of which case matched.
@@ -366,17 +366,17 @@ Every alternative joined by `|` in an arm must bind the same names (outside `_`)
 ## binder ... has type ... in ..., but type ... in ...
 
 ```qdx
-union item { number(val: i64), truth(val: bool) }
+union Item { Number(val: i64), Truth(val: bool) }
 
 fn main() -> i64 {
-  match number(val: 1) {
-    number(x) | truth(x) => 0
+  match Number(val: 1) {
+    Number(x) | Truth(x) => 0
   }
 }
 ```
 
 ```error
-binder 'x' has type bool in 'truth', but type i64 in 'number'
+binder 'x' has type bool in 'Truth', but type i64 in 'Number'
 ```
 
 Each variable bound across an arm's `|` alternatives must have the same concrete type in every alternative.
@@ -384,16 +384,16 @@ Each variable bound across an arm's `|` alternatives must have the same concrete
 ## 'others' cannot be combined with '|'
 
 ```qdx
-trait bumped {
+trait Bumped {
   fn bump(self) -> self derived { self }
 }
 
-union light { red(), green() }
+union Light { Red(), Green() }
 
-impl bumped for light {
-  fn bump(self: light) -> light {
+impl Bumped for Light {
+  fn bump(self: Light) -> Light {
     match self {
-      red() | others => self
+      Red() | others => self
     }
   }
 }
@@ -408,18 +408,18 @@ fn main() -> i64 { 0 }
 ## arm must be ...
 
 ```qdx
-union light { red(), green() }
+union Light { Red(), Green() }
 
 fn main() -> i64 {
-  match red() {
-    red() => 1,
-    green() => true
+  match Red() {
+    Red() => 1,
+    Green() => true
   }
 }
 ```
 
 ```error
-'green' arm must be i64 but is bool
+'Green' arm must be i64 but is bool
 ```
 
 All arms of a `match` produce the same type.

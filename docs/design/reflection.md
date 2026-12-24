@@ -1,6 +1,6 @@
 # Reflection over declarations (`R2`)
 
-Status: deferred, since no planned work needs it. Traits, `impl`, constraints, derived functions with `fold`, `build` and `part`, shape functions, notes and refusals are built and documented in `docs/content/language/generics.md`, and `command_line` in `std/cli`, built on notes and refusals, in `docs/content/library/io.md`. What is left is seeing declarations, not only the fields of values. Like notes and refusals, it is a general primitive, so every library gets it and the compiler learns nothing about tests or command lines.
+Status: deferred, since no planned work needs it. Traits, `impl`, constraints, derived functions with `fold`, `build` and `Part`, shape functions, notes and refusals are built and documented in `docs/content/language/generics.md`, and `CommandLine` in `std/cli`, built on notes and refusals, in `docs/content/library/io.md`. What is left is seeing declarations, not only the fields of values. Like notes and refusals, it is a general primitive, so every library gets it and the compiler learns nothing about tests or command lines.
 
 ## Requirements
 
@@ -19,7 +19,7 @@ The requirements apply to both sides, the agent writing generic code and the age
 
 ## Declarations
 
-A `fold` can walk the program's tests as it walks a type's fields. The test harness gets its tests from a list of function values today, through `program_tests()`, and does not wait for this, but this could later give `std/test` the same list, and it is the general form for finding declarations, such as functions by their notes. Each step has the test's name, subject, place and claim text as `bytes`, its `stops` message as a `option[bytes]`, and `run`, the test as a function value that gives its outcome. The program's tests are those of its own directory, in source order, which keeps requirement 7. The body is checked once against those types, as a derived body is checked against its trait, which keeps requirement 2, and it is unrolled when the program is compiled, one step per test, which keeps requirement 6. Tests are the first kind it covers because they are the declarations a library already finds. Functions with notes, such as the handlers of a command line, are the next kind it can cover, in the same form.
+A `fold` can walk the program's tests as it walks a type's fields. The test harness gets its tests from a list of function values today, through `program_tests()`, and does not wait for this, but this could later give `std/test` the same list, and it is the general form for finding declarations, such as functions by their notes. Each step has the test's name, subject, place and claim text as `bytes`, its `stops` message as a `Option[bytes]`, and `run`, the test as a function value that gives its outcome. The program's tests are those of its own directory, in source order, which keeps requirement 7. The body is checked once against those types, as a derived body is checked against its trait, which keeps requirement 2, and it is unrolled when the program is compiled, one step per test, which keeps requirement 6. Tests are the first kind it covers because they are the declarations a library already finds. Functions with notes, such as the handlers of a command line, are the next kind it can cover, in the same form.
 
 ## Order of work
 

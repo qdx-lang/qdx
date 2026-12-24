@@ -4,7 +4,7 @@ Status: proposal, 13 December 2026, split out of `maps.md`. Not scheduled, and n
 
 ## Idea
 
-The compiler keeps the names of variables, functions and types as `bytes`, and nearly every hot table is keyed by them, so each lookup hashes or compares text. Giving each name a number once, and using the number from then on, would make those keys one word. Comparing two names would be one instruction, and tables inside one function could become a `vec` indexed by the number.
+The compiler keeps the names of variables, functions and types as `bytes`, and nearly every hot table is keyed by them, so each lookup hashes or compares text. Giving each name a number once, and using the number from then on, would make those keys one word. Comparing two names would be one instruction, and tables inside one function could become a `Vec` indexed by the number.
 
 ## What makes it large
 

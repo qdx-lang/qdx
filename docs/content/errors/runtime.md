@@ -31,7 +31,7 @@ fn main() -> i64 { if scaled(1e200, 1e200) > 0.0 { 0 } else { 1 } }
 1:47: error: the result is too large for f64
 ```
 
-Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats, or on one lane of a float vector, when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `none()` instead. `exp`, `exp2`, `exp_m1`, `pow`, `hypot`, `sinh`, `cosh` and the `tan` of an `f16` say the same without a position, and their `checked_` forms give `none()`.
+Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats, or on one lane of a float vector, when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `None()` instead. `exp`, `exp2`, `exp_m1`, `pow`, `hypot`, `sinh`, `cosh` and the `tan` of an `f16` say the same without a position, and their `checked_` forms give `None()`.
 
 ## the logarithm of a number that is not above zero
 
@@ -59,7 +59,7 @@ fn main() -> i64 { if grown(-8.0, 0.5) > 0.0 { 0 } else { 1 } }
 a negative number raised to a power that is not whole
 ```
 
-Raised by `pow`, since such a power is not a real number. The cube root of a number below zero is `x.cbrt()`. Zero raised to a power below zero stops with `division by zero`. `checked_pow` gives `none()` for both.
+Raised by `pow`, since such a power is not a real number. The cube root of a number below zero is `x.cbrt()`. Zero raised to a power below zero stops with `division by zero`. `checked_pow` gives `None()` for both.
 
 ## the inverse sine of a number outside -1 to 1
 
@@ -199,7 +199,7 @@ A library function that cannot do what it was asked calls `panic`. These message
 | --- | --- |
 | `unwrap on err: ...` | `result.unwrap`, showing the unwrapped error |
 | `unwrap on none` | `option.unwrap` |
-| `error: ...` | `main` returning `result[i64, E]` with `err`, showing the error |
+| `error: ...` | `main` returning `Result[i64, E]` with `Err`, showing the error |
 | `write failed` | `print` when writing to standard output fails |
 | `slice: range is outside the vec` | `vec.slice`, when `start` or `end` is outside `0..len` |
 
@@ -208,7 +208,7 @@ fn main() -> i64 { "12a".parse().unwrap() }
 ```
 
 ```stops
-unwrap on err: invalid_digit(at: 2)
+unwrap on err: InvalidDigit(at: 2)
 ```
 
 ## Stopping with no message

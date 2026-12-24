@@ -95,7 +95,7 @@ fn main() -> i64 { with depth = 1 { current() } }
 pub fn 'current' uses ambient 'depth' without declaring 'using (depth)'
 ```
 
-List every ambient a `pub fn` reaches and does not bind itself in `using (...)`. Conversely, declaring an ambient that is never used says `pub fn '...' declares unused ambient '...' in 'using'`, and an `impl` function cannot use an ambient not declared on its trait (`impl function '...' uses ambient '...' not declared on trait '...'`). A function that uses an ambient cannot be taken as a function value, and a closure cannot mutate an `ambient mut`.
+List every ambient a `pub fn` reaches and does not bind itself in `using (...)`. Conversely, declaring an ambient that is never used says `pub fn '...' declares unused ambient '...' in 'using'`, and an `impl` function cannot use an ambient not declared on its trait (`impl Function '...' uses ambient '...' not declared on trait '...'`). A function that uses an ambient cannot be taken as a function value, and a closure cannot mutate an `ambient mut`.
 
 ## cannot assign to immutable binding / read-only ambient
 

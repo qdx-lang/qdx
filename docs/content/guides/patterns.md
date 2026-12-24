@@ -10,31 +10,31 @@ The usual way to write the things qdx asks you to build yourself. Every program 
 A function over a [list]({{< relref "/language/lists#lists" >}}) is a `match` with two arms: one for the empty list, and one for an item and the rest.
 
 ```qdx
-fn sum(self: list[i64], total: i64) -> i64 {
+fn sum(self: List[i64], total: i64) -> i64 {
   match self {
-    nil() => total,
-    cons(head, tail) => tail.sum(total + head)
+    Nil() => total,
+    Cons(head, tail) => tail.sum(total + head)
   }
 }
 
-fn doubled(self: list[i64]) -> list[i64] {
+fn doubled(self: List[i64]) -> List[i64] {
   match self {
-    nil() => [],
-    cons(head, tail) => cons(head: head * 2, tail: tail.doubled())
+    Nil() => [],
+    Cons(head, tail) => Cons(head: head * 2, tail: tail.doubled())
   }
 }
 
-fn reversed_ints(self: list[i64], done: list[i64]) -> list[i64] {
+fn reversed_ints(self: List[i64], done: List[i64]) -> List[i64] {
   match self {
-    nil() => done,
-    cons(head, tail) => tail.reversed_ints(cons(head: head, tail: done))
+    Nil() => done,
+    Cons(head, tail) => tail.reversed_ints(Cons(head: head, tail: done))
   }
 }
 
-fn text_of(self: list[i64], done: string) -> string {
+fn text_of(self: List[i64], done: string) -> string {
   match self {
-    nil() => done,
-    cons(head, tail) => tail.text_of(done ++ " " ++ head.to_text())
+    Nil() => done,
+    Cons(head, tail) => tail.text_of(done ++ " " ++ head.to_text())
   }
 }
 
@@ -52,36 +52,36 @@ fn main() -> i64 {
 There are three ways to walk a list, and they differ in stack use.
 
 - **Fold it into one value**, as `sum` does. The answer is carried in a parameter and the function calls itself last, so the length of the list costs no stack.
-- **Build a new list in order**, as `doubled` does. Because the call to itself directly fills a field of the new `cons` cell, the compiler turns it into a loop that fills each cell in place, so it also runs in constant stack.
+- **Build a new list in order**, as `doubled` does. Because the call to itself directly fills a field of the new `Cons` cell, the compiler turns it into a loop that fills each cell in place, so it also runs in constant stack.
 - **Build a list backwards**, as `reversed_ints` does. It moves items onto a second list and calls itself last, which helps when building from an accumulator loop before reversing once at the end.
 
 The library's `reverse` flips any list in constant stack.
 
 ## A value that may be missing
 
-A function that may have nothing to return says so in its type, with the library's `option[T]`: `none()`, or `some(value: ...)`. The caller cannot reach the value without a `match`, and the `match` cannot leave out the missing case.
+A function that may have nothing to return says so in its type, with the library's `Option[T]`: `None()`, or `Some(value: ...)`. The caller cannot reach the value without a `match`, and the `match` cannot leave out the missing case.
 
 ```qdx
-record result { player: string, points: i64 }
+record Result { player: string, points: i64 }
 
-fn points_of(self: string, all: list[result]) -> option[i64] {
+fn points_of(self: string, all: List[Result]) -> Option[i64] {
   match all {
-    nil() => none(),
-    cons(head, tail) =>
-      if head.player == self { some(value: head.points) }
+    Nil() => None(),
+    Cons(head, tail) =>
+      if head.player == self { Some(value: head.points) }
       else { self.points_of(tail) }
   }
 }
 
-fn standing(self: string, all: list[result]) -> string {
+fn standing(self: string, all: List[Result]) -> string {
   match self.points_of(all) {
-    none() => self ++ " has not played",
-    some(points) => self ++ " has " ++ points.to_text()
+    None() => self ++ " has not played",
+    Some(points) => self ++ " has " ++ points.to_text()
   }
 }
 
 fn main() -> i64 {
-  let sheet = [result(player: "mira", points: 17)];
+  let sheet = [Result(player: "mira", points: 17)];
   print("{}\n{}", "mira".standing(sheet), "ines".standing(sheet))
 }
 ```
@@ -91,7 +91,7 @@ mira has 17
 ines has not played
 ```
 
-Use `option` when a missing value is an ordinary outcome, and `result[T, E]` (propagated with `?`) when a missing or failing outcome needs to say why. Use `panic` when it means the program or its input is broken. When an outcome has several distinct shapes of its own, declare a union with a case for each reason.
+Use `Option` when a missing value is an ordinary outcome, and `Result[T, E]` (propagated with `?`) when a missing or failing outcome needs to say why. Use `panic` when it means the program or its input is broken. When an outcome has several distinct shapes of its own, declare a union with a case for each reason.
 
 To look values up by a key, keep them in a [map]({{< relref "/library/collections#maps" >}}) instead of a list.
 
@@ -100,12 +100,12 @@ To look values up by a key, keep them in a [map]({{< relref "/library/collection
 A function returns one value, which can be a [tuple]({{< relref "/language/types#tuples" >}}) when it has several results, as `(i64, string)` is. When a reader would have to guess which position means what, such as two pieces of text, declare a record that names them.
 
 ```qdx
-record halves { before: string, after: string }
+record Halves { before: string, after: string }
 
-fn split_at_first(self: string, separator: string) -> halves {
+fn split_at_first(self: string, separator: string) -> Halves {
   match self.index_of(separator, 0) {
-    none() => halves(before: self, after: ""),
-    some(at) => halves(before: self.slice(0, at), after: self.slice(at + separator.len(), self.len()))
+    None() => Halves(before: self, after: ""),
+    Some(at) => Halves(before: self.slice(0, at), after: self.slice(at + separator.len(), self.len()))
   }
 }
 

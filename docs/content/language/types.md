@@ -19,8 +19,8 @@ weight: 2
 | `(A, B, ...)` | A [tuple]({{< relref "/language/types#tuples" >}}) holding values by position (`()` for zero elements, `(T,)` for one). |
 | a union | One of its declared cases, with that case's fields. |
 | `name[type, ...]` | A record or union with [type parameters]({{< relref "/language/generics#type-parameters" >}}), given its type arguments. |
-| `list[T]` | A [list]({{< relref "/language/lists#lists" >}}) of values of type `T`. |
-| `vec[T]` | A [vector]({{< relref "/language/lists#vectors" >}}) (contiguous growable array) of values of type `T`. |
+| `List[T]` | A [list]({{< relref "/language/lists#lists" >}}) of values of type `T`. |
+| `Vec[T]` | A [vector]({{< relref "/language/lists#vectors" >}}) (contiguous growable array) of values of type `T`. |
 | `fn(A, B) -> R` | A [function value]({{< relref "/language/functions#function-values" >}}) taking an `A` and a `B` and giving an `R`. |
 
 Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
@@ -29,14 +29,14 @@ Nothing is converted automatically from one type to another. The one exception i
 
 Arithmetic on every integer type wraps around past either end in every build. Code that needs overflow detection uses `checked_add`, `saturating_add` and the rest on [the library page]({{< relref "/library/bytes#integers" >}}), which cost a check only where they are called. Two integer types never mix, so `+`, `==` and every other operator require two values of the same type, and an error names both.
 
-A conversion is a call with the type's name, as in `u32(x)` or `i64(x)`. It keeps the lowest bits that fit the new type and reads them as that type, so `u8(300)` is 44 and `i8(u8(200))` is -56, and widening a signed value fills with copies of its sign. `x.try_into()` gives `none()` instead when the value does not fit the type its result goes to.
+A conversion is a call with the type's name, as in `u32(x)` or `i64(x)`. It keeps the lowest bits that fit the new type and reads them as that type, so `u8(300)` is 44 and `i8(u8(200))` is -56, and widening a signed value fills with copies of its sign. `x.try_into()` gives `None()` instead when the value does not fit the type its result goes to.
 
 ```qdx
 fn main() -> i64 {
   let small: u8 = 200;
   let wrapped: u8 = small + 100;
-  let fitted: option[i8] = small.try_into();
-  if wrapped == 44 and i8(small) == -56 and fitted == none() { 0 } else { 1 }
+  let fitted: Option[i8] = small.try_into();
+  if wrapped == 44 and i8(small) == -56 and fitted == None() { 0 } else { 1 }
 }
 ```
 
@@ -84,7 +84,7 @@ fn main() -> i64 {
 0
 ```
 
-Code that must not stop uses `checked_add`, `checked_div`, `try_into` and the rest on [the library page]({{< relref "/library/bytes#floats" >}}), which give `none()` instead, beside `sqrt`, `round` and the other functions on floats.
+Code that must not stop uses `checked_add`, `checked_div`, `try_into` and the rest on [the library page]({{< relref "/library/bytes#floats" >}}), which give `None()` instead, beside `sqrt`, `round` and the other functions on floats.
 
 Floats are compared, ordered, hashed, shown and encoded like other values, so they work as map keys and inside records. `0.0` and `-0.0` are one value there too, and both are shown as `0.0`.
 

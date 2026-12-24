@@ -22,8 +22,8 @@ User code sees only deterministic fork-join, never raw threads or channels:
   - If either branch stops (`panic` or runtime error), the program stops deterministically (if both stop, `left`'s stop wins so the error message does not depend on scheduling).
   - Because `F1b` closures capture immutable values, `join(|| tree_cv(left), || tree_cv(right))` in `std/crypto/blake3` is a one-line change.
 - **Library operations (in `std`):**
-  - `par_mapped[T, U](self: list[T], f: fn(T) -> U) -> list[U]` (divide-and-conquer over `join`, preserving exact element order).
-  - `par_folded[T, R](self: list[T], empty: R, leaf: fn(T) -> R, combine: fn(R, R) -> R) -> R` (fixed binary reduction tree, so `combine` is evaluated in a fixed tree shape independent of scheduling).
+  - `par_mapped[T, U](self: List[T], f: fn(T) -> U) -> List[U]` (divide-and-conquer over `join`, preserving exact element order).
+  - `par_folded[T, R](self: List[T], empty: R, leaf: fn(T) -> R, combine: fn(R, R) -> R) -> R` (fixed binary reduction tree, so `combine` is evaluated in a fixed tree shape independent of scheduling).
 
 ### Purity / side-effect boundary
 

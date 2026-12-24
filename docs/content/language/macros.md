@@ -6,7 +6,7 @@ weight: 10
 A macro is a function that runs in the compiler and writes code for the program. It is written in ordinary qdx, and the code it writes is checked like any other.
 
 ```qdx
-const fn power_code(base: code[i64], exponent: i64) -> code[i64] {
+const fn power_code(base: Code[i64], exponent: i64) -> Code[i64] {
   if exponent == 0 { code { 1 } }
   else {
     let rest = power_code(base, exponent - 1);
@@ -26,7 +26,7 @@ fn main() -> i64 { cube(2) }
 `cube` is compiled as `n * (n * (n * 1))`. The `if` and the calls of `power_code` are gone before the program exists.
 
 - **`const fn`** marks a function whose body can run in the compiler. It can still be called by the program as an ordinary function.
-- **`code { ... }`** is code for the program. Its type is `code[T]`, where `T` is the type of the value the code gives.
+- **`code { ... }`** is code for the program. Its type is `Code[T]`, where `T` is the type of the value the code gives.
 - **`$`** runs something in the compiler and puts the result in the code around it. `$name` puts in a name, and `$(...)` the result of an expression.
 
 ## The two stages
@@ -45,23 +45,23 @@ A mistake in a `code` block is found where the macro is written, even when nothi
 `cases_of[T]()` gives the cases of a type as ordinary values, and a record or a tuple is one case. To take a value apart, `by_case` calls a function once for each case and writes a `match` with the code it gets back.
 
 ```qdx
-trait measured { fn size(self) -> i64 }
+trait Measured { fn size(self) -> i64 }
 
-impl measured for i64 { fn size(self: i64) -> i64 { 8 } }
+impl Measured for i64 { fn size(self: i64) -> i64 { 8 } }
 
-impl measured for string { fn size(self: string) -> i64 { self.len() } }
+impl Measured for string { fn size(self: string) -> i64 { self.len() } }
 
-const fn size_code[T: needs measured](value: code[T]) -> code[i64] {
+const fn size_code[T: needs Measured](value: Code[T]) -> Code[i64] {
   by_case(value, |c, held| c.fields.fold(code { 0 }, |so_far, f| {
     let part = held.get(f);
     code { $so_far + $part.size() }
   }))
 }
 
-record user { age: i64, name: string }
+record User { age: i64, name: string }
 
 fn main() -> i64 {
-  let u = user(age: 31, name: "ann");
+  let u = User(age: 31, name: "ann");
   $(size_code(code { u }))
 }
 ```
@@ -72,15 +72,15 @@ fn main() -> i64 {
 
 - **A case** has `name`, `index`, `notes`, `at` and `fields`. The name of a tuple's case is `""`.
 - **A field** has `name`, `index`, `notes`, `at` and a type, which is written `f.type` where a type goes. The items of a tuple are named `0`, `1` and so on.
-- **`held.get(f)`** is the code that reads the field `f`, and its type is `code[f.type]`.
-- **`T: needs measured`** lets the body use `measured` on every `f.type`. A type can lack the trait on a field as long as the macro writes no code that needs it, and otherwise the error names the field.
+- **`held.get(f)`** is the code that reads the field `f`, and its type is `Code[f.type]`.
+- **`T: needs Measured`** lets the body use `Measured` on every `f.type`. A type can lack the trait on a field as long as the macro writes no code that needs it, and otherwise the error names the field.
 
-The type of a field belongs to one name. A value of type `f.type` or `code[f.type]` cannot leave the closure, the `match` arm or the block where `f` is bound, and `let g = f` makes `g.type` another type. A parameter can be a field too, and the signature can then use its type, as in `fn read[T](held: held[T], f: field[T]) -> code[f.type]`.
+The type of a field belongs to one name. A value of type `f.type` or `Code[f.type]` cannot leave the closure, the `match` arm or the block where `f` is bound, and `let g = f` makes `g.type` another type. A parameter can be a field too, and the signature can then use its type, as in `fn read[T](held: Held[T], f: Field[T]) -> Code[f.type]`.
 
 `if_case` tests for one case. A macro compares two values with `by_case` on the first and `if_case` on the second.
 
 ```qdx
-const fn same_code[T: needs equality](left: code[T], right: code[T]) -> code[bool] {
+const fn same_code[T: needs Equal](left: Code[T], right: Code[T]) -> Code[bool] {
   by_case(left, |c, mine| if_case(right, c, |theirs| c.fields.fold(code { true }, |so_far, f| {
     let a = mine.get(f);
     let b = theirs.get(f);
@@ -88,11 +88,11 @@ const fn same_code[T: needs equality](left: code[T], right: code[T]) -> code[boo
   }), code { false }))
 }
 
-union shape { dot(), circle(radius: i64) }
+union Shape { Dot(), Circle(radius: i64) }
 
-fn is_same(a: shape, b: shape) -> bool { $(same_code(code { a }, code { b })) }
+fn is_same(a: Shape, b: Shape) -> bool { $(same_code(code { a }, code { b })) }
 
-fn main() -> i64 { print("{} {}", is_same(circle(radius: 2), circle(radius: 2)), is_same(dot(), circle(radius: 2))); 0 }
+fn main() -> i64 { print("{} {}", is_same(Circle(radius: 2), Circle(radius: 2)), is_same(Dot(), Circle(radius: 2))); 0 }
 ```
 
 ```output
@@ -104,25 +104,25 @@ true false
 `f.with(piece)` pairs a field with the code for it, and `c.make(pieces)` makes a value of the case `c` from one such pair for each field. The pairs can be in any order, and the code runs in the order of the fields.
 
 ```qdx
-trait start { fn first() -> self }
+trait Start { fn first() -> self }
 
-impl start for i64 { fn first() -> i64 { 1 } }
+impl Start for i64 { fn first() -> i64 { 1 } }
 
-impl start for bool { fn first() -> bool { true } }
+impl Start for bool { fn first() -> bool { true } }
 
-const fn start_code[T: needs start](index: code[i64], other: code[T]) -> code[T] {
+const fn start_code[T: needs Start](index: Code[i64], other: Code[T]) -> Code[T] {
   by_index(index, |c| c.make(c.fields.map(|f| f.with(code { first[f.type]() }))), other)
 }
 
-union choice { nothing(), number(value: i64), both(yes: bool, count: i64) }
+union Choice { Nothing(), Number(value: i64), Both(yes: bool, count: i64) }
 
-fn choose(index: i64) -> choice { $(start_code[choice](code { index }, code { nothing() })) }
+fn choose(index: i64) -> Choice { $(start_code[Choice](code { index }, code { Nothing() })) }
 
 fn main() -> i64 { print("{} {}", choose(1), choose(2)); 0 }
 ```
 
 ```output
-number(value: 1) both(yes: true, count: 1)
+Number(value: 1) Both(yes: true, count: 1)
 ```
 
 A piece of the wrong type is an error where the macro is written. A missing or repeated field is an error where the macro is used.

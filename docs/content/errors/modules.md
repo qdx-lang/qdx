@@ -20,13 +20,13 @@ A dot call with an address finds the function for the type of its value, so the 
 ## ... is part of the language, so it takes no address
 
 ```qdx
-fn fed[H: hasher@std/hash](state: H) -> H { state }
+fn fed[H: Hasher@std/hash](state: H) -> H { state }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-'hasher' is part of the language, so it takes no address, as in hasher
+'Hasher' is part of the language, so it takes no address, as in Hasher
 ```
 
 The name is in the prelude, the list in `std/prelude/`, as part of a module every program has, and such a name is always written bare. A directory that declares the same name uses its own in its own code.
@@ -90,15 +90,15 @@ Each part of an address starts with a lowercase letter and holds lowercase lette
 ## ... is pub, but uses the private type ...
 
 ```qdx
-record secret { code: i64 }
+record Secret { code: i64 }
 
-pub fn opened() -> secret { secret(code: 7) }
+pub fn opened() -> Secret { Secret(code: 7) }
 
 fn main() -> i64 { opened().code }
 ```
 
 ```error
-'opened' is pub, but uses the private type 'secret'
+'opened' is pub, but uses the private type 'Secret'
 ```
 
 Another directory could call `opened` but could not name what it returns. Mark the type `pub` too, or keep the function private. The fields of a `pub opaque` type may use private types, because no other directory sees them.

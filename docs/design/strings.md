@@ -66,7 +66,7 @@ Positions count bytes, as in Go and Rust, so `len` and `slice` need no walk thro
 | `s.is_boundary(at)` | `bool` | Whether `at` is between two characters, or at either end. |
 | `s.char_at(at)` | `char` | The character starting at `at`. Stops inside a character. |
 | `s.char_end(at)` | `i64` | The position after that character. |
-| `s.chars()` | `vec[char]` | Every character in order. |
+| `s.chars()` | `Vec[char]` | Every character in order. |
 
 ### Working with text
 
@@ -75,8 +75,8 @@ Positions count bytes, as in Go and Rust, so `len` and `slice` need no walk thro
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `s.starts_with(start)` | `bool` | Whether `s` starts with `start`. |
-| `s.index_of(part, from)` | `option[i64]` | The first position of `part` at or after `from`. |
-| `s.split(separator)` | `list[string]` | The pieces between separators. |
+| `s.index_of(part, from)` | `Option[i64]` | The first position of `part` at or after `from`. |
+| `s.split(separator)` | `List[string]` | The pieces between separators. |
 | `s.trim()` | `string` | `s` without ASCII white space at its ends. |
 | `s.replace(old, new)` | `string` | `s` with every `old` changed to `new`. |
 | `s.ascii_lower()`, `s.ascii_upper()` | `string` | `s` with the case of ASCII letters changed. |
@@ -88,11 +88,11 @@ A match of one valid string inside another always starts and ends between charac
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `s.to_bytes()` | `bytes` | The bytes of `s`. No work at run time. |
-| `b.to_string()` | `result[string, utf8_error]` | `b` as a string, or `invalid_utf8(at: i64)` with the first wrong position. Copies nothing. |
+| `b.to_string()` | `Result[string, Utf8Error]` | `b` as a string, or `InvalidUtf8(at: i64)` with the first wrong position. Copies nothing. |
 | `raw_string(b)` | `string` | `b` with no check, for code that has already shown it to be valid. |
 | `c.to_string()` | `string` | The text of one character. |
 | `u32(c)` | `u32` | The code point of `c`. |
-| `code.to_char()` | `option[char]` | The character with the code point `code`, or `none()`. |
+| `code.to_char()` | `Option[char]` | The character with the code point `code`, or `None()`. |
 | `raw_char(code)` | `char` | The same with no check, on which `to_char` is built. |
 
 `to_string` follows Unicode's definition, so a longer form than needed, a surrogate and a number above `0x10FFFF` are all refused. It tests 32 bytes at a time with `u8x32` while they are ASCII, and walks one character at a time elsewhere.
@@ -101,27 +101,27 @@ A match of one valid string inside another always starts and ends between charac
 
 `len`, `byte_at`, `slice`, `++`, `index_of_byte`, `starts_at`, the readers such as `u32_le_at`, `hex_of`, which gives a `string`, and `join`. Functions that only make sense for text leave it.
 
-`join` stays because the writers of executables, the hash of a function, `encoded` and whatever reads a pipe all collect pieces of raw data, and joining them with `++` in a recursion takes time that grows with the square of the length. It is one function over the closed trait `string | bytes`, so the two types never mix in a list.
+`join` stays because the writers of executables, the hash of a function, `Encode` and whatever reads a pipe all collect pieces of raw data, and joining them with `++` in a recursion takes time that grows with the square of the length. It is one function over the closed trait `string | bytes`, so the two types never mix in a list.
 
 ## The library
 
 | Today | Becomes |
 | --- | --- |
 | `show`, `to_text`, `print`, `print_error`, `panic`, `format` | Speak `string`. `print_bytes` writes raw data. |
-| `template` parameters, `displayed`, `formatted` | Take and give `string`, so a template is checked as text. |
+| `template` parameters, `Display`, `Format` | Take and give `string`, so a template is checked as text. |
 | `type_name`, `case_name`, `field.name`, notes | Give `string`. |
 | `parse` | Reads a `string`. |
 | `std/cli`, `std/test` | Speak `string`. |
-| `read_file` | Still gives `bytes`. `read_text` beside it gives a `string`, or an `io_error` with the path and the wrong position. |
+| `read_file` | Still gives `bytes`. `read_text` beside it gives a `string`, or an `IoError` with the path and the wrong position. |
 | `write_file` | Still takes `bytes`. `write_text` beside it takes a `string`. |
 | `read_stdin_line` | Gives a `string`, or an error for invalid text. `read_stdin` still gives `bytes`. |
 | Hashes in `std/crypto` | Read `bytes`, and give their digest as `bytes`. |
 
-**Traits.** `equality`, `ordering`, `hashed` and `encoded` work as for `bytes`. `decoded` also checks the text, and reports `invalid_text(at: i64)`, a new case of `decode_error`. `shown` writes a `string` as a literal, with characters beyond ASCII left readable and control characters as `\u{...}`.
+**Traits.** `Equal`, `Order`, `Hash` and `Encode` work as for `bytes`. `Decode` also checks the text, and reports `InvalidText(at: i64)`, a new case of `DecodeError`. `Show` writes a `string` as a literal, with characters beyond ASCII left readable and control characters as `\u{...}`.
 
 **File names and arguments.** Linux allows any byte but two in a file name, and Windows allows half of a surrogate pair. Converting at every call would put the rare case in everyone's way, so the two layers that exist today divide the work:
 
-- `std/os`, `std/os/exec` and `arg` speak `string`. A file name that is not text is an `io_error` holding its bytes, and is never skipped. An argument or a variable of the environment that is not text stops the program with a message.
+- `std/os`, `std/os/exec` and `arg` speak `string`. A file name that is not text is an `IoError` holding its bytes, and is never skipped. An argument or a variable of the environment that is not text stops the program with a message.
 - `std/os/sys` speaks `bytes` and reaches everything. A backup tool uses it, and so does `remove_tree`, which has to delete a file whatever its name is.
 
 ## What JSON gets

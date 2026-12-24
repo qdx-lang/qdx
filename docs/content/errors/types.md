@@ -13,7 +13,7 @@ fn main() -> i64 { 1 + true }
 right operand must be an integer type but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison the machine makes takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two `string`s, and on any other type it calls that type's `append`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be a string, bytes or a type with 'append', but is ...`. Where one of `string` and `bytes` is needed and the other is given, the message ends with the conversion to write.
+An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison the machine makes takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two `string`s, and on any other type it calls that type's `append`, as two lists or `Vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be a string, bytes or a type with 'append', but is ...`. Where one of `string` and `bytes` is needed and the other is given, the message ends with the conversion to write.
 
 ## operand of 'not' or '-' must be ...
 
@@ -25,38 +25,38 @@ fn main() -> i64 { if not 1 { 1 } else { 0 } }
 operand of 'not' must be bool but is i64
 ```
 
-`not` takes a `bool`, `-` before a value takes an integer or float type or a type with `negation`, and `~` takes an integer or SIMD vector type or a type with `bitwise_not`. On a `bool`, `~` says `'~' works on integers, not bool. For truth values write 'not'`.
+`not` takes a `bool`, `-` before a value takes an integer or float type or a type with `Negate`, and `~` takes an integer or SIMD vector type or a type with `BitNot`. On a `bool`, `~` says `'~' works on integers, not bool. For truth values write 'not'`.
 
 ## values of type ... cannot use ...
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { (point(x: 1, y: 2) + point(x: 3, y: 4)).x }
+fn main() -> i64 { (Point(x: 1, y: 2) + Point(x: 3, y: 4)).x }
 ```
 
 ```error
-values of type 'point' cannot use '+': it has no impl of 'addition'
+values of type 'Point' cannot use '+': it has no impl of 'Add'
 ```
 
-An operator on a type the machine does not handle calls the function of its trait in `std/ops`, and this type has no `impl` of it. Arithmetic and bit operators are never derived from the fields, so the type's directory writes the `impl`, as in `impl addition for point`. On a type parameter the message ends with the constraint to declare.
+An operator on a type the machine does not handle calls the function of its trait in `std/ops`, and this type has no `impl` of it. Arithmetic and bit operators are never derived from the fields, so the type's directory writes the `impl`, as in `impl Add for Point`. On a type parameter the message ends with the constraint to declare.
 
 ## ... has no impl of ... with a right side of ...
 
 ```qdx
-record instant { at: i64 }
+record Instant { at: i64 }
 
-record duration { length: i64 }
+record Duration { length: i64 }
 
-impl addition[duration, instant] for instant {
-  fn add(self: instant, other: duration) -> instant { instant(at: self.at + other.length) }
+impl Add[Duration, Instant] for Instant {
+  fn add(self: Instant, other: Duration) -> Instant { Instant(at: self.at + other.length) }
 }
 
-fn main() -> i64 { (instant(at: 1) + instant(at: 2)).at }
+fn main() -> i64 { (Instant(at: 1) + Instant(at: 2)).at }
 ```
 
 ```error
-'instant' has no impl of 'addition' with a right side of 'instant', so '+' cannot add two of them
+'Instant' has no impl of 'Add' with a right side of 'Instant', so '+' cannot add two of them
 ```
 
 The left side's type has `impl`s of the operator's trait, but none takes the type of the right side. Add an `impl` for that right side, or convert the right side to a type one of them takes. When the right side is a literal that more than one `impl` takes, the message says it fits them alike, and the literal needs a type, as in `f32(3.0)`.
@@ -76,34 +76,34 @@ The bit operators take integers or SIMD vectors of one type. For two `bool`s, `&
 ## values of type ... cannot be compared
 
 ```qdx
-record box[T] { value: T }
+record Box[T] { value: T }
 
-fn same[T](a: box[T], b: box[T]) -> bool { a == b }
+fn same[T](a: Box[T], b: Box[T]) -> bool { a == b }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-values of type 'box[T]' cannot be compared with '==' or '!='. Declare it as 'T: equality'
+values of type 'Box[T]' cannot be compared with '==' or '!='. Declare it as 'T: Equal'
 ```
 
-`==` and `!=` on a record or union call its `equals`, which the trait `equality` derives from the fields when there is no `impl`. They work on every type except a type parameter without `equality`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message names the field or the type parameter that blocks the comparison, and ends with the fix when there is one.
+`==` and `!=` on a record or union call its `equals`, which the trait `Equal` derives from the fields when there is no `impl`. They work on every type except a type parameter without `Equal`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message names the field or the type parameter that blocks the comparison, and ends with the fix when there is one.
 
 ## values of type ... cannot be ordered
 
 ```qdx
-record entry { points: i64, seen: bool }
+record Entry { points: i64, seen: bool }
 
 fn main() -> i64 {
-  if entry(points: 1, seen: true) < entry(points: 2, seen: false) { 1 } else { 0 }
+  if Entry(points: 1, seen: true) < Entry(points: 2, seen: false) { 1 } else { 0 }
 }
 ```
 
 ```error
-values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'ordering'
+values of type 'Entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'Order'
 ```
 
-`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, `string`, `char`, function values, a type parameter declared `ordering`, and a record, tuple, union, list or `vec` whose fields are all of such types, through the `order` that the trait `ordering` derives. `bool` and SIMD vectors have no order. To sort by some fields only, compare those fields.
+`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, `string`, `char`, function values, a type parameter declared `Order`, and a record, tuple, union, list or `Vec` whose fields are all of such types, through the `order` that the trait `Order` derives. `bool` and SIMD vectors have no order. To sort by some fields only, compare those fields.
 
 ## condition of 'if' must be bool
 
@@ -190,15 +190,15 @@ A [`const` parameter]({{< relref "/language/functions#parameters-known-when-comp
 ## a 'const' parameter is a number, a bool, a char, a string or bytes
 
 ```qdx
-record point { x: i64 }
+record Point { x: i64 }
 
-fn moved(const by: point) -> i64 { by.x }
+fn moved(const by: Point) -> i64 { by.x }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-a 'const' parameter is a number, a bool, a char, a string or bytes, but 'by' is 'point'
+a 'const' parameter is a number, a bool, a char, a string or bytes, but 'by' is 'Point'
 ```
 
 ## a char converts only to u32
@@ -303,18 +303,18 @@ Only a function whose first parameter is `self` is called with a dot.
 ## ... takes self of type ..., which has a field named ...
 
 ```qdx
-record square { side: i64, area: i64 }
+record Square { side: i64, area: i64 }
 
-fn area(self: square) -> i64 { self.side * self.side }
+fn area(self: Square) -> i64 { self.side * self.side }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-'area' takes self of type 'square', which already has a field named 'area'
+'area' takes self of type 'Square', which already has a field named 'area'
 ```
 
-Otherwise `s.area` and `s.area()` would both be written for one `square` and mean different things. Rename the function or the field.
+Otherwise `s.area` and `s.area()` would both be written for one `Square` and mean different things. Rename the function or the field.
 
 ## ... is found by the type of the value before the dot, so it takes no address
 
@@ -326,41 +326,41 @@ fn main() -> i64 { sha256_start@std/crypto/sha256().finish@std/crypto/sha256().l
 'finish' is found by the type of the value before the dot, so it takes no address, as in value.finish()
 ```
 
-A dot call looks first in the directory that declares the type of its value, and `digest` is declared in `std/crypto/sha256`, so `finish` is already found there. Write `sha256_start@std/crypto/sha256().finish()`. See [calls with `self`]({{< relref "/language/functions#calls-with-self" >}}).
+A dot call looks first in the directory that declares the type of its value, and `Digest` is declared in `std/crypto/sha256`, so `finish` is already found there. Write `sha256_start@std/crypto/sha256().finish()`. See [calls with `self`]({{< relref "/language/functions#calls-with-self" >}}).
 
 ## the value before ... takes its type from this call
 
-Say a directory `shapes` declares `pub record point { x: i64, y: i64 }` and `pub fn moved(self: point, dx: i64) -> point`, and a program declares its own `fn moved(self: point@shapes, dx: i64) -> i64` and calls it on a bare case:
+Say a directory `shapes` declares `pub record Point { x: i64, y: i64 }` and `pub fn moved(self: Point, dx: i64) -> Point`, and a program declares its own `fn moved(self: Point@shapes, dx: i64) -> i64` and calls it on a bare case:
 
 ```text
-fn main() -> i64 { point(x: 1, y: 2).moved(3) }
+fn main() -> i64 { Point(x: 1, y: 2).moved(3) }
 ```
 
 ```text
 the value before '.moved' takes its type from this call, and 'shapes' declares its own 'moved', so give the value its type, as in point@shapes(...).moved(...)
 ```
 
-`point(x: 1, y: 2)` has no type of its own, so the call is found by name and the program's `moved` gives the value its type. That type's directory also declares `moved`, and a dot call looks there first, so the call could mean either. Write the value with its address, and `shapes`'s `moved` is called.
+`Point(x: 1, y: 2)` has no type of its own, so the call is found by name and the program's `moved` gives the value its type. That type's directory also declares `moved`, and a dot call looks there first, so the call could mean either. Write the value with its address, and `shapes`'s `moved` is called.
 
-When the directory the call is found in declares the name for more than one `self` type, nothing says which one the value is, so the value must have a type of its own, and a bare case from another directory is reported as unknown with its address suggested, as in `box@shapes`.
+When the directory the call is found in declares the name for more than one `self` type, nothing says which one the value is, so the value must have a type of its own, and a bare case from another directory is reported as unknown with its address suggested, as in `Box@shapes`.
 
 ## ... is not declared for ...
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-record box { width: i64, height: i64 }
+record Box { width: i64, height: i64 }
 
-fn size(self: box) -> i64 { self.width * self.height }
+fn size(self: Box) -> i64 { self.width * self.height }
 
-fn main() -> i64 { point(x: 1, y: 2).size() }
+fn main() -> i64 { Point(x: 1, y: 2).size() }
 ```
 
 ```error
-'size' is not declared for 'point'
+'size' is not declared for 'Point'
 ```
 
-A function that takes `self` belongs to its `self` type, and no directory the call looks in declares `size` for `point`. Declare `fn size(self: point) -> i64` beside the other, or call a function that `point` has.
+A function that takes `self` belongs to its `self` type, and no directory the call looks in declares `size` for `Point`. Declare `fn size(self: Point) -> i64` beside the other, or call a function that `Point` has.
 
 ## '?' works on a result or option, not ...
 
@@ -372,36 +372,36 @@ fn main() -> i64 { 1? }
 '?' works on a result or option, not i64
 ```
 
-Postfix `?` unwraps `result[T, E]` or `option[T]`.
+Postfix `?` unwraps `Result[T, E]` or `Option[T]`.
 
 ## '?' cannot turn ... into ...
 
 ```qdx
-union first_error { bad_first() }
-union second_error { bad_second() }
+union FirstError { BadFirst() }
+union SecondError { BadSecond() }
 
-fn step() -> result[i64, first_error] { err(error: bad_first()) }
+fn step() -> Result[i64, FirstError] { Err(error: BadFirst()) }
 
-fn main() -> result[i64, second_error] { ok(value: step()?) }
+fn main() -> Result[i64, SecondError] { Ok(value: step()?) }
 ```
 
 ```error
-'?' cannot turn 'first_error' into 'second_error'. Add a case with one 'first_error' field to 'second_error'
+'?' cannot turn 'FirstError' into 'SecondError'. Add a case with one 'FirstError' field to 'SecondError'
 ```
 
 When `?` passes on a different error type, the enclosing function's error union must have a single case whose only field has that inner error's type.
 
-## '?' on 'option[...]' cannot be used in a function returning 'result[...]'
+## '?' on 'Option[...]' cannot be used in a function returning 'Result[...]'
 
 ```qdx
-fn main() -> result[i64, string] {
-  let m: option[i64] = none();
-  ok(value: m?)
+fn main() -> Result[i64, string] {
+  let m: Option[i64] = None();
+  Ok(value: m?)
 }
 ```
 
 ```error
-'?' on 'option[i64]' cannot be used in a function returning 'result[i64, string]'. Turn it into a result with '.ok_or(...)' first
+'?' on 'Option[i64]' cannot be used in a function returning 'Result[i64, string]'. Turn it into a result with '.ok_or(...)' first
 ```
 
 Call `.ok_or(error)` to attach an error before applying `?`.

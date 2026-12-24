@@ -11,10 +11,10 @@ All the `.qdx` files in one directory share their names. A file can call a funct
 
 ```text
 arena/
-  main.qdx         fn main() -> i64 { area@arena/shapes(box(width: 2, height: 3)) }
+  main.qdx         fn main() -> i64 { area@arena/shapes(Box(width: 2, height: 3)) }
   shapes/
-    shapes.qdx     pub union shape { circle(radius: i64), box(width: i64, height: i64) }
-                   pub fn area(s: shape) -> i64 { ... }
+    shapes.qdx     pub union Shape { Circle(radius: i64), Box(width: i64, height: i64) }
+                   pub fn area(s: Shape) -> i64 { ... }
 ```
 
 `arena/shapes` is a module of its own, because it is a directory of its own. `main.qdx` reaches its public `area` by writing the directory's path after `@`.

@@ -6,22 +6,22 @@ weight: 12
 `region` followed by a block runs the block, then gives back all the memory the block used except what its value needs. The value is moved down to where the heap ended when the region began, and the heap ends right after it.
 
 ```qdx
-union ints { ints_end(), ints_cell(value: i64, next: ints) }
+union Ints { IntsEnd(), IntsCell(value: i64, next: Ints) }
 
-fn upto(n: i64, acc: ints) -> ints {
-  if n == 0 { acc } else { upto(n - 1, ints_cell(value: n, next: acc)) }
+fn upto(n: i64, acc: Ints) -> Ints {
+  if n == 0 { acc } else { upto(n - 1, IntsCell(value: n, next: acc)) }
 }
 
-fn total(self: ints, acc: i64) -> i64 {
+fn total(self: Ints, acc: i64) -> i64 {
   match self {
-    ints_end() => acc,
-    ints_cell(value, next) => next.total(acc + value)
+    IntsEnd() => acc,
+    IntsCell(value, next) => next.total(acc + value)
   }
 }
 
 fn main() -> i64 {
   let before = heap_size();
-  let small = region { upto(100000, ints_end()); upto(3, ints_end()) };
+  let small = region { upto(100000, IntsEnd()); upto(3, IntsEnd()) };
   let kept = heap_size() - before;
   print("{} {}", small.total(0), kept)
 }
@@ -31,7 +31,7 @@ fn main() -> i64 {
 6 48
 ```
 
-The region made 100,003 list cells. Only the three that make up its value are kept, at 16 bytes each, 8 for the value and 8 for the address of the next one. The end of the list, `ints_end()`, has no fields, so it is a number and takes no memory.
+The region made 100,003 list cells. Only the three that make up its value are kept, at 16 bytes each, 8 for the value and 8 for the address of the next one. The end of the list, `IntsEnd()`, has no fields, so it is a number and takes no memory.
 
 - The value can have any type. A value of an integer type, `bool`, `never` or a union whose cases have no fields keeps nothing.
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.

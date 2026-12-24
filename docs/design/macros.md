@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 to 4 are built, so macros run and go through the fields and cases of a type. The evaluator runs every number type, vectors, `vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 4 are built, so macros run and go through the fields and cases of a type. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
@@ -36,11 +36,11 @@ In order of importance.
 Code runs either in the compiler or in the program.
 
 - The body of a **`const fn`** can run in the compiler.
-- **`code { ... }`** is code for the program, written inside a `const fn` or a `$`. Its type is `code[T]`, where `T` is the type of the value the code gives.
+- **`code { ... }`** is code for the program, written inside a `const fn` or a `$`. Its type is `Code[T]`, where `T` is the type of the value the code gives.
 - **`$`** goes the other way. It runs something in the compiler and puts the result in the code around it.
 
 ```qdx
-const fn power_code(base: code[i64], exponent: i64) -> code[i64] {
+const fn power_code(base: Code[i64], exponent: i64) -> Code[i64] {
   if exponent == 0 { code { 1 } }
   else {
     let rest = power_code(base, exponent - 1);
@@ -57,7 +57,7 @@ fn cube(n: i64) -> i64 { $(power_code(code { n }, 3)) }
 
 - **`$` has two spellings.** `$name` puts in a name, and `$(...)` puts in the result of an expression. `$value.show()` is therefore a call in the program on the code that `value` holds.
 - **A name belongs to the stage that made it.** `n` above is a name of the program, so only `code { n }` can mention it. `exponent` is a name of the compiler, so the program sees it only through `$exponent`. Types, constants and the `const` parameters of an ordinary function belong to both and are written without `$`.
-- **What `$` takes.** A `code[T]`, or a value made of numbers, `bool`, `char`, `string`, `bytes`, and records, unions, tuples and lists of these. A value becomes the code that makes it, and costs what the same value written out costs.
+- **What `$` takes.** A `Code[T]`, or a value made of numbers, `bool`, `char`, `string`, `bytes`, and records, unions, tuples and lists of these. A value becomes the code that makes it, and costs what the same value written out costs.
 - **`$` in an ordinary function** uses only types, constants, `const` parameters, `code` blocks and calls of `const fn`. It runs once for each copy of the function, after its type and `const` parameters are known.
 - **A piece runs each time it is put in.** A macro that needs a value twice binds it first, as in `code { let v = $value; v * v }`.
 - **Names keep their meaning.** A name in a `code` block is looked up in the file the block is written in, so it can be a private function of the library. A name bound in a block never meets one of the caller.
@@ -80,30 +80,30 @@ As in `const-fn.md`, `const fn` is part of a signature and makes the body part o
 - **`embed`** is a function any `const fn` can call, so a library can read a file as `std` can. Its path starts at the root of the project and means the same file wherever it is written. It takes no absolute path and no `..`. A `const fn` that calls it runs only in the compiler.
 - **Floats.** Every target is x86-64 today, so the compiler and the program calculate alike. A target of another family has to be checked for the bits of a NaN.
 
-An ordinary call of a `const fn` still runs in the program. It runs in the compiler when a `$`, a constant or a note calls it. A function that takes or returns a `code[T]`, a `case[T]` or a `field[T]` can run only there.
+An ordinary call of a `const fn` still runs in the program. It runs in the compiler when a `$`, a constant or a note calls it. A function that takes or returns a `Code[T]`, a `Case[T]` or a `Field[T]` can run only there.
 
 ## Types as data
 
 `std/reflect` gives a type's shape as ordinary values. The compiler fills them in, and everything else is library code.
 
 ```qdx
-cases_of[T]() -> list[case[T]]
+cases_of[T]() -> List[Case[T]]
 type_name[T]() -> string
-type_notes[T]() -> list[note]
+type_notes[T]() -> List[Note]
 ```
 
-- **`case[T]`** has `name`, `index`, `notes`, `at` and `fields`. A record or a tuple is one case. A tuple's case has the name `""`, as today.
-- **`field[T]`** has `name`, `index`, `notes`, `at` and `type`. For a `f` of this type, `f.type` is written where a type goes.
+- **`Case[T]`** has `name`, `index`, `notes`, `at` and `fields`. A record or a tuple is one case. A tuple's case has the name `""`, as today.
+- **`Field[T]`** has `name`, `index`, `notes`, `at` and `type`. For a `f` of this type, `f.type` is written where a type goes.
 - **`at`** is the place in the source, used by errors.
 
 An opaque type shows its fields only in its own directory. Elsewhere a macro works on the value its view gives, as derived bodies do today.
 
 ### Fields of different types
 
-The fields of a type have different types, so no single `code[T]` fits all of them. Each name of type `field[T]` therefore has its own `f.type`, which the checker treats like a type parameter. All it knows about `f.type` is the traits the function asks for.
+The fields of a type have different types, so no single `Code[T]` fits all of them. Each name of type `Field[T]` therefore has its own `f.type`, which the checker treats like a type parameter. All it knows about `f.type` is the traits the function asks for.
 
 ```qdx
-const fn hash_code[T: needs hashed](value: code[T], state: code[i64]) -> code[i64] {
+const fn hash_code[T: needs Hash](value: Code[T], state: Code[i64]) -> Code[i64] {
   by_case(value, |c, held| c.fields.fold(state, |so_far, f| {
     let part = held.get(f);
     code { $part.hash($so_far) }
@@ -111,39 +111,39 @@ const fn hash_code[T: needs hashed](value: code[T], state: code[i64]) -> code[i6
 }
 ```
 
-- **`T: needs hashed`** lets the body use `hashed` on every `f.type`. It is the `needs` of a derived function, which `reasons.md` already explains, written on a type parameter. `T: spelled needs hashed` asks for `spelled` on `T` as well.
-- **`held.get(f)`** has the type `code[f.type]`.
+- **`T: needs Hash`** lets the body use `Hash` on every `f.type`. It is the `needs` of a derived function, which `reasons.md` already explains, written on a type parameter. `T: Spell needs Hash` asks for `Spell` on `T` as well.
+- **`held.get(f)`** has the type `Code[f.type]`.
 - **A field needs the trait only where the generated code uses it.** This is today's rule for derived bodies. When a field lacks one, the error names the field, its type and the trait, at the call that needs it.
-- **`f.type` belongs to one name.** After `let g = f`, `g.type` is another type. A value whose type mentions `f.type` cannot leave the closure, arm or block that binds `f`. A helper that handles one field takes a type parameter of its own, as `hole_code` does below, or a parameter `f: field[T]`, whose signature can then mention `f.type`. `get` and `with` are written that way.
+- **`f.type` belongs to one name.** After `let g = f`, `g.type` is another type. A value whose type mentions `f.type` cannot leave the closure, arm or block that binds `f`. A helper that handles one field takes a type parameter of its own, as `hole_code` does below, or a parameter `f: Field[T]`, whose signature can then mention `f.type`. `get` and `with` are written that way.
 
 ### Going through the cases of a union
 
 A list of `match` arms cannot be checked where it is written, because nobody knows yet whether it covers every case. So no macro builds one. Two functions write the `match` instead.
 
 ```qdx
-by_case[T, R](value: code[T], arm: fn(case[T], held[T]) -> code[R]) -> code[R]
-if_case[T, R](value: code[T], c: case[T], then: fn(held[T]) -> code[R], other: code[R]) -> code[R]
+by_case[T, R](value: Code[T], arm: fn(Case[T], Held[T]) -> Code[R]) -> Code[R]
+if_case[T, R](value: Code[T], c: Case[T], then: fn(Held[T]) -> Code[R], other: Code[R]) -> Code[R]
 ```
 
 - **`by_case`** calls `arm` once for each case and writes a `match` with those arms. It covers every case because the compiler wrote it. For a record or a tuple there is one case and no `match`.
 - **`if_case`** tests for one case. Two values side by side are a `by_case` on the left and an `if_case` on the right, which gives one arm for each case where two `by_case` would give the square of that.
-- **`held[T]`** holds the fields of the case the value has.
+- **`Held[T]`** holds the fields of the case the value has.
 
 ### Making a value
 
-`f.with(piece)` pairs a field with a `code[f.type]` and gives a `made[T]`. `c.make(pieces)` takes one `made[T]` for each field, in any order, and gives a `code[T]`. The pieces run in the order of the fields. A piece of the wrong type is an error where the macro is written, and a missing or repeated field is one when it runs.
+`f.with(piece)` pairs a field with a `Code[f.type]` and gives a `Made[T]`. `c.make(pieces)` takes one `Made[T]` for each field, in any order, and gives a `Code[T]`. The pieces run in the order of the fields. A piece of the wrong type is an error where the macro is written, and a missing or repeated field is one when it runs.
 
 ## With ownership
 
-`O1` (`ownership.md`) gives every value one owner, and macros come before it. `&T` does not exist until then, so the macros written first take `code[T]` everywhere, and `O1` adds the modes with the rest of `std`.
+`O1` (`ownership.md`) gives every value one owner, and macros come before it. `&T` does not exist until then, so the macros written first take `Code[T]` everywhere, and `O1` adds the modes with the rest of `std`.
 
 **The type of a piece says how it holds its value**, in the spelling used everywhere else. `by_case` and `held.get` follow from it and need no other versions.
 
 | A macro takes | Its fields are | Used for |
 | --- | --- | --- |
-| `code[&T]` | `code[&f.type]` | Showing, comparing, hashing, writing JSON |
-| `code[&mut T]` | `code[&mut f.type]` | Changing fields in place |
-| `code[T]` | `code[f.type]`, moved out of the value | Making a new value from an old one |
+| `Code[&T]` | `Code[&f.type]` | Showing, comparing, hashing, writing JSON |
+| `Code[&mut T]` | `Code[&mut f.type]` | Changing fields in place |
+| `Code[T]` | `Code[f.type]`, moved out of the value | Making a new value from an old one |
 
 **Mistakes are found in two places.**
 
@@ -205,13 +205,13 @@ These are the test of the design. Each is written in full where it changes, with
 ### `format`
 
 ```qdx
-pub trait formatted {
-  fn fill(self, const template: string, const ending: string) -> string derived needs displayed + shown + spelled {
+pub trait Format {
+  fn fill(self, const template: string, const ending: string) -> string derived needs Display + Show + Spell {
     $(fill_code(code { self }, template, ending))
   }
 }
 
-const fn fill_code[T: needs displayed + shown + spelled](values: code[T], template: string, ending: string) -> code[string] {
+const fn fill_code[T: needs Display + Show + Spell](values: Code[T], template: string, ending: string) -> Code[string] {
   by_case(values, |c, held| {
     let given = c.fields.len();
     let problem = template_problem(template, 0, 0, given);
@@ -225,7 +225,7 @@ const fn fill_code[T: needs displayed + shown + spelled](values: code[T], templa
   })
 }
 
-const fn hole_code[F: displayed + shown + spelled](value: code[F], options: string) -> code[string] {
+const fn hole_code[F: Display + Show + Spell](value: Code[F], options: string) -> Code[string] {
   if options == "" { code { $value.display() } }
   else if options == "?" { code { $value.show() } }
   else {
@@ -235,7 +235,7 @@ const fn hole_code[F: displayed + shown + spelled](value: code[F], options: stri
   }
 }
 
-const fn plain_code[F: displayed + shown + spelled](value: code[F], options: string) -> code[string] {
+const fn plain_code[F: Display + Show + Spell](value: Code[F], options: string) -> Code[string] {
   let kind = kind_of(options);
   let base = base_of(kind);
   let digits = digits_of(options);
@@ -246,13 +246,13 @@ const fn plain_code[F: displayed + shown + spelled](value: code[F], options: str
   else { code { $value.display() } }
 }
 
-const fn sign_code(text: code[string], options: string) -> code[string] {
+const fn sign_code(text: Code[string], options: string) -> Code[string] {
   let prefix = prefix_of(kind_of(options));
   let prefixed = if writes_prefix(options) { code { $prefix ++ $text } } else { text };
   if writes_plus(options) { code { with_plus($prefixed) } } else { prefixed }
 }
 
-const fn pad_code(text: code[string], options: string, spelling: string) -> code[string] {
+const fn pad_code(text: Code[string], options: string, spelling: string) -> Code[string] {
   let width = width_of(options);
   let fill = fill_of(options);
   let align = align_for(options, spelling);
@@ -267,99 +267,99 @@ const fn pad_code(text: code[string], options: string, spelling: string) -> code
 ### JSON
 
 ```qdx
-pub trait json_readable {
-  fn when_missing() -> option[self] derived { none() }
-  fn read_value(value: json) -> result[self, misfit] derived { $(read_code[self](code { value })) }
+pub trait FromJson {
+  fn when_missing() -> Option[self] derived { None() }
+  fn read_value(value: Json) -> Result[self, Misfit] derived { $(read_code[self](code { value })) }
 }
 
-pub trait json_writable {
-  fn to_value(self) -> json derived { $(write_code(code { self })) }
+pub trait ToJson {
+  fn to_value(self) -> Json derived { $(write_code(code { self })) }
 }
 
 const fn check_shape[T]() -> () {
   cases_of[T]().fold((), |done, c| {
     if c.name == "" { panic(no_names_in_a_tuple) };
     if not is_record[T]() and c.fields.len() > 0 { fail_at(c.at, fields_in_a_union) };
-    let nothing: list[string] = [];
+    let nothing: List[string] = [];
     c.fields.fold(nothing, |taken, f| {
       let problem = note_problem(f.name, f.notes, taken);
       if problem != "" { fail_at(f.at, problem) };
-      cons(head: key_of(f.name, f.notes), tail: taken)
+      Cons(head: key_of(f.name, f.notes), tail: taken)
     });
     done
   })
 }
 
-const fn write_code[T: needs json_writable](value: code[T]) -> code[json] {
+const fn write_code[T: needs ToJson](value: Code[T]) -> Code[Json] {
   check_shape[T]();
   by_case(value, |c, held| {
     if is_record[T]() {
-      let members = c.fields.fold(code { empty_map[string, json]() }, |done, f| {
+      let members = c.fields.fold(code { empty_map[string, Json]() }, |done, f| {
         let key = key_of(f.name, f.notes);
         let member = held.get(f);
         code { $done.with_entry($key, $member.to_value()) }
       });
-      code { json_object(members: $members) }
+      code { JsonObject(members: $members) }
     } else {
       let key = key_of(c.name, c.notes);
-      code { json_string(value: $key) }
+      code { JsonString(value: $key) }
     }
   })
 }
 
-const fn read_code[T: needs json_readable](value: code[json]) -> code[result[T, misfit]] {
+const fn read_code[T: needs FromJson](value: Code[Json]) -> Code[Result[T, Misfit]] {
   check_shape[T]();
   if is_record[T]() {
     match cases_of[T]() {
-      nil() => panic("a record has one case"),
-      cons(c, _) => code {
+      Nil() => panic("a record has one case"),
+      Cons(c, _) => code {
         match place_here($value.as_object()) {
-          ok(members) => $(fields_code(c, code { members }, c.fields, [])),
-          err(problem) => err(error: problem)
+          Ok(members) => $(fields_code(c, code { members }, c.fields, [])),
+          Err(problem) => Err(error: problem)
         }
       }
     }
   } else {
     code {
       match place_here($value.as_string()) {
-        ok(key) => $(case_code[T](code { key })),
-        err(problem) => err(error: problem)
+        Ok(key) => $(case_code[T](code { key })),
+        Err(problem) => Err(error: problem)
       }
     }
   }
 }
 
-const fn fields_code[T: needs json_readable](c: case[T], members: code[map[string, json]], left: list[field[T]],
-  done: list[made[T]]) -> code[result[T, misfit]] {
+const fn fields_code[T: needs FromJson](c: Case[T], members: Code[Map[string, Json]], left: List[Field[T]],
+  done: List[Made[T]]) -> Code[Result[T, Misfit]] {
   match left {
-    nil() => {
+    Nil() => {
       let keys = c.fields.map(|f| key_of(f.name, f.notes));
       let whole = c.make(done);
       code {
         match known_only($members, $keys) {
-          ok(_) => ok(value: $whole),
-          err(problem) => err(error: problem)
+          Ok(_) => Ok(value: $whole),
+          Err(problem) => Err(error: problem)
         }
       }
     },
-    cons(f, rest) => {
+    Cons(f, rest) => {
       let key = key_of(f.name, f.notes);
       code {
         match read_member[f.type]($members, $key) {
-          ok(member) => $(fields_code(c, members, rest, cons(head: f.with(code { member }), tail: done))),
-          err(problem) => err(error: problem)
+          Ok(member) => $(fields_code(c, members, rest, Cons(head: f.with(code { member }), tail: done))),
+          Err(problem) => Err(error: problem)
         }
       }
     }
   }
 }
 
-const fn case_code[T](key: code[string]) -> code[result[T, misfit]] {
-  let unknown: code[result[T, misfit]] = code { err(error: misfit(path: "", problem: unknown_case(found: $key))) };
+const fn case_code[T](key: Code[string]) -> Code[Result[T, Misfit]] {
+  let unknown: Code[Result[T, Misfit]] = code { Err(error: Misfit(path: "", problem: UnknownCase(found: $key))) };
   cases_of[T]().reverse().fold(unknown, |other, c| {
     let name = key_of(c.name, c.notes);
     let whole = c.make([]);
-    code { if $key == $name { ok(value: $whole) } else { $other } }
+    code { if $key == $name { Ok(value: $whole) } else { $other } }
   })
 }
 ```
@@ -371,21 +371,21 @@ const fn case_code[T](key: code[string]) -> code[result[T, misfit]] {
 ### `std/cli`
 
 ```qdx
-pub trait command_line {
-  fn commands() -> list[command_spec] derived needs cli_field { $(command_specs[self]()) }
-  fn build(index: i64, items: list[item_spec], tokens: parsed_tokens) -> self derived needs cli_field {
+pub trait CommandLine {
+  fn commands() -> List[CommandSpec] derived needs CliField { $(command_specs[self]()) }
+  fn build(index: i64, items: List[ItemSpec], tokens: ParsedTokens) -> self derived needs CliField {
     $(build_code[self](code { index }, code { items }, code { tokens }))
   }
 }
 
-const fn command_specs[T: needs cli_field]() -> list[command_spec] {
+const fn command_specs[T: needs CliField]() -> List[CommandSpec] {
   if about_in(type_notes[T]()) == "" {
     panic("command_line type '{}' needs an #[about = \"...\"] note", type_name[T]())
   };
   cases_of[T]().map(|c| command_spec_of(c))
 }
 
-const fn command_spec_of[T: needs cli_field](c: case[T]) -> command_spec {
+const fn command_spec_of[T: needs CliField](c: Case[T]) -> CommandSpec {
   let checked = c.fields.fold(empty_check_acc(), |acc, f| {
     let spec = cli_field_spec[f.type](f.name, f.notes);
     stop_on(f.at, spec.error);
@@ -393,25 +393,25 @@ const fn command_spec_of[T: needs cli_field](c: case[T]) -> command_spec {
     stop_on(f.at, added.error);
     added.acc
   });
-  if is_record[T]() { command_spec(name: "", about: about_in(type_notes[T]()), items: checked.items) }
+  if is_record[T]() { CommandSpec(name: "", about: about_in(type_notes[T]()), items: checked.items) }
   else {
-    let name = c.name.cli_spelling();
+    let name = written_name(c.name, c.notes, type_notes[T]());
     if name == "help" { fail_at(c.at, "'help' is reserved. Use '--help' instead") };
     if about_in(c.notes) == "" { fail_at(c.at, "subcommand '" ++ name ++ "' needs an #[about = \"...\"] note") };
-    command_spec(name: name, about: about_in(c.notes), items: checked.items)
+    CommandSpec(name: name, about: about_in(c.notes), items: checked.items)
   }
 }
 
-const fn stop_on(at: place, problem: option[string]) -> () {
+const fn stop_on(at: Place, problem: Option[string]) -> () {
   match problem {
-    some(message) => fail_at(at, message),
-    none() => ()
+    Some(message) => fail_at(at, message),
+    None() => ()
   }
 }
 
-const fn about_in(notes: list[note]) -> string { notes.note_text_of("about").unwrap_or("") }
+const fn about_in(notes: List[Note]) -> string { notes.note_text_of("about").unwrap_or("") }
 
-const fn build_code[T: needs cli_field](index: code[i64], items: code[list[item_spec]], tokens: code[parsed_tokens]) -> code[T] {
+const fn build_code[T: needs CliField](index: Code[i64], items: Code[List[ItemSpec]], tokens: Code[ParsedTokens]) -> Code[T] {
   by_index[T, T](index, |c| c.make(c.fields.map(|f| {
     let name = f.name;
     let notes = f.notes;
@@ -419,36 +419,36 @@ const fn build_code[T: needs cli_field](index: code[i64], items: code[list[item_
   })), code { panic("invalid command index") })
 }
 
-pub trait cli_option_value {
-  const fn cli_opt_spec() -> choice_spec derived {
-    choice_spec(is_group: true, value_kind: "", flags: group_flags[self](), error: none())
+pub trait CliOptionValue {
+  const fn cli_opt_spec() -> ChoiceSpec derived {
+    ChoiceSpec(is_group: true, value_kind: "", flags: group_flags[self](), error: None())
   }
-  fn cli_opt_parse(name: string, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> option[self] derived {
+  fn cli_opt_parse(name: string, notes: List[Note], items: List[ItemSpec], tokens: ParsedTokens) -> Option[self] derived {
     $(group_code[self](code { tokens }))
   }
 }
 
-const fn group_flags[T]() -> list[group_flag] {
+const fn group_flags[T]() -> List[GroupFlag] {
   cases_of[T]().map(|c| {
-    let spelling = flag_spelling(c.name, c.notes);
+    let spelling = flag_spelling(c.name, c.notes, type_notes[T]());
     let help = c.notes.note_text_of("help").unwrap_or("");
     if c.fields.len() > 0 { fail_at(c.at, "flag-group union case '" ++ c.name ++ "' cannot have fields") };
     if spelling == "--help" or spelling == "--help-all" { fail_at(c.at, "'" ++ spelling ++ "' is reserved for help") };
     if help == "" { fail_at(c.at, "flag '" ++ spelling ++ "' needs a #[help = \"...\"] note") };
-    group_flag(name: c.name, spelling: spelling, help: help)
+    GroupFlag(name: c.name, spelling: spelling, help: help)
   })
 }
 
-const fn flag_spelling(name: string, notes: list[note]) -> string {
-  "--" ++ notes.note_text_of("long").unwrap_or(name.cli_spelling())
+const fn flag_spelling(name: string, notes: List[Note], of_type: List[Note]) -> string {
+  "--" ++ written_name(name, notes, of_type)
 }
 
-const fn group_code[T](tokens: code[parsed_tokens]) -> code[option[T]] {
-  let nothing: code[option[T]] = code { none() };
+const fn group_code[T](tokens: Code[ParsedTokens]) -> Code[Option[T]] {
+  let nothing: Code[Option[T]] = code { None() };
   cases_of[T]().reverse().fold(nothing, |other, c| {
-    let spelling = flag_spelling(c.name, c.notes);
+    let spelling = flag_spelling(c.name, c.notes, type_notes[T]());
     let whole = c.make([]);
-    code { if $tokens.flags.contains($spelling) { some(value: $whole) } else { $other } }
+    code { if $tokens.flags.contains($spelling) { Some(value: $whole) } else { $other } }
   })
 }
 ```
@@ -456,7 +456,7 @@ const fn group_code[T](tokens: code[parsed_tokens]) -> code[option[T]] {
 - The list of commands is worked out by ordinary code and put in the program as a value.
 - `cli_scalar_placeholder`, `cli_opt_placeholder` and `cli_field_placeholder` are gone from their traits and every `impl`, and so are `collect_commands`, `check_cases_about` and `find_active_flag`.
 - `cli_field_spec`, `cli_opt_spec` and `cli_scalar_kind` become `const fn` in their traits. `cli_field_parse` stays code of the program.
-- `by_index[T, R](index: code[i64], arm: fn(case[T]) -> code[R], other: code[R]) -> code[R]` is a library function of `std/reflect` that writes a search over `index` with `if`.
+- `by_index[T, R](index: Code[i64], arm: fn(Case[T]) -> Code[R], other: Code[R]) -> Code[R]` is a library function of `std/reflect` that writes a search over `index` with `if`.
 
 ### What writing them showed
 
@@ -493,7 +493,7 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 | Today | After |
 | --- | --- |
 | `refuse` | `panic` and `fail_at` in the compiler |
-| `case_name`, `case_notes`, `case_count`, `case_name_at`, `case_notes_at` | Fields of `case[T]` |
+| `case_name`, `case_notes`, `case_count`, `case_name_at`, `case_notes_at` | Fields of `Case[T]` |
 | `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` | `by_case`, `if_case` and `make` |
 | `type_name`, `type_notes`, `type_holds` | Stay, and run in the compiler |
 | `case_index`, `case_number` | Stay, since they read a value while the program runs |
@@ -511,9 +511,9 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 
 ## Open
 
-- **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. Whether a `case[T]` can describe a closure is not worked out.
+- **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. Whether a `Case[T]` can describe a closure is not worked out.
 - **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
-- **Names.** `case`, `field`, `held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
+- **Names.** `case`, `Field`, `Held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
 - **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
 
 ## Order of work
@@ -521,7 +521,7 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/ --compare` against the step before. The time to build the compiler is compared with `command time compare`.
 
 1. **Syntax.** `const fn`, `code { ... }` and `$`.
-2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `code[T]`.
+2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `Code[T]`.
 3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places. It runs after the copies for types are made. The code in a `const fn` is copied with it, so the functions that code calls already have their copies, and only `f.type` in step 4 needs copying and running to take turns. What a `const fn` may use grows with what the evaluator runs.
 4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and `needs` on a type parameter.
 5. **`std/fmt`, then JSON, then `std/cli`,** as written above. If one of them needs something this document does not have, the design is changed before the next.

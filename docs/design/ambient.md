@@ -7,7 +7,7 @@ Status: partly built. Read-only ambients, `ambient mut`, `let mut`, `with`, `usi
 Code that gathers results along a walk, such as the errors a checker finds, can use an `ambient mut` holding a list today, but two branches of a `join` cannot both update one, since the result would depend on which finished first. An accumulator is an ambient that only grows, so the branches can each grow their own and the two can be joined in a fixed order.
 
 ```qdx
-ambient collect errors: list[bytes]
+ambient collect errors: List[bytes]
 ambient reduce total: i64 = 0 by add
 ```
 

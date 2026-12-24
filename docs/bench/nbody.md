@@ -14,5 +14,5 @@ Recorded at `1051c5b8`. Re-run `qdx bench` to refresh.
 
 ## Notes
 
-- 5-body gravitational simulation with `vec[body]` (`body` holds 7 `f64` fields), batched 1,000 steps per `region`.
-- Tracks record-in-`vec` overhead (`S3`) and field assignment on records.
+- 5-body gravitational simulation with `Vec[Body]` (`Body` holds 7 `f64` fields), batched 1,000 steps per `region`.
+- Tracks record-in-`Vec` overhead (`S3`) and field assignment on records.

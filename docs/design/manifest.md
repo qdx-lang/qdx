@@ -130,7 +130,7 @@ Tools like Cargo pin dependency hashes in `Cargo.lock` but do not pin the compil
 
 ### Determinism invariants
 
-To guarantee `(sources + qdx.lock + target) -> identical executable bytes`:
+To guarantee `(sources + qdx.lock + Target) -> identical executable bytes`:
 
 1. **Sorted filesystem traversal:** Every directory scan (`workspace`, `libs`, tests) sorts entries before reading or hashing.
 2. **No host paths in outputs:** Diagnostics, panic locations, embedded metadata and debug/symbol paths (including `.pdb` references) use project-relative paths only.

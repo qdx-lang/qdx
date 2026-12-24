@@ -31,7 +31,7 @@ fn main() -> i64 {
 tuple '(i64, i64)' has 2 element(s), so it has no element .2
 ```
 
-Tuple positions count from `.0`. Indexing a non-tuple with `.0` says `cannot index element .0 on non-tuple type '...'`. Writing `vec` without one type argument says `'vec' takes 1 type argument, as in vec[i64]`.
+Tuple positions count from `.0`. Indexing a non-tuple with `.0` says `cannot index element .0 on non-tuple type '...'`. Writing `Vec` without one type argument says `'Vec' takes 1 type argument, as in Vec[i64]`.
 
 ## notes and 'refuse'
 
@@ -65,16 +65,16 @@ The notes on `main` name the program in its executable, and the compiler reads t
 
 ```qdx
 fn main() -> i64 {
-  let x = some(value: 1)?;
+  let x = Some(value: 1)?;
   x
 }
 ```
 
 ```error
-'?' on 'option[i64]' requires this function to return an option, but it returns i64
+'?' on 'Option[i64]' requires this function to return an option, but it returns i64
 ```
 
-Change the enclosing function's return type to `result[T, E]` or `option[T]` to match the operand of `?`, or handle the `err`/`none` case with `match`.
+Change the enclosing function's return type to `Result[T, E]` or `Option[T]` to match the operand of `?`, or handle the `Err`/`None` case with `match`.
 
 ## values of type ... do not support ...
 

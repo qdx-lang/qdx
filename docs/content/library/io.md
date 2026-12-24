@@ -23,12 +23,12 @@ Standard output is in `std/fmt/print.qdx`, and stopping a program in `std/runtim
 A template is text with a hole for each value. `{}` takes the next value after the template, and `{name}` the variable or constant of that name where the call is. A hole writes its value as a reader wants it, so text goes in as it is. `{:?}` and `{name:?}` write it with `show`, as it would be written in source. `{{` and `}}` write a brace.
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
 fn main() -> i64 {
   let name = "mira";
   print("{name} is {} years old", 31);
-  print("{name:?} is at {}", point(x: 1, y: 2));
+  print("{name:?} is at {}", Point(x: 1, y: 2));
   print("{{\"done\": {}}}", true);
   print("bye")
 }
@@ -36,7 +36,7 @@ fn main() -> i64 {
 
 ```output
 mira is 31 years old
-"mira" is at point(x: 1, y: 2)
+"mira" is at Point(x: 1, y: 2)
 {"done": true}
 bye
 ```
@@ -78,10 +78,10 @@ fn main() -> i64 { print("{} and {}", 1) }
 this template has 2 holes but the call gives 1 value
 ```
 
-Every type with `shown` can fill a hole. A type chooses what `{}` writes with an `impl` of [`displayed`]({{< relref "/library/traits#showing" >}}). A function of a program's own takes a template with a [`template` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}), and fills it with `values.fill(text, "")`, as `format` does:
+Every type with `Show` can fill a hole. A type chooses what `{}` writes with an `impl` of [`Display`]({{< relref "/library/traits#showing" >}}). A function of a program's own takes a template with a [`template` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}), and fills it with `values.fill(text, "")`, as `format` does:
 
 ```qdx
-fn warn[T: formatted](template text: string, ..values: T) -> i64 using (io) {
+fn warn[T: Format](template text: string, ..values: T) -> i64 using (io) {
   print("warning: {}", values.fill(text, ""))
 }
 
@@ -97,34 +97,34 @@ warning: 3 of 10 left
 
 ### Files
 
-Files, directories and paths are in `std/os/file.qdx` and take the address `@std/os`. For `mode`, use `mode_plain@std/os` for an ordinary file and `mode_executable@std/os` for a program. Functions that fail return a `result` with `io_error@std/os`:
+Files, directories and paths are in `std/os/file.qdx` and take the address `@std/os`. For `mode`, use `mode_plain@std/os` for an ordinary file and `mode_executable@std/os` for a program. Functions that fail return a `Result` with `IoError@std/os`:
 
 ```text
-pub union io_error {
-  not_found(path: string), permission_denied(path: string), already_exists(path: string),
-  not_a_directory(path: string), is_a_directory(path: string), no_space(path: string),
-  not_text(path: string, at: i64), name_not_text(name: bytes),
-  other(path: string, code: i64)
+pub union IoError {
+  NotFound(path: string), PermissionDenied(path: string), AlreadyExists(path: string),
+  NotADirectory(path: string), IsADirectory(path: string), NoSpace(path: string),
+  NotText(path: string, at: i64), NameNotText(name: bytes),
+  Other(path: string, code: i64)
 }
 ```
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `read_text@std/os(path: string)` | `result[string, io_error@std/os]` | The whole content of a file that holds text. Anything but valid UTF-8 gives `not_text` with the first wrong position. |
-| `read_file@std/os(path: string)` | `result[bytes, io_error@std/os]` | The whole content of a file. |
-| `read_stdin@std/os()` | `result[bytes, io_error@std/os]` | All bytes from standard input until end of input. |
-| `read_stdin_line@std/os()` | `result[option[string], io_error@std/os]` | The next line from standard input without its trailing `\n`, or `none()` at end of input. A line that is not valid UTF-8 gives `not_text`. |
-| `write_text@std/os(path: string, content: string, mode: i64)` | `result[(), io_error@std/os]` | As `write_file`, with text. |
-| `write_file@std/os(path: string, content: bytes, mode: i64)` | `result[(), io_error@std/os]` | Replaces the file at `path` with `content`, with the given permissions. A device or a pipe at `path`, such as `/dev/null`, is written in place and kept. A directory gives `is_a_directory`. |
-| `make_directory@std/os(path: string)` | `result[(), io_error@std/os]` | Creates a directory, giving `already_exists` if it exists. |
-| `make_directories@std/os(path: string)` | `result[(), io_error@std/os]` | Creates a directory and every directory above it that is missing. Directories that already exist are left as they are, so making the same path twice succeeds. |
-| `remove_tree@std/os(path: string)` | `result[(), io_error@std/os]` | Removes a file, or a directory with everything inside it, whatever the names there are. A path that does not exist is already removed, so it succeeds. |
-| `file_names@std/os(directory: string)` | `result[list[string], io_error@std/os]` | The names in a directory, sorted, without `.` and `..`. A name that is not valid UTF-8 gives `name_not_text` with its bytes, so none is skipped. `names_in@std/os/sys/fs` reaches such names. |
-| `name.name_as_text@std/os()` | `result[string, io_error@std/os]` | The `bytes` of a name the OS gave, as a `string`, or `name_not_text` with those bytes. |
-| `stat_file@std/os(path: string)` | `result[file_stat@std/os, io_error@std/os]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
-| `rename_file@std/os(from: string, to: string)` | `result[(), io_error@std/os]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
-| `io_error_from@std/os(path: string, failure: os_failure@std/os/sys/fs)` | `io_error@std/os` | Names `path` in the `io_error` case that matches an OS failure. |
-| `r.or_io_error@std/os(path: string)` | `result[T, io_error@std/os]` | Keeps the value of a `result[T, os_failure@std/os/sys/fs]`, or names `path` in the `io_error` for its failure. |
+| `read_text@std/os(path: string)` | `Result[string, IoError@std/os]` | The whole content of a file that holds text. Anything but valid UTF-8 gives `NotText` with the first wrong position. |
+| `read_file@std/os(path: string)` | `Result[bytes, IoError@std/os]` | The whole content of a file. |
+| `read_stdin@std/os()` | `Result[bytes, IoError@std/os]` | All bytes from standard input until end of input. |
+| `read_stdin_line@std/os()` | `Result[Option[string], IoError@std/os]` | The next line from standard input without its trailing `\n`, or `None()` at end of input. A line that is not valid UTF-8 gives `NotText`. |
+| `write_text@std/os(path: string, content: string, mode: i64)` | `Result[(), IoError@std/os]` | As `write_file`, with text. |
+| `write_file@std/os(path: string, content: bytes, mode: i64)` | `Result[(), IoError@std/os]` | Replaces the file at `path` with `content`, with the given permissions. A device or a pipe at `path`, such as `/dev/null`, is written in place and kept. A directory gives `IsADirectory`. |
+| `make_directory@std/os(path: string)` | `Result[(), IoError@std/os]` | Creates a directory, giving `AlreadyExists` if it exists. |
+| `make_directories@std/os(path: string)` | `Result[(), IoError@std/os]` | Creates a directory and every directory above it that is missing. Directories that already exist are left as they are, so making the same path twice succeeds. |
+| `remove_tree@std/os(path: string)` | `Result[(), IoError@std/os]` | Removes a file, or a directory with everything inside it, whatever the names there are. A path that does not exist is already removed, so it succeeds. |
+| `file_names@std/os(directory: string)` | `Result[List[string], IoError@std/os]` | The names in a directory, sorted, without `.` and `..`. A name that is not valid UTF-8 gives `NameNotText` with its bytes, so none is skipped. `names_in@std/os/sys/fs` reaches such names. |
+| `name.name_as_text@std/os()` | `Result[string, IoError@std/os]` | The `bytes` of a name the OS gave, as a `string`, or `NameNotText` with those bytes. |
+| `stat_file@std/os(path: string)` | `Result[FileStat@std/os, IoError@std/os]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
+| `rename_file@std/os(from: string, to: string)` | `Result[(), IoError@std/os]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
+| `io_error_from@std/os(path: string, failure: OsFailure@std/os/sys/fs)` | `IoError@std/os` | Names `path` in the `IoError` case that matches an OS failure. |
+| `r.or_io_error@std/os(path: string)` | `Result[T, IoError@std/os]` | Keeps the value of a `Result[T, OsFailure@std/os/sys/fs]`, or names `path` in the `IoError` for its failure. |
 | `is_file@std/os(path: string)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
 | `is_directory@std/os(path: string)` | `bool` | Whether `path` can be opened as a directory. |
 | `path.directory_part@std/os()` | `string` | The part of `path` up to and including its last `/`. Empty if it has none. |
@@ -172,54 +172,54 @@ The arguments a program was started with are in `std/os/arguments.qdx` and writt
 | `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: i64)` | `string` | The argument at `index`. `arg(0)` is the program's name. Stops the program with `arg: index is outside the arguments` if `index` is outside them. |
 
-The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`. A `command` describes a program or in-memory `image` to run, its arguments, optional working `directory`, `stdin`/`stdout`/`stderr` (`stdio`: `inherit()`, `null()`, `file(path)`, `piped()`, `merge_with_stdout()`), environment (`env_mode`: `inherit_env()` or `clear_env()`, `env: list[env_var]`, `env_remove: list[bytes]`) and optional `timeout_ms`.
+The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`. A `command` describes a program or in-memory `Image` to run, its arguments, optional working `directory`, `stdin`/`stdout`/`stderr` (`Stdio`: `Inherit()`, `Null()`, `File(path)`, `Piped()`, `MergeWithStdout()`), environment (`EnvMode`: `InheritEnv()` or `ClearEnv()`, `env: List[EnvVar]`, `env_remove: List[bytes]`) and optional `timeout_ms`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `command_of@std/os/exec(path: string, arguments: list[string])` | `command@std/os/exec` | A `command` targeting the executable at `path`, inheriting streams and environment. Update fields with `with { ... }`. |
-| `image_command@std/os/exec(program: image@std/os/exec, arguments: list[string])` | `command@std/os/exec` | A `command` targeting the in-memory or loaded `image`, with an empty environment by default. |
-| `cmd.spawn()` | `result[child@std/os/exec, io_error@std/os]` | Starts `cmd` without waiting and returns a `child` handle (with `.handle`, `.stdin`, `.stdout`, `.stderr`). |
-| `cmd.run()` | `result[wait_outcome@std/os/exec, io_error@std/os]` | Starts `cmd` and waits for it, watching for interrupts and any `timeout_ms` (`completed(status)`, `timed_out()` or `interrupted()`). |
-| `cmd.output()` | `result[command_output@std/os/exec, io_error@std/os]` | Runs `cmd` with piped `stdout` and `stderr`, reading both concurrently without deadlocking, and returns `command_output(status, stdout, stderr)`. |
-| `cmd.output_with_input(data: bytes)` | `result[command_output@std/os/exec, io_error@std/os]` | Runs `cmd` with piped `stdin`, `stdout` and `stderr`, feeding `data` while draining both outputs concurrently without deadlocking. |
-| `cmd.combine_output()` | `result[command_output@std/os/exec, io_error@std/os]` | Runs `cmd` with `stderr` merged into `stdout`, returning all combined output in `stdout` and `""` in `stderr`. |
-| `cmd.measure()` | `result[program_usage@std/os/exec, io_error@std/os]` | Runs `cmd` and returns its exit status, CPU times, peak memory and fault counts. |
+| `command_of@std/os/exec(path: string, arguments: List[string])` | `command@std/os/exec` | A `command` targeting the executable at `path`, inheriting streams and environment. Update fields with `with { ... }`. |
+| `image_command@std/os/exec(program: Image@std/os/exec, arguments: List[string])` | `command@std/os/exec` | A `command` targeting the in-memory or loaded `Image`, with an empty environment by default. |
+| `cmd.spawn()` | `Result[Child@std/os/exec, IoError@std/os]` | Starts `cmd` without waiting and returns a `Child` handle (with `.handle`, `.stdin`, `.stdout`, `.stderr`). |
+| `cmd.run()` | `Result[WaitOutcome@std/os/exec, IoError@std/os]` | Starts `cmd` and waits for it, watching for interrupts and any `timeout_ms` (`Completed(status)`, `TimedOut()` or `Interrupted()`). |
+| `cmd.output()` | `Result[CommandOutput@std/os/exec, IoError@std/os]` | Runs `cmd` with piped `stdout` and `stderr`, reading both concurrently without deadlocking, and returns `CommandOutput(status, stdout, stderr)`. |
+| `cmd.output_with_input(data: bytes)` | `Result[CommandOutput@std/os/exec, IoError@std/os]` | Runs `cmd` with piped `stdin`, `stdout` and `stderr`, feeding `data` while draining both outputs concurrently without deadlocking. |
+| `cmd.combine_output()` | `Result[CommandOutput@std/os/exec, IoError@std/os]` | Runs `cmd` with `stderr` merged into `stdout`, returning all combined output in `stdout` and `""` in `stderr`. |
+| `cmd.measure()` | `Result[ProgramUsage@std/os/exec, IoError@std/os]` | Runs `cmd` and returns its exit status, CPU times, peak memory and fault counts. |
 | `child.id()` | `i64` | The child process id. |
-| `child.wait()` | `result[exit_status@std/os/exec, io_error@std/os]` | Waits for `child` to finish and returns `exited(code)` or `signaled(signal)`. |
-| `child.wait_and_watch()` | `result[wait_outcome@std/os/exec, io_error@std/os]` | Waits for `child` while honoring its `timeout_ms` and interrupt signals. |
-| `child.try_wait()` | `result[option[exit_status@std/os/exec], io_error@std/os]` | Checks without blocking whether `child` has finished. |
-| `wait_any@std/os/exec(children: list[child@std/os/exec])` | `result[(i64, exit_status@std/os/exec), io_error@std/os]` | Blocks until any child in `children` finishes and returns its list index and `exit_status`. |
-| `child.kill()` | `result[(), io_error@std/os]` | Force-kills `child` (`SIGKILL` on Linux, `NtTerminateProcess` on Windows). |
-| `child.terminate()` | `result[(), io_error@std/os]` | Requests graceful termination of `child` (`SIGTERM` on Linux, `NtTerminateProcess` on Windows). |
-| `child.wait_usage()` | `result[program_usage@std/os/exec, io_error@std/os]` | Waits for `child` and returns its resource usage. |
+| `child.wait()` | `Result[ExitStatus@std/os/exec, IoError@std/os]` | Waits for `child` to finish and returns `Exited(code)` or `Signaled(signal)`. |
+| `child.wait_and_watch()` | `Result[WaitOutcome@std/os/exec, IoError@std/os]` | Waits for `child` while honoring its `timeout_ms` and interrupt signals. |
+| `child.try_wait()` | `Result[Option[ExitStatus@std/os/exec], IoError@std/os]` | Checks without blocking whether `child` has finished. |
+| `wait_any@std/os/exec(children: List[Child@std/os/exec])` | `Result[(i64, ExitStatus@std/os/exec), IoError@std/os]` | Blocks until any child in `children` finishes and returns its list index and `ExitStatus`. |
+| `child.kill()` | `Result[(), IoError@std/os]` | Force-kills `child` (`SIGKILL` on Linux, `NtTerminateProcess` on Windows). |
+| `child.terminate()` | `Result[(), IoError@std/os]` | Requests graceful termination of `child` (`SIGTERM` on Linux, `NtTerminateProcess` on Windows). |
+| `child.wait_usage()` | `Result[ProgramUsage@std/os/exec, IoError@std/os]` | Waits for `child` and returns its resource usage. |
 | `status.code()` | `i64` | The exit code, or `128 + signal` when ended by a signal. |
-| `status.is_success()` | `bool` | `true` only when `status` is `exited(code: 0)`. |
-| `reader.read(max_bytes: i64)` | `result[bytes, io_error@std/os]` | Reads up to `max_bytes` from a `pipe_reader` (empty on EOF). |
-| `reader.read_all()` | `result[bytes, io_error@std/os]` | Reads until EOF and closes the `pipe_reader`. |
-| `reader.close()` / `writer.close()` | `result[(), io_error@std/os]` | Closes a `pipe_reader` or `pipe_writer`. |
-| `writer.write(data: bytes)` | `result[(), io_error@std/os]` | Writes all of `data` to a `pipe_writer`. |
-| `image_of@std/os/exec(code: bytes)` | `result[image@std/os/exec, io_error@std/os]` | An image of the executable in `code`. On Linux it is held in memory, with no file written to disk. |
-| `image_at@std/os/exec(path: string)` | `result[image@std/os/exec, io_error@std/os]` | An image of the executable at `path`. |
-| `own_image@std/os/exec()` | `result[image@std/os/exec, io_error@std/os]` | An image of this program's own executable. |
-| `img.close()` | `result[(), io_error@std/os]` | Releases an `image` once nothing will run it again. |
-| `img.exec(arguments: list[string])` | `io_error@std/os` | Replaces this program with `img`, returning only if that fails. |
-| `own_path@std/os()` | `result[string, io_error@std/os]` | The path of this program's own executable. |
+| `status.is_success()` | `bool` | `true` only when `status` is `Exited(code: 0)`. |
+| `reader.read(max_bytes: i64)` | `Result[bytes, IoError@std/os]` | Reads up to `max_bytes` from a `PipeReader` (empty on EOF). |
+| `reader.read_all()` | `Result[bytes, IoError@std/os]` | Reads until EOF and closes the `PipeReader`. |
+| `reader.close()` / `writer.close()` | `Result[(), IoError@std/os]` | Closes a `PipeReader` or `PipeWriter`. |
+| `writer.write(data: bytes)` | `Result[(), IoError@std/os]` | Writes all of `data` to a `PipeWriter`. |
+| `image_of@std/os/exec(code: bytes)` | `Result[Image@std/os/exec, IoError@std/os]` | An image of the executable in `code`. On Linux it is held in memory, with no file written to disk. |
+| `image_at@std/os/exec(path: string)` | `Result[Image@std/os/exec, IoError@std/os]` | An image of the executable at `path`. |
+| `own_image@std/os/exec()` | `Result[Image@std/os/exec, IoError@std/os]` | An image of this program's own executable. |
+| `img.close()` | `Result[(), IoError@std/os]` | Releases an `Image` once nothing will run it again. |
+| `img.exec(arguments: List[string])` | `IoError@std/os` | Replaces this program with `img`, returning only if that fails. |
+| `own_path@std/os()` | `Result[string, IoError@std/os]` | The path of this program's own executable. |
 | `own_id@std/os()` | `i64` | This program's process id. |
-| `current_directory@std/os()` | `result[string, io_error@std/os]` | This program's current working directory. |
-| `set_current_directory@std/os(path: string)` | `result[(), io_error@std/os]` | Changes this program's current working directory to `path`. |
+| `current_directory@std/os()` | `Result[string, IoError@std/os]` | This program's current working directory. |
+| `set_current_directory@std/os(path: string)` | `Result[(), IoError@std/os]` | Changes this program's current working directory to `path`. |
 | `exit@std/os(code: i64)` | `never` | Exits this program immediately with `code`. |
-| `environment_variable@std/os(name: string)` | `option[string]` | The value of the environment variable `name`, or `none()`. |
-| `environment_variables@std/os()` | `list[env_var@std/os]` | Every environment variable this program was started with. |
+| `environment_variable@std/os(name: string)` | `Option[string]` | The value of the environment variable `name`, or `None()`. |
+| `environment_variables@std/os()` | `List[EnvVar@std/os]` | Every environment variable this program was started with. |
 | `available_cpus@std/os()` | `i64` | The number of CPU cores available to this process. |
-| `pin_to_cpu@std/os(core: i64)` | `result[(), io_error@std/os]` | Pins this process to `core`. |
+| `pin_to_cpu@std/os(core: i64)` | `Result[(), IoError@std/os]` | Pins this process to `core`. |
 
 ```text
-union stdio { inherit(), null(), file(path: string), piped(), merge_with_stdout() }
-union env_mode { inherit_env(), clear_env() }
-record env_var { name: string, value: string }
-union exit_status { exited(code: i64), signaled(signal: i64) }
-union wait_outcome { completed(status: exit_status), timed_out(), interrupted() }
-record command_output { status: exit_status, stdout: bytes, stderr: bytes }
+union Stdio { Inherit(), Null(), File(path: string), Piped(), MergeWithStdout() }
+union EnvMode { InheritEnv(), ClearEnv() }
+record EnvVar { name: string, value: string }
+union ExitStatus { Exited(code: i64), Signaled(signal: i64) }
+union WaitOutcome { Completed(status: ExitStatus), TimedOut(), Interrupted() }
+record CommandOutput { status: ExitStatus, stdout: bytes, stderr: bytes }
 ```
 
 This program runs itself once more with an argument, and the second run stops with status 7.
@@ -236,19 +236,20 @@ fn main() -> i64 {
 
 ## Command lines
 
-In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command). Fields and cases are configured with [notes]({{< relref "/language/generics#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[long = "..."]`, `#[default = ...]` and `#[value = "name"]` (which overrides the option's placeholder in usage and help text, such as `--save <name>`, instead of using the field name).
+In `std/cli/cli.qdx`. Declares the `CommandLine` trait (over `CliField`, `CliOptionValue` and `CliScalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command). Fields and cases are configured with [notes]({{< relref "/language/generics#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[default = ...]` and `#[value = "name"]` (which overrides the option's placeholder in usage and help text, such as `--save <name>`, instead of using the field name).
+
+Subcommands, options and the words of a union without fields are named as they are in the source. `#[rename_all = "kebab-case"]` on a type turns `LayoutSeed` and `layout_seed` into `layout-seed`, and `#[rename = "..."]` on a field or a case gives it a name of its own. JSON reads the same two notes, and [names in text]({{< relref "/library/collections#names-in-text" >}}) lists the styles.
 
 ```text
-pub union cli_outcome { cli_help(text: string), cli_error(text: string) }
+pub union CliOutcome { CliHelp(text: string), CliError(text: string) }
 ```
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `parse_command@std/cli[T](program_name: string)` | `T` | Parses `arg(1)` onward into `T`. Prints `--help` and exits with 0, or prints an error and exits with 2. |
-| `try_parse_command@std/cli[T](program_name: string, arguments: list[string])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `cli_help` / `cli_error`. |
+| `try_parse_command@std/cli[T](program_name: string, arguments: List[string])` | `Result[T, CliOutcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `CliHelp` / `CliError`. |
 | `help_text@std/cli[T](program_name: string)` | `string` | The compact `--help` overview for `T` (or the full help of a single-command record). |
 | `help_all_text@std/cli[T](program_name: string)` | `string` | The full `--help-all` reference listing every subcommand and option of `T`. |
-| `name.cli_spelling@std/cli()` | `string` | Converts underscores in `name` to hyphens. |
 | `usage_line@std/cli[T](program_name: string, command: string)` | `string` | The `usage:` line of the command named `command`, or of the one command a record declares. |
 | `refuse_command_line@std/cli[T](program_name: string, command: string, problem: string, fix: string)` | `never` | Writes `error: ` and `problem`, then `fix`, then the command's usage line to standard error, and exits with 2, for a mistake found after parsing. |
 

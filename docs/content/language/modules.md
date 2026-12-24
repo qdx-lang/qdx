@@ -7,7 +7,7 @@ weight: 7
 
 A name is made of letters, digits and underscores and cannot start with a digit. The reserved words are `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `const`, `pub`.
 
-Every top-level name is unique within its directory, because functions, tests, constants, ambients, records, unions, union cases and traits all share one set of names there, and none of them can take the name of a built-in function or a built-in type. A function that takes `self` is the exception, because it belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`. Two such functions still need different `self` types. Two concrete types with the same name and different arguments differ, so `total` can be declared for `list[step]` and for `list[arm]`, and a call finds the one whose type matches the value before the dot. A `self` whose type has a type parameter, as `list[T]` has, covers every type of that name, so it stays the only function of its name for `list`, and a `self` whose type is a type parameter covers every type, so its name is the only one of that name in the directory. A plain function, constant or type cannot share a name with a function that takes `self`. A built-in that takes `self` belongs to its type in the same way, so a program can declare `len` for its own type but not for `bytes`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
+Every top-level name is unique within its directory, because functions, tests, constants, ambients, records, unions, union cases and traits all share one set of names there, and none of them can take the name of a built-in function or a built-in type. A function that takes `self` is the exception, because it belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`. Two such functions still need different `self` types. Two concrete types with the same name and different arguments differ, so `total` can be declared for `List[step]` and for `List[arm]`, and a call finds the one whose type matches the value before the dot. A `self` whose type has a type parameter, as `List[T]` has, covers every type of that name, so it stays the only function of its name for `List`, and a `self` whose type is a type parameter covers every type, so its name is the only one of that name in the directory. A plain function, constant or type cannot share a name with a function that takes `self`. A built-in that takes `self` belongs to its type in the same way, so a program can declare `len` for its own type but not for `bytes`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
 
 ## Modules
 
@@ -15,40 +15,40 @@ A directory is a module. All the `.qdx` files in it share their names, with no i
 
 A name is written in one of two ways.
 
-- **Bare**, as `parts.join(", ")`. It is looked up in the directory of the file, then in the prelude, and the first place that declares it wins. So a program can declare its own `sort` or `some`, and a name added to the prelude later can never break it. The prelude is one list in `std/prelude`. It names the modules of `std` every program has, such as `std/collections/list`, and the few it loads only when one of their names is used, such as `std` for `print` and `std/collections/map` for `map`. No name is in it twice, so a bare name has one meaning.
+- **Bare**, as `parts.join(", ")`. It is looked up in the directory of the file, then in the prelude, and the first place that declares it wins. So a program can declare its own `sort` or `Some`, and a name added to the prelude later can never break it. The prelude is one list in `std/prelude`. It names the modules of `std` every program has, such as `std/collections/list`, and the few it loads only when one of their names is used, such as `std` for `print` and `std/collections/map` for `Map`. No name is in it twice, so a bare name has one meaning.
 - **With an address**, as `step@engine/physics(w)`. The address is the path of another directory, written from the workspace, which is the directory the compiler runs in. The first part of the path is a root, one of the workspace's top-level directories or a [library]({{< relref "/tools/commands#libraries" >}}) pinned in `qdx.lock`. The name must be declared `pub` there.
 
 A declaration is private to its directory unless `pub` comes before it. `pub` goes before `fn`, `record`, `union`, `const`, `ambient` and `trait`. The fields of a `pub` record and the cases of a `pub` union are public with it. A `pub` declaration cannot use a private type, because no other directory could name it.
 
 ```text
 arena/                 a program
-  main.qdx             fn main() -> i64 { area@arena/shapes(box(width: 2, height: 3)) }
+  main.qdx             fn main() -> i64 { area@arena/shapes(Box(width: 2, height: 3)) }
   shapes/
-    shapes.qdx         pub union shape { circle(radius: i64), box(width: i64, height: i64) }
-                       pub fn area(s: shape) -> i64 { ... }
+    shapes.qdx         pub union Shape { Circle(radius: i64), Box(width: i64, height: i64) }
+                       pub fn area(s: Shape) -> i64 { ... }
                        fn rounded(value: i64) -> i64 { ... }
 ```
 
-- An address follows the name and comes before type arguments, as in `pair@shapes[i64, i64]` and `first@shapes(items, 0)`.
-- The modules every program has are part of the language, so the names the prelude lists for them are always written bare and `hasher@std/hash` is refused. Together they are also the directory of the integer types, `bool`, `string`, `char` and `bytes` for [dot calls]({{< relref "/language/functions#calls-with-self" >}}).
+- An address follows the name and comes before type arguments, as in `Pair@shapes[i64, i64]` and `first@shapes(items, 0)`.
+- The modules every program has are part of the language, so the names the prelude lists for them are always written bare and `Hasher@std/hash` is refused. Together they are also the directory of the integer types, `bool`, `string`, `char` and `bytes` for [dot calls]({{< relref "/language/functions#calls-with-self" >}}).
 - The rest of `std` (`std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/encoding/json`, `std/os`, `std/os/syscall/linux`, `std/os/exec`, `std/os/sys/clock`, `std/os/sys/fs`, `std/os/sys/process`, `std/test`) is ordinary modules, loaded only when a program addresses them, as `read_file@std/os(path)`. `std` is always the one beside the compiler, and a directory of that name in the workspace is not read.
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
-- A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. That type comes before a case of the file's own directory, so a program with a case `none` of its own still writes `none()` where an `option` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.
+- A record or case being made is found in the type its position expects, so `Box(width: 2, height: 3)` needs no address where a `Shape@arena/shapes` is expected. That type comes before a case of the file's own directory, so a program with a case `None` of its own still writes `None()` where an `Option` is expected. With no expected type, write `Box@arena/shapes(width: 2, height: 3)`.
 - Two directories can declare the same name without a collision, because every reference from one to the other carries the path.
 - Every function in the program's own directory, and in the directories inside it that the program uses, is checked whether anything calls it or not. A function in any other directory is checked when the program reaches it, from `main`, a test or another function being checked, so a large library costs only what is used.
 - No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.
 - The facts about the machine are in `std/arch`, the runtime counter words in `std/runtime`, and Linux's own calls and numbers in `std/os/syscall/linux`, each a directory of its own written with its address, as in `page_size@std/arch` and `sys_write@std/os/syscall/linux`. The [library]({{< relref "/library/system#the-machine" >}}) lists them.
 
-To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then look it up in `std/prelude/prelude.qdx`, which gives its directory. A bare name after a dot is searched first in the directory of the value's type, before the file's directory or the prelude's modules, using its receiver type (for example `fn size(self: point`).
+To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then look it up in `std/prelude/prelude.qdx`, which gives its directory. A bare name after a dot is searched first in the directory of the value's type, before the file's directory or the prelude's modules, using its receiver type (for example `fn size(self: Point`).
 
 ### Opaque types
 
 A record or union declared `pub opaque` can be named, passed on and returned by other directories, but only its own directory can make its cases, read its fields or `match` on it. Other directories use the functions it makes `pub`. This is how a type keeps an invariant on its contents, such as a tree that must stay balanced, since no other code can build one by hand. Its fields may use the directory's private types, since no other directory sees them.
 
 ```text
-pub opaque union bag ordered as bag_entries { empty_bag(), bag_node(name: bytes, rest: bag) }
+pub opaque union Bag ordered as bag_entries { EmptyBag(), BagNode(name: bytes, rest: Bag) }
 
-pub fn bag_entries(b: bag) -> list[entry] { ... }
+pub fn bag_entries(b: Bag) -> List[Entry] { ... }
 ```
 
 Two values of an opaque type can hold the same thing in different layouts, so comparing their layouts would give the wrong answer. An opaque type therefore says how it is compared, after its name and type parameters:

@@ -9,7 +9,7 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | --- | --- | --- |
 | `halt(status: i64)` | `never` | Ends the program with that exit status. |
 | `expect(holds: bool)` | `i64` | Returns 0 if `holds` is true, and stops the program with the place of the call if not. |
-| `b.len()` | `i64` | The number of bytes in `b`. Given a list or `vec`, the number of its items. |
+| `b.len()` | `i64` | The number of bytes in `b`. Given a list or `Vec`, the number of its items. |
 | `opaque[T](value: T)` | `T` | Returns `value` unchanged while preventing the optimiser from folding or removing it. |
 | `heap_size()` | `i64` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
 | `value.byte()` | `bytes` | One byte holding the `u8` `value`. |

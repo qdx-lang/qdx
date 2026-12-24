@@ -6,32 +6,32 @@ weight: 5
 ## type parameter ... of ... is not known here
 
 ```qdx
-union seq[T] { done(), more(head: T, tail: seq[T]) }
+union Seq[T] { Done(), More(head: T, tail: Seq[T]) }
 
 fn main() -> i64 {
-  let nothing = done();
+  let nothing = Done();
   0
 }
 ```
 
 ```error
-type parameter 'T' of 'done' is not known here. Write it in brackets after 'done'
+type parameter 'T' of 'Done' is not known here. Write it in brackets after 'Done'
 ```
 
-Nothing around `done()` says what its `T` is. Write `done[i64]()`, or give the `let` a type: `let nothing: seq[i64] = done();`.
+Nothing around `Done()` says what its `T` is. Write `done[i64]()`, or give the `let` a type: `let nothing: seq[i64] = Done();`.
 
 ## takes ... type argument(s) but was given ...
 
 ```qdx
-union seq[T] { done(), more(head: T, tail: seq[T]) }
+union Seq[T] { Done(), More(head: T, tail: Seq[T]) }
 
-fn first_of(items: seq) -> i64 { 0 }
+fn first_of(items: Seq) -> i64 { 0 }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-'seq' takes 1 type argument(s) but was given 0
+'Seq' takes 1 type argument(s) but was given 0
 ```
 
 A type with type parameters is always written with its arguments: `seq[i64]`. The same message comes from brackets after a record or case name with the wrong number of types.
@@ -39,7 +39,7 @@ A type with type parameters is always written with its arguments: `seq[i64]`. Th
 ## type parameter ... is declared more than once
 
 ```qdx
-record pair[A, A] { first: A, second: A }
+record Pair[A, A] { first: A, second: A }
 
 fn main() -> i64 { 0 }
 ```
@@ -48,12 +48,12 @@ fn main() -> i64 { 0 }
 type parameter 'A' is declared more than once
 ```
 
-A type parameter that names a type is refused with `is already ...`, as `union seq[bytes]` gives `'bytes' is already a built-in type`.
+A type parameter that names a type is refused with `is already ...`, as `union Seq[Vec]` gives `'Vec' is already a built-in type`.
 
 ## type parameter ... takes no type arguments
 
 ```qdx
-union seq[T] { done(), more(head: T[i64], tail: seq[T]) }
+union Seq[T] { Done(), More(head: T[i64], tail: Seq[T]) }
 
 fn main() -> i64 { 0 }
 ```
@@ -72,7 +72,7 @@ fn main() -> i64 {
 ```
 
 ```error
-the type of [] is not known here. Give the let a type, as in let items: list[i64] = []
+the type of [] is not known here. Give the let a type, as in let items: List[i64] = []
 ```
 
 An empty list takes its item type from where it stands. Here nothing says what it holds.
@@ -95,9 +95,9 @@ All items of a list have one type: the type the list's position asks for, or els
 ## ... calls itself with type arguments that are not smaller
 
 ```qdx
-union seq[T] { done(), more(head: T, tail: seq[T]) }
+union Seq[T] { Done(), More(head: T, tail: Seq[T]) }
 
-fn deeper[T](x: T) -> i64 { deeper(more(head: x, tail: done())) }
+fn deeper[T](x: T) -> i64 { deeper(More(head: x, tail: Done())) }
 
 fn main() -> i64 { deeper(1) }
 ```
@@ -106,62 +106,62 @@ fn main() -> i64 { deeper(1) }
 'deeper' calls itself with type arguments that are not smaller. Pass its type parameters unchanged, or a part of them
 ```
 
-Each call to a generic function with new type arguments makes another copy of it. `deeper[i64]` would need `deeper[seq[i64]]`, which would need `deeper[seq[seq[i64]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: shown] shown for list[T]` does when it shows each item of a `list[list[i64]]` as a `list[i64]`.
+Each call to a generic function with new type arguments makes another copy of it. `deeper[i64]` would need `deeper[seq[i64]]`, which would need `deeper[seq[seq[i64]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: Show] Show for List[T]` does when it shows each item of a `List[List[i64]]` as a `List[i64]`.
 
 ## ... cannot put a constraint on a type parameter
 
 ```qdx
-union box[T: ordering] { box_of(value: T) }
+union Box[T: Order] { BoxOf(value: T) }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-'box' cannot put a constraint on a type parameter. Only a function can
+'Box' cannot put a constraint on a type parameter. Only a function can
 ```
 
-A record or union only holds its values. The functions that compare them ask for `ordering` or `equality`.
+A record or union only holds its values. The functions that compare them ask for `Order` or `Equal`.
 
 ## ... is not a trait
 
 ```qdx
-fn first[T: sortable](a: T) -> T { a }
+fn first[T: Sortable](a: T) -> T { a }
 
 fn main() -> i64 { first(0) }
 ```
 
 ```error
-'sortable' is not a trait
+'Sortable' is not a trait
 ```
 
-A constraint names a trait, which is declared with `trait`, such as `equality` and `ordering`.
+A constraint names a trait, which is declared with `trait`, such as `Equal` and `Order`.
 
 ## ... is a trait, not a type
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-fn twice(value: shown) -> string { "" }
+fn twice(value: Show) -> string { "" }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-'shown' is a trait, not a type. Use it as a constraint like [T: shown]
+'Show' is a trait, not a type. Use it as a constraint like [T: Show]
 ```
 
-A value always has one concrete type. Take any type that has the trait with a type parameter, as in `fn twice[T: shown](value: T)`.
+A value always has one concrete type. Take any type that has the trait with a type parameter, as in `fn twice[T: Show](value: T)`.
 
 ## ... needs ... to have ..., but ... has no impl of it
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64) -> string { self.to_text() }
 }
 
@@ -169,7 +169,7 @@ fn main() -> i64 { true.show().len() }
 ```
 
 ```error
-'show' needs 'self' to have 'shown', but 'bool' has no impl of it
+'show' needs 'self' to have 'Show', but 'bool' has no impl of it
 ```
 
 A trait function, or a generic function with a constraint, is called with a type that has no `impl` of the trait. Write one, beside the trait or beside the type.
@@ -177,7 +177,7 @@ A trait function, or a generic function with a constraint, is called with a type
 ## ... needs ... to have ...; declare it as ...
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
@@ -187,7 +187,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'show' needs 'self' to have 'shown'. Declare it as 'T: shown'
+'show' needs 'self' to have 'Show'. Declare it as 'T: Show'
 ```
 
 A generic function uses a trait function on its type parameter, so the parameter needs the trait as a constraint.
@@ -195,12 +195,12 @@ A generic function uses a trait function on its type parameter, so the parameter
 ## the impl of ... for ... has no ...
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
   fn width(self) -> i64
 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64) -> string { self.to_text() }
 }
 
@@ -208,7 +208,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-the impl of 'shown' for 'i64' has no 'width'
+the impl of 'Show' for 'i64' has no 'width'
 ```
 
 An `impl` gives every function of its trait.
@@ -216,11 +216,11 @@ An `impl` gives every function of its trait.
 ## ... has no function ...
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64) -> string { self.to_text() }
   fn width(self: i64) -> i64 { 1 }
 }
@@ -229,7 +229,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'shown' has no function 'width'
+'Show' has no function 'width'
 ```
 
 An `impl` holds only the trait's functions. Declare any other function outside it.
@@ -237,11 +237,11 @@ An `impl` holds only the trait's functions. Declare any other function outside i
 ## ... in this impl must be written ...
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self, width: i64) -> string
 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64, width: bool) -> string { self.to_text() }
 }
 
@@ -257,15 +257,15 @@ Each function of an `impl` has the trait's parameter types and result, with `sel
 ## ... already has an impl for ...
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64) -> string { self.to_text() }
 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64) -> string { "int" }
 }
 
@@ -273,7 +273,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'shown' already has an impl for 'i64'
+'Show' already has an impl for 'i64'
 ```
 
 A type has at most one `impl` of each trait, so every call names one function.
@@ -281,57 +281,57 @@ A type has at most one `impl` of each trait, so every call names one function.
 ## an impl for a generic type takes the type's parameters
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-impl shown for list[i64] {
-  fn show(self: list[i64]) -> string { "list" }
+impl Show for List[i64] {
+  fn show(self: List[i64]) -> string { "list" }
 }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-an impl for a generic type takes the type's parameters, as in impl[T] shown for list[T], but this one is for 'list[i64]'
+an impl for a generic type takes the type's parameters, as in impl[T] Show for List[T], but this one is for 'List[i64]'
 ```
 
-One `impl` serves every instance of a generic type, so `list[i64]` and `list[string]` cannot have different ones. Write `impl[T: shown] shown for list[T]`, with whatever constraints the functions need.
+One `impl` serves every instance of a generic type, so `List[i64]` and `List[string]` cannot have different ones. Write `impl[T: Show] Show for List[T]`, with whatever constraints the functions need.
 
 ## each type parameter of an impl appears once in its type
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-impl[T, U] shown for list[T] {
-  fn show(self: list[T]) -> string { "list" }
+impl[T, U] Show for List[T] {
+  fn show(self: List[T]) -> string { "list" }
 }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-each type parameter of an impl appears once in its type, as in impl[K, V] shown for map[K, V]
+each type parameter of an impl appears once in its type, as in impl[K, V] Show for Map[K, V]
 ```
 
 ## impl ... needs ... to have ...
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-impl[T: shown] shown for list[T] {
-  fn show(self: list[T]) -> string { "list" }
+impl[T: Show] Show for List[T] {
+  fn show(self: List[T]) -> string { "list" }
 }
 
 fn main() -> i64 { [true].show().len() }
 ```
 
 ```error
-'impl shown for list[T]' needs 'T' to have 'shown', but 'bool' has no impl of it
+'impl Show for List[T]' needs 'T' to have 'Show', but 'bool' has no impl of it
 ```
 
 A generic `impl` has the trait for a type only when its type arguments meet the `impl`'s constraints.
@@ -341,17 +341,17 @@ A generic `impl` has the trait for a type only when its type arguments meet the 
 An `impl` written in a third directory, neither the trait's nor the type's, is refused, as is an `impl` for a built-in type outside the trait's directory. This keeps two directories from giving the same type two versions of one function.
 
 ```text
-an impl of 'shown@texts' for 'point@shapes' belongs in the directory that declares 'shown@texts' or the one that declares 'point@shapes'
+an impl of 'Show@texts' for 'point@shapes' belongs in the directory that declares 'Show@texts' or the one that declares 'point@shapes'
 ```
 
 ## an impl takes no 'pub'
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-pub impl shown for i64 {
+pub impl Show for i64 {
   fn show(self: i64) -> string { self.to_text() }
 }
 
@@ -377,7 +377,7 @@ a function whose 'self' has no type is written once for every type that has no f
 ## 'self' can only be the first parameter
 
 ```qdx
-trait sized {
+trait Sized {
   fn size(base: i64, self) -> i64
 }
 
@@ -391,23 +391,23 @@ fn main() -> i64 { 0 }
 ## ... has no impl of it, and cannot derive one
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string derived {
     self.fold_fields("", |text, field| text ++ field.value.show())
   }
 }
 
-impl shown for i64 {
+impl Show for i64 {
   fn show(self: i64) -> string { self.to_text() }
 }
 
-record tag { label: bool, size: i64 }
+record Tag { label: bool, size: i64 }
 
-fn main() -> i64 { tag(label: true, size: 1).show().len() }
+fn main() -> i64 { Tag(label: true, size: 1).show().len() }
 ```
 
 ```error
-'show' needs 'self' to have 'shown', but 'tag' has no impl of it, and cannot derive one: field 'label' has type 'bool', which has no 'shown'
+'show' needs 'self' to have 'Show', but 'Tag' has no impl of it, and cannot derive one: field 'label' has type 'bool', which has no 'Show'
 ```
 
 A derived function serves a record or union only when every field type has the trait. The message names the first field that lacks it. Another reason is an opaque type that gives no view.
@@ -415,11 +415,11 @@ A derived function serves a record or union only when every field type has the t
 ## ... needs each field to have .... Write 'derived needs ...'
 
 ```qdx
-trait shown {
+trait Show {
   fn show(self) -> string
 }
 
-trait listed {
+trait Listed {
   fn listing(self) -> string derived {
     self.fold_fields("", |text, field| text ++ field.value.show())
   }
@@ -429,7 +429,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'show' needs each field to have 'shown'. Write 'derived needs shown'
+'show' needs each field to have 'Show'. Write 'derived needs Show'
 ```
 
 A field in a derived body is known to have only the trait being derived. Name the others it needs after `derived needs`.
@@ -437,29 +437,29 @@ A field in a derived body is known to have only the trait being derived. Name th
 ## this closure captures ..., a ... with no ..., and ... is used on ...
 
 ```qdx
-pub opaque record secret { value: i64 }
+pub opaque record Secret { value: i64 }
 
-fn hider(s: secret) -> fn(i64) -> i64 { |x| x + s.value }
+fn hider(s: Secret) -> fn(i64) -> i64 { |x| x + s.value }
 
 fn main() -> i64 {
-  if hider(secret(value: 2)) == hider(secret(value: 2)) { 0 } else { 1 }
+  if hider(Secret(value: 2)) == hider(Secret(value: 2)) { 0 } else { 1 }
 }
 ```
 
 ```error
-this closure captures 's', a 'secret' with no 'equality', and 'equality' is used on 'fn(i64) -> i64' at
+this closure captures 's', a 'Secret' with no 'Equal', and 'Equal' is used on 'fn(i64) -> i64' at
 ```
 
-A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `decoded`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equality`. Either give the captured type the trait, capture a value that already has it (such as `let v = s.value;` before the closure), or keep such closures out of values that reach the trait, since calling, passing and storing a closure needs nothing from what it captures.
+A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `Decode`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `Secret`, an opaque type with no `compared as` view, so it has no `Equal`. Either give the captured type the trait, capture a value that already has it (such as `let v = s.value;` before the closure), or keep such closures out of values that reach the trait, since calling, passing and storing a closure needs nothing from what it captures.
 
 ## 'fold_fields' and 'build_case' take apart a record, a union or a function value, and ... is none of them
 
 ```qdx
-trait counted {
+trait Counted {
   fn count(self) -> i64
 }
 
-impl counted for i64 {
+impl Counted for i64 {
   fn count(self: i64) -> i64 { self.fold_fields(0, |n, field| n + 1) }
 }
 
@@ -478,13 +478,13 @@ An integer, `bool`, `string` or `bytes` has no fields to walk, so its `impl` rea
 fn counted[T](value: T) -> i64 { case_count[T]() }
 
 fn main() -> i64 {
-  let m: map[i64, i64] = empty_map();
+  let m: Map[i64, i64] = empty_map();
   counted(m)
 }
 ```
 
 ```error
-'case_count' looks at the cases of 'map[i64, i64]', which is opaque, so its cases are hidden
+'case_count' looks at the cases of 'Map[i64, i64]', which is opaque, so its cases are hidden
 ```
 
 A shape function in a generic function is worked out for each type it is copied for, and an opaque type keeps its cases to its own directory. `type_name` and `type_notes` are still allowed. Ask the type's directory for what you need, or compare it through its view.
@@ -492,7 +492,7 @@ A shape function in a generic function is worked out for each type it is copied 
 ## 'fold_fields' goes through the fields of a value of the type being derived
 
 ```qdx
-trait sized {
+trait Sized {
   fn size(self) -> i64 derived {
     5.fold_fields(0, |total, field| total)
   }
@@ -508,7 +508,7 @@ fn main() -> i64 { 0 }
 ## 'field' here has ...
 
 ```qdx
-trait sized {
+trait Sized {
   fn size(self) -> i64 derived {
     self.fold_fields(0, |total, field| field.width)
   }
@@ -526,11 +526,11 @@ fn main() -> i64 { 0 }
 ## 'field.type' is a type, so it is written where a type goes
 
 ```qdx
-trait read {
-  fn read_from(input: string) -> part[self, string] derived {
+trait Read {
+  fn read_from(input: string) -> Part[self, string] derived {
     build_case[self](0, input, |rest, field| {
       let t = field.type;
-      part(value: decode[i64](rest, 0).unwrap().value, state: rest)
+      Part(value: decode[i64](rest, 0).unwrap().value, state: rest)
     }, || panic("no case"))
   }
 }
@@ -547,23 +547,23 @@ fn main() -> i64 { 0 }
 ## 'others' is only the last arm of a match in an impl
 
 ```qdx
-trait renamed {
+trait Renamed {
   fn rename(self) -> self derived {
     self.map_fields(|field| field.value.rename())
   }
 }
 
-impl renamed for i64 {
+impl Renamed for i64 {
   fn rename(self: i64) -> i64 { self }
 }
 
-union term { name(value: i64), number(value: i64) }
+union Term { Name(value: i64), Number(value: i64) }
 
-impl renamed for term {
-  fn rename(self: term) -> term {
+impl Renamed for Term {
+  fn rename(self: Term) -> Term {
     match self {
       others => derived self.rename(),
-      name(value) => self
+      Name(value) => self
     }
   }
 }
@@ -578,11 +578,11 @@ fn main() -> i64 { 0 }
 ## an 'others' arm calls the derived version of its function
 
 ```qdx
-union term { name(text: string), number(value: i64) }
+union Term { Name(text: string), Number(value: i64) }
 
-fn first(t: term) -> i64 {
+fn first(t: Term) -> i64 {
   match t {
-    number(value) => value,
+    Number(value) => value,
     others => derived t.first()
   }
 }

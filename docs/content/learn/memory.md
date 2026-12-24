@@ -10,8 +10,8 @@ qdx has no garbage collector and no manual freeing. Values are made on one heap 
 A value never changes, so making a new list or record takes new memory, and nothing is freed while the program runs. For a short program that is the whole story. This one builds a list of 100,000 numbers only to add them up, and the list stays on the heap afterwards.
 
 ```qdx
-fn numbers(n: i64, acc: list[i64]) -> list[i64] {
-  if n == 0 { acc } else { numbers(n - 1, cons(head: n, tail: acc)) }
+fn numbers(n: i64, acc: List[i64]) -> List[i64] {
+  if n == 0 { acc } else { numbers(n - 1, Cons(head: n, tail: acc)) }
 }
 
 fn main() -> i64 {
@@ -31,8 +31,8 @@ fn main() -> i64 {
 `region` runs a block, then gives back all the memory the block made except what its value needs. Here the value is one number, so nothing is kept.
 
 ```qdx
-fn numbers(n: i64, acc: list[i64]) -> list[i64] {
-  if n == 0 { acc } else { numbers(n - 1, cons(head: n, tail: acc)) }
+fn numbers(n: i64, acc: List[i64]) -> List[i64] {
+  if n == 0 { acc } else { numbers(n - 1, Cons(head: n, tail: acc)) }
 }
 
 fn main() -> i64 {

@@ -6,7 +6,7 @@ weight: 7
 ## a test follows the function it checks
 
 ```qdx
-record pair { left: i64 }
+record Pair { left: i64 }
 
 test lonely { 1 == 1 }
 

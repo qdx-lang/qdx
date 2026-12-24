@@ -10,13 +10,13 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `halt(status: i64)` | `never` | Ends the program with that exit status. | |
 | `raw_stop(message: string)` | `never` | Writes `message` to standard error and exits with status 1. | |
 | `expect(holds: bool)` | `i64` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
-| `b.len()` | `i64` | The number of bytes in `b`. Given a `vec`, the number of its items. Given a list, the number of its items. | For a list, grows with its length. |
-| `empty_vec[T]()` | `vec[T]` | An empty dynamic array of `T`. | Allocates nothing. |
-| `vec_with_capacity[T](cap: i64)` | `vec[T]` | An empty dynamic array with space reserved for `cap` items. Stops if `cap` is negative, or more than memory can hold. | One allocation. |
+| `b.len()` | `i64` | The number of bytes in `b`. Given a `Vec`, the number of its items. Given a list, the number of its items. | For a list, grows with its length. |
+| `empty_vec[T]()` | `Vec[T]` | An empty dynamic array of `T`. | Allocates nothing. |
+| `vec_with_capacity[T](cap: i64)` | `Vec[T]` | An empty dynamic array with space reserved for `cap` items. Stops if `cap` is negative, or more than memory can hold. | One allocation. |
 | `v.vec_at(index: i64)` | `T` | The item of `v` at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
-| `v.vec_with_at(index: i64, value: T)` | `vec[T]` | A `vec` with `value` at `index`. Stops if `index` is outside `v`. | |
-| `v.vec_push(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |
-| `v.vec_truncate(new_len: i64)` | `vec[T]` | A `vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
+| `v.vec_with_at(index: i64, value: T)` | `Vec[T]` | A `Vec` with `value` at `index`. Stops if `index` is outside `v`. | |
+| `v.vec_push(value: T)` | `Vec[T]` | A `Vec` with `value` appended at the end. | |
+| `v.vec_truncate(new_len: i64)` | `Vec[T]` | A `Vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
 | `heap_size()` | `i64` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
 | `opaque[T](value: T)` | `T` | `value` unchanged. The compiler assumes nothing about what comes out, so it cannot work the result out while compiling, call a function value it hides directly, or remove the work that made `value`. `std/test/bench` uses it to keep a measured body from being optimized away. | A push and a pop, or one vector move. |
 | `value.byte()` | `bytes` | One byte holding the `u8` `value`. | |
@@ -70,35 +70,35 @@ fn main() -> i64 { i64(last_byte("abc")) }
 
 ## Dynamic arrays
 
-In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_push` and `vec_truncate`. `vec[T]` implements `equality`, `ordering`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `append`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
+In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_push` and `vec_truncate`. `Vec[T]` implements `Equal`, `Order`, `Hash`, `Show`, `Encode`, `Decode` and `Report` when `T` does, and supports `++` through `append`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `v.at(index: i64)` | `T` | The item at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
-| `v.get(index: i64)` | `option[T]` | `some` with the item at `index`, or `none()` outside `v`. | |
-| `v.with_at(index: i64, value: T)` | `vec[T]` | A `vec` with `value` at `index`. Stops if `index` is outside `v`. | |
-| `v.push(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |
-| `v.truncate(new_len: i64)` | `vec[T]` | A `vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
-| `v.pop()` | `vec_pop[T]` | `vec_empty()` when empty, or `vec_item(value, rest)` with the last item and the shortened `vec`. | |
-| `v.last()` | `option[T]` | `some` with the last item, or `none()` when empty. | |
+| `v.get(index: i64)` | `Option[T]` | `Some` with the item at `index`, or `None()` outside `v`. | |
+| `v.with_at(index: i64, value: T)` | `Vec[T]` | A `Vec` with `value` at `index`. Stops if `index` is outside `v`. | |
+| `v.push(value: T)` | `Vec[T]` | A `Vec` with `value` appended at the end. | |
+| `v.truncate(new_len: i64)` | `Vec[T]` | A `Vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
+| `v.pop()` | `VecPop[T]` | `VecEmpty()` when empty, or `vec_item(value, rest)` with the last item and the shortened `Vec`. | |
+| `v.last()` | `Option[T]` | `Some` with the last item, or `None()` when empty. | |
 | `v.is_empty()` | `bool` | Whether `v.len() == 0`. | |
-| `v.clear()` | `vec[T]` | An empty `vec` (`v.truncate(0)`). | |
-| `v.without_last()` | `vec[T]` | `v` without its last item. Stops when empty. | |
-| `v.slice(start: i64, end: i64)` | `vec[T]` | A new `vec` with items from `start` up to `end`. Stops if outside `v`. | Copies the range. |
-| `v.append(back: vec[T])` | `vec[T]` | `v` followed by `back` (also written `v ++ back`). | |
-| `items.to_vec()`, `v.to_list()` | `vec[T]`, `list[T]` | Convert between `list[T]` and `vec[T]`. | Linear. |
-| `v.reverse()` | `vec[T]` | The items of `v` in reverse order. | |
-| `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: equality`. | |
-| `v.map(f: fn(T) -> U)` | `vec[U]` | Each item transformed by `f`. | |
-| `v.filter(keep: fn(T) -> bool)` | `vec[T]` | Items for which `keep` is true. | |
+| `v.clear()` | `Vec[T]` | An empty `Vec` (`v.truncate(0)`). | |
+| `v.without_last()` | `Vec[T]` | `v` without its last item. Stops when empty. | |
+| `v.slice(start: i64, end: i64)` | `Vec[T]` | A new `Vec` with items from `start` up to `end`. Stops if outside `v`. | Copies the range. |
+| `v.append(back: Vec[T])` | `Vec[T]` | `v` followed by `back` (also written `v ++ back`). | |
+| `items.to_vec()`, `v.to_list()` | `Vec[T]`, `List[T]` | Convert between `List[T]` and `Vec[T]`. | Linear. |
+| `v.reverse()` | `Vec[T]` | The items of `v` in reverse order. | |
+| `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: Equal`. | |
+| `v.map(f: fn(T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |
+| `v.filter(keep: fn(T) -> bool)` | `Vec[T]` | Items for which `keep` is true. | |
 | `v.fold(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
 | `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
-| `v.first_where(holds: fn(T) -> bool)` | `option[T]` | The first item satisfying `holds`, or `none()`. | |
-| `v.sort()`, `v.sort_by(key: fn(T) -> K)` | `vec[T]` | Stable merge sort by item order or by `key`. | O(n log n). |
+| `v.first_where(holds: fn(T) -> bool)` | `Option[T]` | The first item satisfying `holds`, or `None()`. | |
+| `v.sort()`, `v.sort_by(key: fn(T) -> K)` | `Vec[T]` | Stable merge sort by item order or by `key`. | O(n log n). |
 
 ## SIMD vectors
 
-In `std/arch/simd/`. The closed trait `simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `shown`, `hashed` and `reported`, and `std/ops` gives them `equality` and the operators they take.
+In `std/arch/simd/`. The closed trait `Simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `Show`, `Hash` and `Report`, and `std/ops` gives them `Equal` and the operators they take.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -108,6 +108,6 @@ In `std/arch/simd/`. The closed trait `simd` covers all eight 256-bit integer ve
 | `u32x8_from@std/arch/simd(a0..a7)`, `i32x8_from@std/arch/simd(a0..a7)` | `u32x8`, `i32x8` | Pack 8 scalar 32-bit lanes into a 256-bit vector. |
 | `u64x4_from@std/arch/simd(a0..a3)`, `i64x4_from@std/arch/simd(a0..a3)` | `u64x4`, `i64x4` | Pack 4 scalar 64-bit lanes into a 256-bit vector. |
 | `f32x8_from@std/arch/simd(a0..a7)`, `f64x4_from@std/arch/simd(a0..a3)` | `f32x8`, `f64x4` | Pack 8 `f32` or 4 `f64` lanes into a float vector. |
-| `b.f32x8_le_at(offset: i64)`, `b.f64x4_le_at(offset: i64)` | `option[f32x8]`, `option[f64x4]` | 32 bytes loaded little-endian from `b` at `offset`, or `none()` when any lane holds the bits of an infinity or a NaN. Stops if outside `b`. |
+| `b.f32x8_le_at(offset: i64)`, `b.f64x4_le_at(offset: i64)` | `Option[f32x8]`, `Option[f64x4]` | 32 bytes loaded little-endian from `b` at `offset`, or `None()` when any lane holds the bits of an infinity or a NaN. Stops if outside `b`. |
 
-The closed trait `float_simd` covers `f32x8` and `f64x4` and implements `shown`, `hashed` and `reported` the same way, with `-0.0` given as `0.0`, and `std/ops` gives them `equality`, `addition`, `subtraction`, `multiplication`, `division` and `negation`. `x.splat()` on an `f32` or `f64` gives the float vector with every lane set to `x`.
+The closed trait `FloatSimd` covers `f32x8` and `f64x4` and implements `Show`, `Hash` and `Report` the same way, with `-0.0` given as `0.0`, and `std/ops` gives them `Equal`, `Add`, `Subtract`, `Multiply`, `Divide` and `Negate`. `x.splat()` on an `f32` or `f64` gives the float vector with every lane set to `x`.

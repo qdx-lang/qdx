@@ -1,6 +1,6 @@
 # Proofs (`V1`)
 
-Status: draft, 23 December 2026. Not built. The form of `proof[...]` and `prove(...)`, the prover in the compiler and starting with a small part of mathematics are decided. The rest is a proposal. It replaces the draft of 15 December 2026.
+Status: draft, 23 December 2026. Not built. The form of `Proof[...]` and `prove(...)`, the prover in the compiler and starting with a small part of mathematics are decided. The rest is a proposal. It replaces the draft of 15 December 2026.
 
 ## Why
 
@@ -12,7 +12,7 @@ Everyday code needs no proof. `v.at(i)` stays and is checked at run time.
 ## Form
 
 ```text
-pub fn price_at(prices: &vec[i64], i: i64, ok: proof[0 <= i and i < prices.len()]) -> i64
+pub fn price_at(prices: &Vec[i64], i: i64, ok: Proof[0 <= i and i < prices.len()]) -> i64
 
 if 0 <= i and i < prices.len() {
   let ok = prove(0 <= i and i < prices.len());
@@ -20,7 +20,7 @@ if 0 <= i and i < prices.len() {
 }
 ```
 
-- **`proof[P]`** is the type of a proof of `P`, and **`prove(P)`** makes one. `[]` holds a type and `()` a value, as with `box[T]` and `box(x)`.
+- **`Proof[P]`** is the type of a proof of `P`, and **`prove(P)`** makes one. `[]` holds a type and `()` a value, as with `Box[T]` and `box(x)`.
 - **The caller proves.** A function that wants a fact asks for it as a parameter, and the caller writes the `prove`. The compiler never supplies one silently, so the source shows why a call is safe, and a proof that stops working is reported at its own line.
 - **`prove(P)` on its own** gives the optimiser a fact about the code after it.
 - **Steps.** A `prove` can use every proof and every condition that holds where it stands, so a hard claim is built from easier ones.
@@ -57,10 +57,10 @@ The first two come first and together. What branch 4 knows about wrapping is nee
 **Theorems are functions.** A function that returns a proof is a theorem, and one that calls itself is a proof by induction, so libraries can add mathematics without the compiler growing.
 
 ```text
-fn chain(a: i64, b: i64, c: i64, p: proof[a < b], q: proof[b < c]) -> proof[a < c]
+fn chain(a: i64, b: i64, c: i64, p: Proof[a < b], q: proof[b < c]) -> Proof[a < c]
 ```
 
-The compiler has to know that such a function ends. Otherwise `fn cheat() -> proof[1 == 2] { cheat() }` would prove anything.
+The compiler has to know that such a function ends. Otherwise `fn cheat() -> Proof[1 == 2] { cheat() }` would prove anything.
 
 ## `std`
 
@@ -82,7 +82,7 @@ On 23 December 2026 a copy of the compiler left out the checks of indexes, divis
 | `json` | 5 to 7% | 0.97x to 0.99x |
 | `strings` | 7 to 9% | No clear change |
 | `sha256` | 1% | No clear change |
-| `vec` sum and push | None | Not timed |
+| `Vec` sum and push | None | Not timed |
 
 Removing checks alone does not pay for the feature. The larger gain would be what a fact allows, such as eight items at once with none left over, and it is not measured because `P14` is not built.
 
@@ -98,7 +98,7 @@ Removing checks alone does not pay for the feature. The larger gain would be wha
 After `B2` (`lir.md`), whose values carry the facts.
 
 1. The judge, with branches 1 and 2 over wrapping integers.
-2. `proof[P]`, `prove(P)` and the removal of checks, measured on `benches/`.
+2. `Proof[P]`, `prove(P)` and the removal of checks, measured on `benches/`.
 3. Proven forms of the functions of `std` that hot code uses.
 4. The next branch, when code needs it.
 

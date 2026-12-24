@@ -44,15 +44,15 @@ fn main() -> i64 {
 A field of a `let mut` or a `&mut` parameter is assigned with `p.x = v`. A copy taken earlier keeps the old values, because no two names share a value.
 
 ```qdx
-record player { name: string, points: i64, rounds: i64 }
+record Player { name: string, points: i64, rounds: i64 }
 
-fn after_round(self: &mut player, scored: i64) -> () {
+fn after_round(self: &mut Player, scored: i64) -> () {
   self.points = self.points + scored;
   self.rounds = self.rounds + 1;
 }
 
 fn main() -> i64 {
-  let mut mira = player(name: "mira", points: 10, rounds: 1);
+  let mut mira = Player(name: "mira", points: 10, rounds: 1);
   mira.after_round(7);
   mira.points
 }
@@ -81,10 +81,10 @@ fn main() -> i64 { 6 * points_for_a_double }
 `==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sort` works on them too. See [comparing values]({{< relref "/language/operators#comparing-values" >}}).
 
 ```qdx
-record player { name: string, points: i64 }
+record Player { name: string, points: i64 }
 
 fn main() -> i64 {
-  if player(name: "mira", points: 3) == player(name: "mi" ++ "ra", points: 3) { 1 } else { 0 }
+  if Player(name: "mira", points: 3) == Player(name: "mi" ++ "ra", points: 3) { 1 } else { 0 }
 }
 ```
 
@@ -164,16 +164,16 @@ fn main() -> i64 { share(12, 0) + share(12, 4) }
 There is no `_` or `default` arm. A `match` names every case, and cases that share an answer can be joined with `|` in one arm.
 
 ```qdx
-union light { red(), amber(), green() }
+union Light { Red(), Amber(), Green() }
 
-fn may_go(self: light) -> bool {
+fn may_go(self: Light) -> bool {
   match self {
-    red() | amber() => false,
-    green() => true
+    Red() | Amber() => false,
+    Green() => true
   }
 }
 
-fn main() -> i64 { if green().may_go() { 1 } else { 0 } }
+fn main() -> i64 { if Green().may_go() { 1 } else { 0 } }
 ```
 
 ```status
@@ -182,7 +182,7 @@ fn main() -> i64 { if green().may_go() { 1 } else { 0 } }
 
 ## An enum
 
-Write a union whose cases have no fields, as `light` above. Each case still takes parentheses.
+Write a union whose cases have no fields, as `Light` above. Each case still takes parentheses.
 
 ## null, None or nil
 
@@ -190,7 +190,7 @@ There is no value that means "nothing". A function that may have nothing to retu
 
 ## Exceptions
 
-There is no `try`, `catch` or `throw`. For a failure the caller should handle, return `result[T, E]` (or a union of your own) and propagate errors with `?`. See [errors and `?`]({{< relref "/language/records#errors-and-" >}}). For a failure that means the program cannot go on, call `panic`, which writes a message and stops.
+There is no `try`, `catch` or `throw`. For a failure the caller should handle, return `Result[T, E]` (or a union of your own) and propagate errors with `?`. See [errors and `?`]({{< relref "/language/records#errors-and-" >}}). For a failure that means the program cannot go on, call `panic`, which writes a message and stops.
 
 ```qdx
 fn main() -> i64 { panic("the score sheet is empty") }
@@ -202,7 +202,7 @@ the score sheet is empty
 
 ## A generic list, array or map
 
-There are no fixed-size arrays. The generic linked list is built in as `list[T]`, and the generic contiguous dynamic array is `vec[T]` with O(1) indexing. See [lists]({{< relref "/language/lists#lists" >}}), [vectors]({{< relref "/language/lists#vectors" >}}) and [walking a list]({{< relref "/guides/patterns#walking-a-list" >}}). The library has a hash map, `map[K, V]`, for any key type with `equality` and `hashed`, and a balanced tree map, `ordered_map[K, V]`, for any key type with [ordering]({{< relref "/language/generics#type-parameters" >}}). See [maps]({{< relref "/library/collections#maps" >}}).
+There are no fixed-size arrays. The generic linked list is built in as `List[T]`, and the generic contiguous dynamic array is `Vec[T]` with O(1) indexing. See [lists]({{< relref "/language/lists#lists" >}}), [vectors]({{< relref "/language/lists#vectors" >}}) and [walking a list]({{< relref "/guides/patterns#walking-a-list" >}}). The library has a hash map, `Map[K, V]`, for any key type with `Equal` and `Hash`, and a balanced tree map, `OrderedMap[K, V]`, for any key type with [ordering]({{< relref "/language/generics#type-parameters" >}}). See [maps]({{< relref "/library/collections#maps" >}}).
 
 ## Passing a function
 
@@ -237,7 +237,7 @@ fn main() -> i64 { 40.plus(1).plus(1) }
 
 ## An interface
 
-There are no interfaces, abstract classes or virtual calls. A trait names functions, and an `impl` gives one type its version, as in Rust. Every call is settled when the program is compiled, so a trait cannot be used as a value's type. A function that takes any type with the trait uses a type parameter instead, as in `fn twice[T: shown](value: T)`. See [traits]({{< relref "/language/generics#traits" >}}).
+There are no interfaces, abstract classes or virtual calls. A trait names functions, and an `impl` gives one type its version, as in Rust. Every call is settled when the program is compiled, so a trait cannot be used as a value's type. A function that takes any type with the trait uses a type parameter instead, as in `fn twice[T: Show](value: T)`. See [traits]({{< relref "/language/generics#traits" >}}).
 
 ## Returning several values
 
@@ -290,16 +290,16 @@ There is no `import`. A directory is a module, and its files share their names. 
 A record or union case is made with every field named once, in any order.
 
 ```qdx
-record point { x: i64, y: i64 }
+record Point { x: i64, y: i64 }
 
-fn main() -> i64 { point(3, 4).x }
+fn main() -> i64 { Point(3, 4).x }
 ```
 
 ```error
-fields of 'point' must be named, as in point(field: value)
+fields of 'Point' must be named, as in Point(field: value)
 ```
 
-Write `point(x: 3, y: 4)`.
+Write `Point(x: 3, y: 4)`.
 
 ## A comma after the last item
 
@@ -329,8 +329,8 @@ result of 'main' must be i64 but is ()
 
 ## A function that returns nothing
 
-Every function returns a value. There is no `void`. A function called only for what it does can return `()` (the empty tuple), `i64` (with 0 for "done", as `print` does), or `result[(), E]` when it can fail.
+Every function returns a value. There is no `void`. A function called only for what it does can return `()` (the empty tuple), `i64` (with 0 for "done", as `print` does), or `Result[(), E]` when it can fail.
 
 ## main with parameters
 
-`main` takes no parameters and returns `i64` or `result[i64, E]`. Command-line arguments come from `arg_count()` and `arg(index)`.
+`main` takes no parameters and returns `i64` or `Result[i64, E]`. Command-line arguments come from `arg_count()` and `arg(index)`.
