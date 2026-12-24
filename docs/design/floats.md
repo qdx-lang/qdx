@@ -28,11 +28,15 @@ More precision never settles a result that lies exactly halfway. `pow` can give 
 
 **The circle.** `sin`, `cos` and `tan` count `x` in steps of pi/128, and `circle_table` holds the sine at each of the 256 steps of a turn in two floats, which gives the cosine 64 steps further on. The rest is at most pi/256, so four terms of each series reach the precision. Below `long_turn_from`, 2^27, the step is taken away in three floats, and the first product is exact. From there up only the part of 128/pi that matters for the exponent of `x` is multiplied, 256 bits out of `turn_table`, and everything above a whole turn falls off the top of the words. That leaves 184 bits past the point, while no `f64` comes nearer to a multiple of pi/2 than about 2^-61. `circle_doubt` is 2^-70 of the sum and `circle_cube_doubt` 2^-53 of the cube of the rest, and the largest error measured was 0.53 of the two. `tangent_spare` adds a quarter for the division. `narrow_circle_doubt` is 2^-44, about three times the rounding where the sine is smallest. The exact path takes 80 bits more than it needs plus the exponent of `x`, and `tan` 100 more again, since a small cosine loses as many bits as it lacks.
 
-**Functions.** `exp`, `exp2`, `exp_m1`, `ln`, `log2`, `log10` and `ln_1p` are built for `f32` and `f64`, in the trait `exponentials`, and `pow`, `cbrt` and `hypot` in the trait `powers`, and `sin`, `cos` and `tan` in the trait `trigonometry`. Left are `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` and the inverses of the last three. Each one that can stop has a `checked_` form.
+**The inverses.** `atan` and `atan2` give the angle of a point. `arc_table` holds the angle whose tangent is j/128 for each j up to 128, and taking the nearest one away leaves a quotient of at most about 2^-8, whose series is short. `asin` and `acos` have a point on the circle, `x` and the square root of `1 - x * x` in two floats, so they turn it back by a step of `circle_table` with multiplications and save three divisions. For `f32` that was slower than the quotient, so both `f32` forms use it. The doubts are `circle_doubt` and `circle_cube_doubt`, and the largest error measured was 0.54 of them. `narrow_arc_doubt` is 2^-43, eight times the rounding where the angle is smallest.
+
+The exact path has no series for the inverses. With two neighbouring floats left, it calculates the sine and cosine of the middle between them and asks on which side the point lies. An `atan2` below `quotient_only_below`, 2^-60, is the quotient itself, because the angle is smaller than the quotient by less than any quotient comes near a half. Below the least normal float a quotient can lie exactly halfway, and then the lower float is the answer. `atan2` of zero and zero is 0, as in other languages, and a zero has no sign, so `0.0.atan2(-1.0)` is always pi.
+
+**Functions.** `exp`, `exp2`, `exp_m1`, `ln`, `log2`, `log10` and `ln_1p` are built for `f32` and `f64`, in the trait `exponentials`, and `pow`, `cbrt` and `hypot` in the trait `powers`, and `sin`, `cos`, `tan`, `asin`, `acos`, `atan` and `atan2` in the trait `trigonometry`. Left are `sinh`, `cosh`, `tanh` and the inverses of the last three. Each one that can stop has a `checked_` form.
 
 **Types.** `f32` and `f64` first, then `f16` and `bf16`, whose 65,536 values can all be checked, and `f128` last, with fast methods of its own.
 
-**Checked on 24 December 2026 against MPFR 4.2.1.** The seven exponentials and logarithms were right for every `f32` whose result is not known in advance, 16.2 billion inputs in all, and each for at least 16 million `f64` values. Their exact path alone was right for 250,000 `f64` values of each. `cbrt` was right for every `f32` and 6 million `f64` values. `pow` was right for 10 million pairs of each type, and `hypot` for 12 million of `f64` and 16 million of `f32`. A quarter of those pairs were small whole numbers and halves, or sides of whole triangles, which give exact halves. `sin` was right for every `f32`, `cos` and `tan` for every `f32` from zero up, and each for 16 million `f64` values, a quarter of them within a rounding of a multiple of pi/2. The exact path alone was right for 40,000 of each.
+**Checked on 24 December 2026 against MPFR 4.2.1.** The seven exponentials and logarithms were right for every `f32` whose result is not known in advance, 16.2 billion inputs in all, and each for at least 16 million `f64` values. Their exact path alone was right for 250,000 `f64` values of each. `cbrt` was right for every `f32` and 6 million `f64` values. `pow` was right for 10 million pairs of each type, and `hypot` for 12 million of `f64` and 16 million of `f32`. A quarter of those pairs were small whole numbers and halves, or sides of whole triangles, which give exact halves. `sin` was right for every `f32`, `cos` and `tan` for every `f32` from zero up, and each for 16 million `f64` values, a quarter of them within a rounding of a multiple of pi/2. The exact path alone was right for 40,000 of each. `asin`, `acos` and `atan` were right for every `f32` they take and for 16 million `f64` values each, and `atan2` for 12 million pairs of each type, a quarter of them quotients of the smallest floats that often lie exactly halfway. Their exact path alone was right for 100,000 of each.
 
 **Speed.** Measured on 24 December 2026 on a Core i7-14650HX with `time compare`, five interleaved pairs pinned to one core, against glibc built by gcc with `-O2`, whose results are not always the nearest. Each program makes 10 million calls in the same loop, and the times are for one call with the loop included.
 
@@ -46,6 +50,10 @@ More precision never settles a result that lies exactly halfway. `pow` can give 
 | `sin` | 4.9 ns | 12.8 ns | 2.60 | 2.5 ns | 6.8 ns | 2.75 |
 | `cos` | 5.2 ns | 11.8 ns | 2.26 | 2.5 ns | 6.0 ns | 2.38 |
 | `tan` | 5.0 ns | 22.8 ns | 4.51 | 8.6 ns | 9.9 ns | 1.17 |
+| `asin` | 3.7 ns | 20.6 ns | 5.52 | 2.9 ns | 10.4 ns | 3.59 |
+| `acos` | 3.9 ns | 22.2 ns | 5.69 | 3.7 ns | 9.0 ns | 2.43 |
+| `atan` | 4.0 ns | 12.5 ns | 3.18 | 3.9 ns | 7.5 ns | 1.96 |
+| `atan2` | 7.2 ns | 13.7 ns | 1.91 | 5.5 ns | 7.7 ns | 1.40 |
 | `sin` from 1e9 to 4e12 | 26.7 ns | 27.3 ns | 1.03 | | | |
 
 The other exponentials and logarithms are in `docs/bench/exponentials.md`. The arithmetic is what gcc emits for the same steps, and `lir.md` holds the rules for the instructions around it. An `f32` `pow` with a base above zero and a result between e^-87 and e^87 (`quick_narrow_power`) skips every other test, since such a result can neither overflow nor lose digits near zero. The exact path takes 8 to 10 microseconds, and about 30 for `pow`. An `x` whose `exp` is near the largest or the smallest `f64` always takes the exact path. A fast path for them waits for a program that needs it.
@@ -107,7 +115,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **The inverse trigonometric functions, then the hyperbolic ones.**
+1. **The hyperbolic functions and their inverses.**
 2. **All of them for `f16` and `bf16`, then `f128`.**
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.

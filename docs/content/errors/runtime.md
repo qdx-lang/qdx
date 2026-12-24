@@ -61,6 +61,20 @@ a negative number raised to a power that is not whole
 
 Raised by `pow`, since such a power is not a real number. The cube root of a number below zero is `x.cbrt()`. Zero raised to a power below zero stops with `division by zero`. `checked_pow` gives `none()` for both.
 
+## the inverse sine of a number outside -1 to 1
+
+```qdx
+fn slope(rise: f64, along: f64) -> f64 { (rise / along).asin() }
+
+fn main() -> i64 { if slope(3.0, 2.0) > 0.0 { 0 } else { 1 } }
+```
+
+```stops
+the inverse sine of a number outside -1 to 1
+```
+
+Raised by `asin`, since no angle has such a sine. `acos` says `the inverse cosine of a number outside -1 to 1`. Rounding can push a quotient just past 1, so limit it first, as in `x.min(1.0).max(-1.0)`, or call `checked_asin` or `checked_acos`. For the angle of a point, `y.atan2(x)` needs no quotient and never stops.
+
 ## the square root of a negative number
 
 ```qdx
