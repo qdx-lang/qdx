@@ -44,7 +44,17 @@ The exact path calculates e^x and its reciprocal, whose first guess comes from t
 
 **Functions.** `exp`, `exp2`, `exp_m1`, `ln`, `log2`, `log10` and `ln_1p` are built for `f32` and `f64`, in the trait `exponentials`, and `pow`, `cbrt` and `hypot` in the trait `powers`, and `sin`, `cos`, `tan`, `asin`, `acos`, `atan` and `atan2` in the trait `trigonometry`, and `sinh`, `cosh`, `tanh`, `asinh`, `acosh` and `atanh` in the trait `hyperbolics`. Each one that can stop has a `checked_` form.
 
-**Types.** `f32` and `f64` first, then `f16` and `bf16`, whose 65,536 values can all be checked, and `f128` last, with fast methods of its own.
+**Types.** `f16`, `bf16`, `f32` and `f64` are built, and `f128` comes last, with fast methods of its own.
+
+**The small types.** A function checks its rounding unless trying every input has proved that the error of the calculation cannot change the result. `f16` and `bf16` have 65,536 values each. On 24 December 2026 the 20 functions of one argument were compared with MPFR on all of them, and the result nearest to the middle of two floats was 2^-29.3 of its size away from it, apart from one exact half of `exp2` for each type, which the table gives exactly. They calculate in `f64` and round once, with no doubt to add and no exact path. In a loop with a short series, the second rounding and the comparison doubled the time of a call. `hypot` rounds once too, because the squares of such short numbers fit in an `f64`. `pow` and `atan2` keep the doubt and the exact path, since `pow` can lie exactly halfway and a very flat angle lies next to a quotient that does.
+
+The calculation is one function for both types in `std/math/generic/series`, named `short_` and the function, and each type rounds it in its own file. The sums end two or three terms earlier than those of `f32`. `zero_short_exp`, -94, and `zero_short_exp2`, -135, lie below the smallest `bf16`. `all_lost_short_exp_m1` is -10, since `tanh` doubles an `f16` up to 4.51 before it. `all_one_short_tanh` is 4.6, past the last `f16` whose `tanh` is not 1. Below `own_short_result_below`, 2^-6, `asinh` and `atanh` give `x` itself, since the next term is less than half a unit.
+
+`largest_exp_f16`, 11.09, `largest_exp_bf16`, 88.72, `largest_sinh_f16`, 11.783, and `largest_sinh_bf16`, 89.41, lie between the last input whose result fits and the next one. `pow` tests for its limits only when the logarithm of the result passes `quick_narrow_power`, 9 for `f16` and 87 for `bf16`, inside which every result fits and none is near zero. `cbrt` leaves out the last step of the `f32` form, since two steps of Halley's method already give 2^-46.
+
+`pow`, `atan2` and `hypot` were right on all 24.9 billion pairs of the two types, checked against a calculation in `f64` with MPFR for every result that it left undecided.
+
+The tangent of 177.5 is -66,347, which no `f16` can hold, so `tan` stops there and at -177.5, and `checked_tan` gives `none()`. No other input of any type has a tangent too large for it.
 
 **Checked on 24 December 2026 against MPFR 4.2.1.** The seven exponentials and logarithms were right for every `f32` whose result is not known in advance, 16.2 billion inputs in all, and each for at least 16 million `f64` values. Their exact path alone was right for 250,000 `f64` values of each. `cbrt` was right for every `f32` and 6 million `f64` values. `pow` was right for 10 million pairs of each type, and `hypot` for 12 million of `f64` and 16 million of `f32`. A quarter of those pairs were small whole numbers and halves, or sides of whole triangles, which give exact halves. `sin`, `cos` and `tan` were right for every `f32`, and each for 16 million `f64` values, a quarter of them within a rounding of a multiple of pi/2. With the first step made undecided for most of them, 4 million more were right, and the exact path alone for 40,000 of each. `asin`, `acos` and `atan` were right for every `f32` they take and for 16 million `f64` values each, and `atan2` for 12 million pairs of each type, a quarter of them quotients of the smallest floats that often lie exactly halfway. Their exact path alone was right for 100,000 of each. The six hyperbolic functions were right for every positive `f32` they take from 2^-13 up, for about 30 million or more of the negative and smaller ones each, which `acosh` does not take, and for 16 million `f64` values each. With their first step made undecided for a large part of the calls, 60,000 more of each were right.
 
@@ -70,6 +80,25 @@ The exact path calculates e^x and its reciprocal, whose first guess comes from t
 | `asinh` | 5.9 | 7.0 | 13.1 | 1.85 | 5.1 | 3.9 | 8.8 | 2.22 |
 | `acosh` | 5.3 | 7.0 | 12.9 | 1.83 | 4.5 | 4.0 | 7.2 | 1.80 |
 | `atanh` | 6.4 | 7.0 | 10.1 | 1.45 | 7.2 | 4.2 | 8.5 | 2.05 |
+
+For `f16`, measured the same way over 20 million calls on 4,096 inputs from 2^-4 to 1, with the sums equal again:
+
+| Function | CORE-MATH `f16` | qdx `f16` | Ratio |
+| --- | ---: | ---: | ---: |
+| `exp` | 2.7 | 4.7 | 1.77 |
+| `ln` | 2.4 | 5.1 | 2.04 |
+| `sin` | 2.9 | 6.1 | 2.13 |
+| `tan` | 3.4 | 9.8 | 2.85 |
+| `asin` | 3.1 | 6.9 | 2.23 |
+| `atan` | 3.4 | 7.6 | 2.23 |
+| `sinh` | 2.7 | 6.1 | 2.29 |
+| `tanh` | 3.3 | 5.9 | 1.75 |
+| `cbrt` | 8.0 | 6.4 | 0.80 |
+| `pow` | 18.4 | 15.3 | 0.84 |
+| `atan2` | 13.4 | 13.2 | 0.99 |
+| `hypot` | 9.1 | 3.9 | 0.43 |
+
+CORE-MATH reads most of a result for one argument from tables made for that function alone, and calculates in `f32`. qdx uses the tables it has for the wider types, so a program that calls several functions loads each table once.
 
 The other exponentials and logarithms are in `docs/bench/exponentials.md`. The arithmetic is what gcc emits for the same steps, and `lir.md` holds the rules for the instructions around it. An `f32` `pow` with a base above zero and a result between e^-87 and e^87 (`quick_narrow_power`) skips every other test, since such a result can neither overflow nor lose digits near zero. The exact path takes 8 to 10 microseconds, and about 30 for `pow`. An `x` whose `exp` is near the largest or the smallest `f64` always takes the exact path. A fast path for them waits for a program that needs it.
 
@@ -130,10 +159,9 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **All the functions for `f16` and `bf16`.**
-2. **All of them for `f128`.**
+1. **All the functions for `f128`.**
 
-Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.
+The step is its own set of commits, with the full suite run and the compiler reseeded at the end. The compiler's own source uses no floats until the seed knows them.
 
 ## Sources
 
