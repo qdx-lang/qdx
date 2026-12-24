@@ -54,17 +54,21 @@ The doubts are in units of 2^-64 of the last digit. `exp_doubt` is 2^38, `beside
 
 Checked on 24 December 2026 against MPFR, all seven were right for 80.75 million inputs over their whole ranges and for 54.4 million more whose digits hold long runs of ones or zeros. The first version was wrong for one `ln_1p` in 14 million, just below a power of two, where a sum grew past its top word. Numbers with long runs of ones or zeros find such a mistake at once, so the tests use them.
 
+`pow` raises two to `y` times the logarithm. Its doubt grows with that product, from `power_doubt_bits`, 20, or `near_one_power_bits`, 56, for an `x` within 2^-19 of 1, and past `most_doubt_bits`, 60, the exact path takes over at once. That path finds a power that lies exactly halfway by raising the middle itself. `cbrt` and `hypot` start just below the root of an `f64` and correct it twice, so that the first correction always adds and the second always subtracts, and no branch depends on a random sign. `square_root_doubt` is 2^42 and `cube_root_doubt` 2^47. On 24 December 2026 `pow` was right for 23.7 million pairs and the roots for 36 million against MPFR, with whole numbers, halves, long runs of digits and both ends of the range among them.
+
 | Function | qdx | CORE-MATH | glibc |
 | --- | ---: | ---: | ---: |
-| `exp` | 60 | 21 | 523 |
-| `exp2` | 60 | 19 | |
-| `exp_m1` | 100 | 31 | 577 |
-| `ln` | 80 | 29 | 484 |
-| `log2` | 100 | | 551 |
-| `log10` | 100 | | 602 |
-| `ln_1p` | 120 | | 617 |
+| `exp` | 33 | 21 | 523 |
+| `exp2` | 33 | 19 | |
+| `exp_m1` | 47 | 31 | 577 |
+| `ln` | 34 | 29 | 484 |
+| `log2` | 47 | | 551 |
+| `ln_1p` | 49 | | 617 |
+| `pow` | 91 | | 1,339 |
+| `cbrt` | 88 | 26 | 392 |
+| `hypot` | 81 | 29 | 528 |
 
-The times are nanoseconds for one call. An `f128` still takes about 90 bytes of heap for each call, which the inline records of `O1` remove.
+The times are nanoseconds for one call without the loop, inside a region. An `f128` takes 90 bytes of heap for each call, which the inline records of `O1` remove. Outside a region that memory made a loop of `exp` take twice as long.
 
 **The small types.** A function checks its rounding unless trying every input has proved that the error of the calculation cannot change the result. `f16` and `bf16` have 65,536 values each. On 24 December 2026 the 20 functions of one argument were compared with MPFR on all of them, and the result nearest to the middle of two floats was 2^-29.3 of its size away from it, apart from one exact half of `exp2` for each type, which the table gives exactly. They calculate in `f64` and round once, with no doubt to add and no exact path. In a loop with a short series, the second rounding and the comparison doubled the time of a call. `hypot` rounds once too, because the squares of such short numbers fit in an `f64`. `pow` and `atan2` keep the doubt and the exact path, since `pow` can lie exactly halfway and a very flat angle lies next to a quotient that does.
 
@@ -183,7 +187,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **The powers, the functions on angles and the hyperbolic functions for `f128`.** Its exponentials and logarithms are built.
+1. **The functions on angles and the hyperbolic functions for `f128`.** Its exponentials, logarithms and powers are built.
 
 The step is its own set of commits, with the full suite run and the compiler reseeded at the end. The compiler's own source uses no floats until the seed knows them.
 

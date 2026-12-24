@@ -87,7 +87,7 @@ In `std/math/`, whose folder `generic/number/` holds the functions every number 
 
 The closed trait `float` is `f16 | bf16 | f32 | f64 | f128`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. `machine_float` and `machine_number` are the same without `f128`, for code built on what the processor calculates, such as the bits in one word. All five float types have `equality`, `ordering`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
 
-The mathematical functions, from `exp` to `atanh` below, are for `f16`, `bf16`, `f32` and `f64`, and those from `exp` to `ln_1p` with their `checked_` forms for `f128` too, where they take about 750 to 1,300 instructions. The costs given are for `f64` unless they name a type. For `f16` and `bf16` they take about 60 to 240 instructions, and only `pow` and `atan2` can need exact arithmetic.
+The mathematical functions, from `exp` to `atanh` below, are for `f16`, `bf16`, `f32` and `f64`, and those from `exp` to `hypot` with their `checked_` forms for `f128` too, where they take about 750 to 2,100 instructions. The costs given are for `f64` unless they name a type. For `f16` and `bf16` they take about 60 to 240 instructions, and only `pow` and `atan2` can need exact arithmetic.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -125,7 +125,7 @@ The mathematical functions, from `exp` to `atanh` below, are for `f16`, `bf16`, 
 | `x.to_bits()` | `u16`, `u32` or `u64` | The bits of `x` in its binary format. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
 | `bits.from_bits()` | `option` of the float type | The float with the bits of a `u16`, `u32` or `u64`, or `none()` for the bits of an infinity or a NaN, which files and other programs can hold. For a `u16`, the result type chooses between `f16` and `bf16`. | One comparison. |
 
-`f128` has `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `trunc`, `round`, `try_into`, `show`, `parse` and the readers, which read 16 bytes. It has no `mul_add`, `checked_add` and its like, `to_bits` or `from_bits`, since no whole number type holds its 128 bits. Of the mathematical functions it has the exponentials and logarithms. Its operators come from `impl`s in `std/ops` that call these functions of `std/math/generic/number`, which a program can call as well:
+`f128` has `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `trunc`, `round`, `try_into`, `show`, `parse` and the readers, which read 16 bytes. It has no `mul_add`, `checked_add` and its like, `to_bits` or `from_bits`, since no whole number type holds its 128 bits. Of the mathematical functions it has the exponentials, logarithms and powers. Its operators come from `impl`s in `std/ops` that call these functions of `std/math/generic/number`, which a program can call as well:
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
