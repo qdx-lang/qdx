@@ -1,0 +1,264 @@
+record running {
+  funcs: map[string, func@compiler/check/checked], shapes: shapes@compiler/check/checked, place: pos@compiler/source,
+  owner: func@compiler/check/checked, names: ordered_map@std/collections/ordered_map[string, string], writes_for: string
+}
+
+ambient mut locals: ordered_map@std/collections/ordered_map[string, value]
+
+ambient mut returned: option[value]
+
+record earlier_call { label: string, args: list[value] }
+
+ambient saved_call: option[earlier_call]
+
+ambient call_depth: i64
+
+ambient next_saved_depth: i64
+
+fn cannot_go_on(self: running, at: pos@compiler/source, reason: string) -> never {
+  fail@compiler/report(at, reason ++ ", so the macro used at " ++ position_text@compiler/report(self.place) ++ " cannot go on")
+}
+
+fn known(self: running, at: pos@compiler/source, found: rval@compiler/check/refuse) -> value {
+  match returned {
+    some(_) => unit_value(),
+    none() => match value_of_rval(found) {
+      some(value) => value,
+      none() => self.cannot_go_on(at, "this has no result for the values it is given")
+    }
+  }
+}
+
+fn read_name(name: string, env: ordered_map@std/collections/ordered_map[string, value]) -> value {
+  match locals.value_of(name) {
+    some(value) => value,
+    none() => match env.value_of(name) {
+      some(value) => value,
+      none() => panic("a macro reads '{}', which nothing binds", name)
+    }
+  }
+}
+
+fn bind_values(names: list[string], values: list[value], env: ordered_map@std/collections/ordered_map[string, value])
+  -> ordered_map@std/collections/ordered_map[string, value] {
+  match names {
+    nil() => env,
+    cons(name, later) => match values {
+      nil() => env,
+      cons(value, rest) => bind_values(later, rest, if name == ignored_field@compiler/source { env } else { env.with_entry(name, value) })
+    }
+  }
+}
+
+fn is_true(self: value) -> bool {
+  match self {
+    v_bool(value) => value,
+    v_block(..) => match returned {
+      some(_) => false,
+      none() => panic("a condition in a macro is not a bool")
+    },
+    v_int(_) | v_bytes(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a condition in a macro is not a bool")
+  }
+}
+
+fn evaluate_all(self: running, env: ordered_map@std/collections/ordered_map[string, value], items: list[expr@compiler/check/checked]) -> list[value] {
+  match items {
+    nil() => [],
+    cons(head, tail) => {
+      let first = self.evaluate(env, head);
+      cons(head: first, tail: self.evaluate_all(env, tail))
+    }
+  }
+}
+
+fn evaluate_block(self: running, env: ordered_map@std/collections/ordered_map[string, value], b: block@compiler/check/checked) -> value {
+  match b.stmts {
+    nil() => self.evaluate(env, b.result),
+    cons(head, tail) => {
+      let rest = { let mut updated = b; updated.stmts = tail; updated };
+      match head {
+        s_bind(name, value) => {
+          let bound = self.evaluate(env, value);
+          self.evaluate_block(env.with_entry(name, bound), rest)
+        },
+        s_run(value) => {
+          self.evaluate(env, value);
+          self.evaluate_block(env, rest)
+        }
+      }
+    }
+  }
+}
+
+fn evaluate(self: running, env: ordered_map@std/collections/ordered_map[string, value], e: expr@compiler/check/checked) -> value {
+  match returned {
+    some(_) => unit_value(),
+    none() => self.evaluate_now(env, e)
+  }
+}
+
+fn evaluate_now(self: running, env: ordered_map@std/collections/ordered_map[string, value], e: expr@compiler/check/checked) -> value {
+  match e.kind {
+    k_int(value) => v_int(value: value),
+    k_bool(value) => v_bool(value: value),
+    k_bytes(text) => v_bytes(text: text),
+    k_var(name) => read_name(name, env),
+    k_not(operand) => v_bool(value: not self.evaluate(env, operand).is_true()),
+    k_neg(kind, operand) => self.known(e.at, pe_eval_binary@compiler/check/refuse(arith_sub@compiler/check/checked(), kind, false,
+      rv_int@compiler/check/refuse(value: 0), self.evaluate(env, operand).to_rval())),
+    k_cast(_, to, operand) => self.known(e.at, pe_eval_binary@compiler/check/refuse(arith_add@compiler/check/checked(), to, false,
+      self.evaluate(env, operand).to_rval(), rv_int@compiler/check/refuse(value: 0))),
+    k_binary(op, kind, shift_signed, left, right) => {
+      let l = self.evaluate(env, left);
+      if op == arith_and@compiler/check/checked() { if l.is_true() { self.evaluate(env, right) } else { l } }
+      else if op == arith_or@compiler/check/checked() { if l.is_true() { l } else { self.evaluate(env, right) } }
+      else { self.known(e.at, pe_eval_binary@compiler/check/refuse(op, kind, shift_signed, l.to_rval(), self.evaluate(env, right).to_rval())) }
+    },
+    k_compare(op, compared, left, right) => {
+      let l = self.evaluate(env, left);
+      self.known(e.at, pe_eval_compare@compiler/check/refuse(op, compared, l.to_rval(), self.evaluate(env, right).to_rval()))
+    },
+    k_if(cond, then_block, else_block, _) => {
+      let holds = self.evaluate(env, cond);
+      match returned {
+        some(_) => unit_value(),
+        none() => self.evaluate_block(env, if holds.is_true() { then_block } else { else_block })
+      }
+    },
+    k_switch(scrutinee, arms, _, _) => {
+      let held = self.evaluate(env, scrutinee);
+      match returned {
+        some(_) => unit_value(),
+        none() => self.evaluate_arm(env, held, arms)
+      }
+    },
+    k_make(of, case_index, fields) => {
+      let values = self.evaluate_all(env, fields.map(|f| f.value));
+      v_block(tagged: of.is_union_type(), tag: case_index, fields: in_slot_order(fields, values, 0))
+    },
+    k_get(target, index, _) => {
+      let held = self.evaluate(env, target);
+      match returned {
+        some(_) => unit_value(),
+        none() => held.block_fields().field_at(index)
+      }
+    },
+    k_block(body, _) | k_region(body, _) => self.evaluate_block(env, body),
+    k_set(name, is_ambient, value) => {
+      if is_ambient { self.cannot_go_on(e.at, "this changes an ambient") };
+      let assigned = self.evaluate(env, value);
+      locals = locals.with_entry(name, assigned);
+      unit_value()
+    },
+    k_builtin(which, args) => {
+      let given = self.evaluate_all(env, args);
+      match returned {
+        some(_) => unit_value(),
+        none() =>
+          if which == m_stop@compiler/check/builtins() { self.stop_with(given.field_at(0)) }
+          else { self.known(e.at, pe_eval_builtin@compiler/check/refuse(which, given.map(|v| v.to_rval()))) }
+      }
+    },
+    k_call(name, type_args, args) => {
+      let given = self.evaluate_all(env, args);
+      self.call_function(e.at, name.instance_label@compiler/source(type_args), given, empty_ordered_map@std/collections/ordered_map())
+    },
+    k_call_indirect(callee, args, _) => {
+      let called = self.evaluate(env, callee);
+      let given = self.evaluate_all(env, args);
+      match called {
+        v_function(label, captures, names) => self.call_function(e.at, label, given ++ captures, names),
+        v_int(_) | v_bool(_) | v_bytes(_) | v_block(..) | v_pointer(..) | v_code(_) => unit_value()
+      }
+    },
+    k_fn(name, type_args, _, captures) =>
+      v_function(label: name.instance_label@compiler/source(type_args), captures: self.evaluate_all(env, captures.map(|c| c.value)), names: self.names),
+    k_try(operand, shape) => {
+      let held = self.evaluate(env, operand);
+      match held {
+        v_block(_, tag, fields) =>
+          if returned != none() { unit_value() }
+          else if tag == shape.ok_index { fields.field_at(0) }
+          else {
+            returned = some(value: match shape.wrap_case {
+              some(wrapped) => v_block(tagged: true, tag: wrapped, fields: if shape.has_error { fields } else { [] }),
+              none() => held
+            });
+            unit_value()
+          },
+        v_int(_) | v_bool(_) | v_bytes(_) | v_pointer(..) | v_code(_) | v_function(..) => unit_value()
+      }
+    },
+    k_code(body, made) => v_code(piece: self.write_code(env, e.at, body, made)),
+    k_put(..) => panic("a '$' is run where code runs in the compiler"),
+    k_ambient(_) | k_with(..) => self.cannot_go_on(e.at, "this uses an ambient"),
+    k_mut_arg(..) => self.cannot_go_on(e.at, "this passes something as '&mut'"),
+    k_call_poly(..) => self.cannot_go_on(e.at, "this calls a function value that keeps its type parameters"),
+    k_shape(..) | k_by_type(..) => panic("a shape or a comparison by type reached a macro")
+  }
+}
+
+fn block_fields(self: value) -> list[value] {
+  match self {
+    v_block(_, _, fields) => fields,
+    v_int(_) | v_bool(_) | v_bytes(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro reads a field of a value without fields")
+  }
+}
+
+fn evaluate_arm(self: running, env: ordered_map@std/collections/ordered_map[string, value], held: value, arms: list[arm@compiler/check/checked]) -> value {
+  match held {
+    v_block(_, tag, fields) => match arms.arm_for_case@compiler/check/refuse(tag, 0) {
+      some(taken) => self.evaluate(bind_values(taken.binders, fields, env), taken.body),
+      none() => panic("a macro's match has no arm for a case")
+    },
+    v_int(_) | v_bool(_) | v_bytes(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro matches on a value without cases")
+  }
+}
+
+fn stop_with(self: running, message: value) -> never {
+  match message {
+    v_bytes(text) => fail@compiler/report(self.place, text.to_string().unwrap().trim()),
+    v_int(_) | v_bool(_) | v_block(..) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro stops with a message that is not text")
+  }
+}
+
+fn refuse_a_repeated_call(self: running, at: pos@compiler/source, label: string, args: list[value]) -> i64 {
+  match saved_call {
+    none() => 0,
+    some(earlier) =>
+      if earlier.label == label and not args.any(|a| a.holds_pointer()) and earlier.args == args {
+        self.cannot_go_on(at, "'" ++ label.unlabell@compiler/source() ++ "' calls itself with the same arguments and never ends")
+      } else { 0 }
+  }
+}
+
+fn call_function(self: running, at: pos@compiler/source, label: string, args: list[value],
+  names: ordered_map@std/collections/ordered_map[string, string]) -> value {
+  match returned {
+    some(_) => unit_value(),
+    none() => match self.funcs.value_of(label) {
+      none() => panic("a macro calls '{}', which does not exist", label),
+      some(callee) => {
+        if not callee.is_const and not label.contains(closure_mark@compiler/check/context) {
+          self.cannot_go_on(at, "'" ++ label.unlabell@compiler/source() ++ "' is not a 'const fn'")
+        };
+        self.refuse_a_repeated_call(at, label, args);
+        let inside = { let mut updated = self; updated.owner = callee; updated.names = names; updated };
+        let env = bind_values(callee.params, args, empty_ordered_map@std/collections/ordered_map());
+        let here = call_depth + 1;
+        if here == next_saved_depth {
+          with saved_call = some(value: earlier_call(label: label, args: args)), next_saved_depth = here * 2, call_depth = here {
+            inside.run_body(env, callee.body)
+          }
+        } else { with call_depth = here { inside.run_body(env, callee.body) } }
+      }
+    }
+  }
+}
+
+fn run_body(self: running, env: ordered_map@std/collections/ordered_map[string, value], body: block@compiler/check/checked) -> value {
+  with mut locals = empty_ordered_map@std/collections/ordered_map(), mut returned = none() {
+    let result = self.evaluate_block(env, body);
+    returned.unwrap_or(result)
+  }
+}

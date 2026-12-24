@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 and 2 are built, so macros are checked and do not run yet. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 and 2 are built, and macros run. Step 3 still has to let a `const fn` use floats, vectors, `&mut`, ambients and the trait functions described below. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 

@@ -1,0 +1,154 @@
+const written_mark = "%code"
+
+ambient mut names_written: i64
+
+ambient mut types_written: map[string, ty@compiler/source]
+
+ambient mut closures_written: list[func@compiler/check/checked]
+
+fn new_name(self: running, name: string) -> running {
+  if name == ignored_field@compiler/source { self } else {
+    names_written = names_written + 1;
+    let fresh = name ++ written_mark ++ names_written.to_text();
+    if self.owner.assigned_types.contains(name) { types_written = types_written.with_entry(fresh, self.owner.assign_concrete_type(name)); };
+    let mut updated = self;
+    updated.names = self.names.with_entry(name, fresh);
+    updated
+  }
+}
+
+fn new_names(self: running, names: list[string]) -> running {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.new_name(head).new_names(tail)
+  }
+}
+
+fn name_here(self: running, name: string) -> string { self.names.value_of(name).unwrap_or(name) }
+
+fn write_code(self: running, env: ordered_map@std/collections/ordered_map[string, value], at: pos@compiler/source, body: block@compiler/check/checked,
+  made: ty@compiler/source) -> expr@compiler/check/checked {
+  let written = body.write(self, env);
+  if written.stmts == [] { written.result } else { expr@compiler/check/checked(at: at, kind: k_block(body: written, made: made)) }
+}
+
+fn write_closure(self: running, env: ordered_map@std/collections/ordered_map[string, value], called: func@compiler/check/checked) -> string {
+  names_written = names_written + 1;
+  let label = self.writes_for ++ written_mark ++ names_written.to_text() ++ closure_mark@compiler/check/context;
+  let inside = { let mut updated = self; updated.owner = called; updated.names = empty_ordered_map@std/collections/ordered_map(); updated };
+  let written = with mut types_written = called.assigned_types {
+    let body = called.body.write(inside, env);
+    body.check_scope(called.params, 0);
+    let mut updated = called;
+    updated.name = label;
+    updated.body = body;
+    updated.assigned_types = types_written;
+    updated
+  };
+  closures_written = cons(head: written, tail: closures_written);
+  label
+}
+
+fn write(self, run: running, env: ordered_map@std/collections/ordered_map[string, value]) -> self
+  using (names_written, types_written, closures_written, locals, returned, saved_call, call_depth, next_saved_depth) derived {
+  self.map_fields(|field| if type_holds[field.type, expr@compiler/check/checked]() { field.value.write(run, env) } else { field.value })
+}
+
+fn write(self: expr@compiler/check/checked, run: running, env: ordered_map@std/collections/ordered_map[string, value]) -> expr@compiler/check/checked {
+  match self.kind {
+    k_var(name) => { let mut updated = self; updated.kind = k_var(name: run.name_here(name)); updated },
+    k_set(name, is_ambient, value) => {
+      let mut updated = self;
+      updated.kind = k_set(name: if is_ambient { name } else { run.name_here(name) }, is_ambient: is_ambient, value: value.write(run, env));
+      updated
+    },
+    k_mut_arg(name, is_ambient, type) => {
+      let mut updated = self;
+      updated.kind = k_mut_arg(name: if is_ambient { name } else { run.name_here(name) }, is_ambient: is_ambient, type: type);
+      updated
+    },
+    k_fn(name, type_args, fn_type, captures) => {
+      let held = captures.write(run, env);
+      let mut updated = self;
+      updated.kind = match run.funcs.value_of(name.instance_label@compiler/source(type_args)) {
+        some(called) =>
+          if called.body.has_put() { k_fn(name: run.write_closure(env, called), type_args: [], fn_type: fn_type, captures: held) }
+          else { k_fn(name: name, type_args: type_args, fn_type: fn_type, captures: held) },
+        none() => panic("a function used in a 'code' block does not exist")
+      };
+      updated
+    },
+    k_put(value, made) => run.put_in(self.at, run.evaluate(env, value), made),
+    others => derived self.write(run, env)
+  }
+}
+
+fn write(self: block@compiler/check/checked, run: running, env: ordered_map@std/collections/ordered_map[string, value]) -> block@compiler/check/checked {
+  match self.stmts {
+    nil() => { let mut updated = self; updated.result = self.result.write(run, env); updated },
+    cons(head, tail) => {
+      let rest = { let mut updated = self; updated.stmts = tail; updated };
+      match head {
+        s_bind(name, value) => {
+          let bound = value.write(run, env);
+          let inside = run.new_name(name);
+          let more = rest.write(inside, env);
+          { let mut updated = more; updated.stmts = cons(head: s_bind@compiler/check/checked(name: inside.name_here(name), value: bound), tail: more.stmts); updated }
+        },
+        s_run(value) => {
+          let ran = value.write(run, env);
+          let more = rest.write(run, env);
+          { let mut updated = more; updated.stmts = cons(head: s_run@compiler/check/checked(value: ran), tail: more.stmts); updated }
+        }
+      }
+    }
+  }
+}
+
+fn write(self: arm@compiler/check/checked, run: running, env: ordered_map@std/collections/ordered_map[string, value]) -> arm@compiler/check/checked {
+  let bound = match self.cases {
+    nil() => [],
+    cons(first, _) => first.binders
+  };
+  let inside = run.new_names(bound);
+  arm@compiler/check/checked(
+    cases: self.cases.map(|c| { let mut updated = c; updated.binders = c.binders.map(|b| inside.name_here(b)); updated }),
+    body: self.body.write(inside, env))
+}
+
+fn field_types(self: running, of: ty@compiler/source, case_index: i64) -> list[ty@compiler/source] {
+  match of {
+    t_record(name, args) => self.shapes.fields_of(name, args).param_types@compiler/source(),
+    t_union(name, args) => self.shapes.cases_of(name, args).fields_of_case@compiler/check/checked(case_index).param_types@compiler/source(),
+    t_tuple(items) => items,
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_param(_) | t_fn(..) | t_poly_fn(..)
+      | t_vec(_) | t_simd(_) => panic("a value with fields has a type without them")
+  }
+}
+
+fn put_fields(self: running, at: pos@compiler/source, values: list[value], types: list[ty@compiler/source], slot: i64) -> list[placed@compiler/check/checked] {
+  match values {
+    nil() => [],
+    cons(head, tail) => match types {
+      nil() => [],
+      cons(type, later) => cons(head: placed@compiler/check/checked(slot: slot, value: self.put_in(at, head, type)),
+        tail: self.put_fields(at, tail, later, slot + 1))
+    }
+  }
+}
+
+fn put_in(self: running, at: pos@compiler/source, held: value, made: ty@compiler/source) -> expr@compiler/check/checked {
+  let kind: expr_kind@compiler/check/checked = match held {
+    v_code(piece) => piece.kind,
+    v_int(value) => k_int(value: value),
+    v_bool(value) => k_bool(value: value),
+    v_bytes(text) => k_bytes(text: text),
+    v_block(_, tag, fields) => k_make(of: made, case_index: tag, fields: self.put_fields(at, fields, self.field_types(made, tag), 0)),
+    v_pointer(..) | v_function(..) => self.cannot_go_on(at, "'$' was given a value that cannot be written out")
+  };
+  let place = match held {
+    v_code(piece) => piece.at,
+    v_int(_) | v_bool(_) | v_bytes(_) | v_block(..) | v_pointer(..) | v_function(..) => at
+  };
+  expr@compiler/check/checked(at: place, kind: kind)
+}

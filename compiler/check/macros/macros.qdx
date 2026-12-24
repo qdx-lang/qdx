@@ -1,0 +1,63 @@
+fn has_put(self) -> bool derived {
+  self.fold_fields(false, |seen, field| {
+    if seen { seen } else if type_holds[field.type, expr@compiler/check/checked]() { field.value.has_put() } else { seen }
+  })
+}
+
+fn has_put(self: expr@compiler/check/checked) -> bool {
+  match self.kind {
+    k_put(..) => true,
+    others => derived self.has_put()
+  }
+}
+
+fn run_puts(self, run: running) -> self using (names_written, types_written, closures_written) derived {
+  self.map_fields(|field| if type_holds[field.type, expr@compiler/check/checked]() { field.value.run_puts(run) } else { field.value })
+}
+
+fn run_puts(self: expr@compiler/check/checked, run: running) -> expr@compiler/check/checked {
+  match self.kind {
+    k_put(value, made) => {
+      let here = { let mut updated = run; updated.place = self.at; updated };
+      with mut locals = empty_ordered_map@std/collections/ordered_map(), mut returned = none(), saved_call = none(), call_depth = 0, next_saved_depth = 1 {
+        here.put_in(self.at, here.evaluate(empty_ordered_map@std/collections/ordered_map(), value), made)
+      }
+    },
+    others => derived self.run_puts(run)
+  }
+}
+
+fn with_macros_run(self: func@compiler/check/checked, funcs: map[string, func@compiler/check/checked], shapes: shapes@compiler/check/checked)
+  -> list[func@compiler/check/checked] {
+  let run = running(funcs: funcs, shapes: shapes, place: self.body.result.at, owner: self, names: empty_ordered_map@std/collections/ordered_map(),
+    writes_for: self.name);
+  with mut names_written = 0, mut types_written = self.assigned_types, mut closures_written = [] {
+    let body = self.body.run_puts(run);
+    body.check_scope(self.params, 0);
+    let mut updated = self;
+    updated.body = body;
+    updated.assigned_types = types_written;
+    cons(head: updated, tail: closures_written)
+  }
+}
+
+fn all_macros_run(self: list[func@compiler/check/checked], funcs: map[string, func@compiler/check/checked], shapes: shapes@compiler/check/checked)
+  -> list[func@compiler/check/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let rest = tail.all_macros_run(funcs, shapes);
+      if head.body.has_put() { head.with_macros_run(funcs, shapes) ++ rest } else { cons(head: head, tail: rest) }
+    }
+  }
+}
+
+pub fn run_macros(self: list[func@compiler/check/checked], shapes: shapes@compiler/check/checked, code_type: string) -> list[func@compiler/check/checked] {
+  if not self.any(|f| f.body.has_put() or f.handles_code(code_type)) { self }
+  else {
+    let table = self.fold(empty_map(), |funcs, f| funcs.with_entry(f.name, f));
+    let working = self.filter(|f| f.handles_code(code_type)).fold(empty_map(), |names, f| names.with_entry(f.name, true));
+    let compiler_only = working.with_unfinished_closures(table, self.fold([], |found, f| f.body.closures_in_code(false, found)));
+    self.filter(|f| not compiler_only.contains(f.name)).all_macros_run(table, shapes).without_compiler_only(compiler_only)
+  }
+}
