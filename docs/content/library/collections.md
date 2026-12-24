@@ -105,13 +105,13 @@ pub record case[T] { name: string, index: i64, notes: list[note], at: place, fie
 pub record field[T] { name: string, index: i64, notes: list[note], at: place, ... }
 ```
 
-Only the compiler makes a `case` or a `field`. The code for the fields of one case is a `held_case[T]`, and the code for one field of a new value is a `made[T]`.
+Only the compiler makes a `case` or a `field`. The code for the fields of one case is a `held[T]`, and the code for one field of a new value is a `made[T]`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `cases_of[T]()` | `list[case[T]]` | The cases of `T`, which is a union, a record or a tuple. The last two have one case. |
-| `by_case(value: code[T], arm: fn(case[T], held_case[T]) -> code[R])` | `code[R]` | A `match` on `value` with the code `arm` gives for each case. |
-| `if_case(value: code[T], c: case[T], then: fn(held_case[T]) -> code[R], other: code[R])` | `code[R]` | The code `then` gives when `value` is of the case `c`, and `other` when it is not. |
+| `by_case(value: code[T], arm: fn(case[T], held[T]) -> code[R])` | `code[R]` | A `match` on `value` with the code `arm` gives for each case. |
+| `if_case(value: code[T], c: case[T], then: fn(held[T]) -> code[R], other: code[R])` | `code[R]` | The code `then` gives when `value` is of the case `c`, and `other` when it is not. |
 | `by_index(index: code[i64], arm: fn(case[T]) -> code[R], other: code[R])` | `code[R]` | The code `arm` gives for the case numbered `index`, or `other` when there is none. |
 | `held.get(f: field[T])` | `code[f.type]` | The code that reads the field `f`. |
 | `f.with(piece: code[f.type])` | `made[T]` | The field `f` with the code for its value. |

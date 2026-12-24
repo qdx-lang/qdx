@@ -75,7 +75,7 @@ fn main() -> i64 {
 - **`held.get(f)`** is the code that reads the field `f`, and its type is `code[f.type]`.
 - **`T: needs measured`** lets the body use `measured` on every `f.type`. A type can lack the trait on a field as long as the macro writes no code that needs it, and otherwise the error names the field.
 
-The type of a field belongs to one name. A value of type `f.type` or `code[f.type]` cannot leave the closure, the `match` arm or the block where `f` is bound, and `let g = f` makes `g.type` another type. A parameter can be a field too, and the signature can then use its type, as in `fn read[T](held: held_case[T], f: field[T]) -> code[f.type]`.
+The type of a field belongs to one name. A value of type `f.type` or `code[f.type]` cannot leave the closure, the `match` arm or the block where `f` is bound, and `let g = f` makes `g.type` another type. A parameter can be a field too, and the signature can then use its type, as in `fn read[T](held: held[T], f: field[T]) -> code[f.type]`.
 
 `if_case` tests for one case. A macro compares two values with `by_case` on the first and `if_case` on the second.
 

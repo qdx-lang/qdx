@@ -121,13 +121,13 @@ const fn hash_code[T: needs hashed](value: code[T], state: code[i64]) -> code[i6
 A list of `match` arms cannot be checked where it is written, because nobody knows yet whether it covers every case. So no macro builds one. Two functions write the `match` instead.
 
 ```qdx
-by_case[T, R](value: code[T], arm: fn(case[T], held_case[T]) -> code[R]) -> code[R]
-if_case[T, R](value: code[T], c: case[T], then: fn(held_case[T]) -> code[R], other: code[R]) -> code[R]
+by_case[T, R](value: code[T], arm: fn(case[T], held[T]) -> code[R]) -> code[R]
+if_case[T, R](value: code[T], c: case[T], then: fn(held[T]) -> code[R], other: code[R]) -> code[R]
 ```
 
 - **`by_case`** calls `arm` once for each case and writes a `match` with those arms. It covers every case because the compiler wrote it. For a record or a tuple there is one case and no `match`.
 - **`if_case`** tests for one case. Two values side by side are a `by_case` on the left and an `if_case` on the right, which gives one arm for each case where two `by_case` would give the square of that.
-- **`held_case[T]`** holds the fields of the case the value has.
+- **`held[T]`** holds the fields of the case the value has.
 
 ### Making a value
 
@@ -513,7 +513,7 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 
 - **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. Whether a `case[T]` can describe a closure is not worked out.
 - **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
-- **Names.** `case`, `field`, `held_case`, `made`, `by_case` and `fail_at` are first choices. The plain `held` is taken by the test reports. The compiler has functions called `case` and `cases_of` already.
+- **Names.** `case`, `field`, `held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
 - **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
 
 ## Order of work
