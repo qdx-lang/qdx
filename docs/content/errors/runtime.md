@@ -31,7 +31,7 @@ fn main() -> i64 { if scaled(1e200, 1e200) > 0.0 { 0 } else { 1 } }
 1:47: error: the result is too large for f64
 ```
 
-Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats, or on one lane of a float vector, when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `none()` instead. `exp`, `exp2`, `exp_m1`, `pow` and `hypot` say the same without a position, and their `checked_` forms give `none()`.
+Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats, or on one lane of a float vector, when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `none()` instead. `exp`, `exp2`, `exp_m1`, `pow`, `hypot`, `sinh` and `cosh` say the same without a position, and their `checked_` forms give `none()`.
 
 ## the logarithm of a number that is not above zero
 
@@ -74,6 +74,20 @@ the inverse sine of a number outside -1 to 1
 ```
 
 Raised by `asin`, since no angle has such a sine. `acos` says `the inverse cosine of a number outside -1 to 1`. Rounding can push a quotient just past 1, so limit it first, as in `x.min(1.0).max(-1.0)`, or call `checked_asin` or `checked_acos`. For the angle of a point, `y.atan2(x)` needs no quotient and never stops.
+
+## the inverse hyperbolic tangent of a number that is not between -1 and 1
+
+```qdx
+fn rapidity(speed: f64, limit: f64) -> f64 { (speed / limit).atanh() }
+
+fn main() -> i64 { if rapidity(2.0, 2.0) > 0.0 { 0 } else { 1 } }
+```
+
+```stops
+the inverse hyperbolic tangent of a number that is not between -1 and 1
+```
+
+Raised by `atanh`, also for -1 and 1 themselves, since a hyperbolic tangent only comes near them. `acosh` says `the inverse hyperbolic cosine of a number below 1`, because no hyperbolic cosine is smaller than 1. Compare the value first, or call `checked_atanh` or `checked_acosh`.
 
 ## the square root of a negative number
 
