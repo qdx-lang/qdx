@@ -1,6 +1,6 @@
 # Floating-point numbers (`N1`)
 
-Status: 23 December 2026. `f16`, `bf16`, `f32`, `f64` and `f128` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows, and so are the vectors `f32x8` and `f64x4`. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The JSON library of `manifest.md` has the text and traits it waited for.
+Status: built, 24 December 2026. `f16`, `bf16`, `f32`, `f64` and `f128` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows, and so are the vectors `f32x8` and `f64x4`. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds the reasons behind the methods, the chosen numbers and the questions still open. The JSON library of `manifest.md` has the text and traits it waited for.
 
 ## Requirements
 
@@ -44,7 +44,7 @@ The exact path calculates e^x and its reciprocal, whose first guess comes from t
 
 **Functions.** `exp`, `exp2`, `exp_m1`, `ln`, `log2`, `log10` and `ln_1p` are built for `f32` and `f64`, in the trait `exponentials`, and `pow`, `cbrt` and `hypot` in the trait `powers`, and `sin`, `cos`, `tan`, `asin`, `acos`, `atan` and `atan2` in the trait `trigonometry`, and `sinh`, `cosh`, `tanh`, `asinh`, `acosh` and `atanh` in the trait `hyperbolics`. Each one that can stop has a `checked_` form.
 
-**Types.** `f16`, `bf16`, `f32` and `f64` are built, and `f128` comes last, with fast methods of its own.
+**Types.** All five have every function.
 
 **`f128`.** An `f128` is two 64-bit words, and the functions calculate with whole numbers of two and three words (`std/math/generic/words`), as CORE-MATH does. A processor multiplies two words and keeps all 128 bits, so a step of multiplying and adding took 2.1 ns with two words and 4.1 ns with three, against 10.4 ns with three `f64`, which hold fewer digits. There is one step, in which only the products that set the precision use three words, and what it leaves takes the exact path in `std/math/generic/exact/quad.qdx`. A shorter first step for `exp` was tried and saved nothing.
 
@@ -55,6 +55,10 @@ The doubts are in units of 2^-64 of the last digit. `exp_doubt` is 2^38, `beside
 Checked on 24 December 2026 against MPFR, all seven were right for 80.75 million inputs over their whole ranges and for 54.4 million more whose digits hold long runs of ones or zeros. The first version was wrong for one `ln_1p` in 14 million, just below a power of two, where a sum grew past its top word. Numbers with long runs of ones or zeros find such a mistake at once, so the tests use them.
 
 `pow` raises two to `y` times the logarithm. Its doubt grows with that product, from `power_doubt_bits`, 20, or `near_one_power_bits`, 56, for an `x` within 2^-19 of 1, and past `most_doubt_bits`, 60, the exact path takes over at once. That path finds a power that lies exactly halfway by raising the middle itself. `cbrt` and `hypot` start just below the root of an `f64` and correct it twice, so that the first correction always adds and the second always subtracts, and no branch depends on a random sign. `square_root_doubt` is 2^42 and `cube_root_doubt` 2^47. On 24 December 2026 `pow` was right for 23.7 million pairs and the roots for 36 million against MPFR, with whole numbers, halves, long runs of digits and both ends of the range among them.
+
+`sin`, `cos` and `tan` multiply `x` by 320 bits of 1/(2 pi), chosen by its exponent from `wide_turn_table` (2 KiB), which gives the part of a turn to 190 bits for every `x` without a branch. The top 10 bits find a sine and a cosine in `wide_circle_table` (6 KiB), and two series turn them by the rest. `atan2` divides once, by the longer side after both are turned back by the nearest step of `wide_arc_table` (6 KiB). `asin` and `acos` take the angle of the point with the other side sqrt((1 - x)(1 + x)). `sinh`, `cosh` and `tanh` come from e^x and its reciprocal, and the three inverses from the logarithm. Below 2^-9 each function has a series of its own in `wide_shares`, since the digits would cancel. A term is moved up to the top of its words before it is multiplied, because two words with zeros in front hold fewer digits, which made one `asin` in 5 million wrong at first. The doubts are `circle_doubt_bits`, 38, `arc_doubt`, 2^41, `root_arc_doubt`, 2^42, `hyperbolic_doubt_bits`, 40, and `inverse_growth_doubt_bits`, 26, the last three growing with the digits that cancel.
+
+On 24 December 2026 the functions on angles were right for 78.1 million inputs against MPFR, among them the multiples of a right angle and the largest `f128`, and the hyperbolic functions for 40 million.
 
 | Function | qdx | CORE-MATH | glibc |
 | --- | ---: | ---: | ---: |
@@ -67,6 +71,18 @@ Checked on 24 December 2026 against MPFR, all seven were right for 80.75 million
 | `pow` | 91 | | 1,339 |
 | `cbrt` | 88 | 26 | 392 |
 | `hypot` | 81 | 29 | 528 |
+| `sin`, `cos` | 73 | 55 | 374 |
+| `tan` | 146 | 62 | 450 |
+| `asin` | 167 | 50 | 533 |
+| `acos` | 230 | 50 | 571 |
+| `atan` | 106 | 38 | 383 |
+| `atan2` | 102 | 40 | 396 |
+| `sinh` | 49 | | 647 |
+| `cosh` | 41 | | 598 |
+| `tanh` | 65 | | 517 |
+| `asinh` | 69 | | 1,124 |
+| `acosh` | 130 | | 1,031 |
+| `atanh` | 80 | | 792 |
 
 The times are nanoseconds for one call without the loop, inside a region. An `f128` takes 90 bytes of heap for each call, which the inline records of `O1` remove. Outside a region that memory made a loop of `exp` take twice as long.
 
@@ -184,12 +200,6 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 1. Whether code inside `ntdll.dll` can raise an exception with qdx's setting on, in which case the setting is put back around calls into Windows. Programs that print and grow the heap with it on have not raised one.
 2. A later processor family may not be able to raise these exceptions. Such a target would need a test after each operation, which cost nothing measurable in an experiment.
-
-## Order of work
-
-1. **The functions on angles and the hyperbolic functions for `f128`.** Its exponentials, logarithms and powers are built.
-
-The step is its own set of commits, with the full suite run and the compiler reseeded at the end. The compiler's own source uses no floats until the seed knows them.
 
 ## Sources
 
