@@ -32,11 +32,16 @@ fn write_code(self: Running, env: OrderedMap@std/collections/ordered_map[string,
   if written.stmts == [] { written.result } else { Expr@compiler/check/checked(at: at, kind: KBlock(body: written, made: made)) }
 }
 
-fn write_closure(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], called: Func@compiler/check/checked) -> string {
+fn name_closure(self: Running) -> string {
   names_written = names_written + 1;
-  let label = self.writes_for ++ written_mark ++ names_written.to_text() ++ closure_mark@compiler/check/context;
+  self.writes_for ++ written_mark ++ names_written.to_text() ++ closure_mark@compiler/check/context
+}
+
+fn write_body(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], called: Func@compiler/check/checked, label: string)
+  -> Func@compiler/check/checked {
   let inside = { let mut updated = self; updated.owner = called; updated.names = empty_ordered_map@std/collections/ordered_map(); updated };
-  let written = with mut types_written = called.assigned_types {
+  copied = { let mut updated = copied; updated.growth = copied.growth.keep_path(called.name, label); updated };
+  with mut types_written = called.assigned_types {
     let body = called.body.write(inside, env);
     body.check_scope(called.params, 0);
     let mut updated = called;
@@ -44,9 +49,38 @@ fn write_closure(self: Running, env: OrderedMap@std/collections/ordered_map[stri
     updated.body = body;
     updated.assigned_types = types_written;
     updated
-  };
-  closures_written = Cons(head: written, tail: closures_written);
+  }
+}
+
+fn write_closure(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], called: Func@compiler/check/checked) -> string {
+  let label = self.name_closure();
+  closures_written = Cons(head: self.write_body(env, called, label), tail: closures_written);
   label
+}
+
+record OpenClosure {
+  run: Running, env: OrderedMap@std/collections/ordered_map[string, Value], locals: OrderedMap@std/collections/ordered_map[string, Value],
+  ambients: OrderedMap@std/collections/ordered_map[string, Option[Value]], name: string, type_args: List[Ty@compiler/source]
+}
+
+fn open_closure(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], name: string, type_args: List[Ty@compiler/source]) -> string {
+  let label = self.name_closure();
+  let held = OpenClosure(run: self, env: env, locals: locals, ambients: ambients_bound, name: name, type_args: type_args);
+  copied = { let mut updated = copied; updated.open = copied.open.with_entry(label, held); updated };
+  label
+}
+
+fn write_open(self: OpenClosure, call: ClosureCall@compiler/check/mono) -> List[Func@compiler/check/checked] {
+  let copy = call.copy_to_call();
+  let label = copy.label();
+  let whole = self.run.copy_closure({ let mut updated = call; updated.name = self.name; updated.type_args = self.type_args; updated }, true);
+  copied = { let mut updated = copied; updated.growth = copied.growth.rename_copy(copy); updated };
+  let run = { let mut updated = self.run; updated.writes_for = label; updated };
+  with mut names_written = 0, mut closures_written = [], mut locals = self.locals, mut returned = None(), mut given_back = [],
+    mut ambients_bound = self.ambients, saved_call = None(), call_depth = 0, next_saved_depth = 1 {
+    let written = run.write_body(self.env, self.run.find_func(whole).unwrap(), label);
+    Cons(head: written, tail: closures_written)
+  }
 }
 
 fn write(self, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> self
@@ -77,11 +111,17 @@ fn write(self: Expr@compiler/check/checked, run: Running, env: OrderedMap@std/co
       let held = captures.write(run, env);
       let mut updated = self;
       let plain: ExprKind@compiler/check/checked = KFn(name: name, type_args: type_args, fn_type: fn_type, captures: held);
-      updated.kind = match run.find_func(run.copy_func(self.at, name, type_args)) {
-        Some(called) =>
-          if called.body.has_put() { KFn(name: run.write_closure(env, called), type_args: [], fn_type: fn_type, captures: held) }
-          else { plain },
-        None() => plain
+      updated.kind = if fn_type.is_poly_fn() {
+        if copied.growth.find_written(name).map(|f| f.body.has_put()).unwrap_or(false) {
+          KFn(name: run.open_closure(env, name, type_args), type_args: [], fn_type: fn_type, captures: held)
+        } else { plain }
+      } else {
+        match run.find_func(run.copy_func(self.at, name, type_args)) {
+          Some(called) =>
+            if called.body.has_put() { KFn(name: run.write_closure(env, called), type_args: [], fn_type: fn_type, captures: held) }
+            else { plain },
+          None() => plain
+        }
       };
       updated
     },

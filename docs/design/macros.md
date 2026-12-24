@@ -74,7 +74,7 @@ As in `const-fn.md`, `const fn` is part of a signature and makes the body part o
 | | |
 | --- | --- |
 | Allowed | Closures, `let mut`, `&mut`, floats, vectors, every built-in that always gives the same result, raw memory in a buffer the function made, and an ambient that is bound while the compiler runs |
-| Refused | System calls, `extern` functions, `io` and `arguments`, addresses as numbers, the size of the heap, a call of an ordinary `fn`, and `function_hash` and `program_tests`, which ask about the finished program |
+| Refused | System calls, `extern` functions, `io` and `arguments`, addresses as numbers, the size of the heap, a call of an ordinary `fn`, and `case_number`, `function_hash` and `program_tests`, which ask about the finished program |
 
 - **Trait functions.** A trait function can be a `const fn`, and every `impl` then writes it too. A `const fn` can also call a trait function that is not one, such as `equals` on a `T`. The `impl` it reaches when it runs in the compiler has to be a `const fn`, or the build fails and names that `impl`. So only the types that macros use need one. A derived body that is a `const fn` in a trait function that is not one is written `const derived`, as `equals` and `order` are.
 - **`embed`** is a function any `const fn` can call, so a library can read a file as `std` can. Its path starts at the root of the project and means the same file wherever it is written. It takes no absolute path and no `..`. A `const fn` that calls it runs only in the compiler.

@@ -1,20 +1,30 @@
-pub record AskedCopy { written: Instance@compiler/check/context, copied: Instance@compiler/check/context }
+pub record AskedCopy {
+  written: Instance@compiler/check/context, copied: Instance@compiler/check/context, needs: List[Wanted@compiler/check/context], in_code: bool
+}
 
 pub record FieldUse { written: Instance@compiler/check/context, field: string, type: Ty@compiler/source }
 
 pub record Growth {
   last: LastRound, generics: Instancing, state: Checking@compiler/check/rounds, seen: InstancesSeen, made: Map[string, MadeVariant],
   paths: OrderedMap@std/collections/ordered_map[string, List[Instance@compiler/check/context]],
-  asked: OrderedMap@std/collections/ordered_map[string, FieldUse], later: List[AskedCopy]
+  asked: OrderedMap@std/collections/ordered_map[string, FieldUse], later: List[AskedCopy], renamed: List[Instance@compiler/check/context]
 }
 
 pub record Grown { growth: Growth, funcs: List[Func@compiler/check/checked] }
+
+pub record ClosureCall {
+  at: Pos@compiler/source, name: string, type_args: List[Ty@compiler/source], fn_type: Ty@compiler/source, types: List[Ty@compiler/source], from: string
+}
+
+pub fn copy_to_call(self: ClosureCall) -> Instance@compiler/check/context {
+  Instance@compiler/check/context(at: self.at, name: self.name, args: self.type_args ++ self.types)
+}
 
 pub record OpenedBody { growth: Growth, body: Block@compiler/check/checked }
 
 fn start_growth(last: LastRound, generics: Instancing, state: Checking@compiler/check/rounds, seen: InstancesSeen, made: Map[string, MadeVariant]) -> Growth {
   Growth(last: last, generics: generics, state: { let mut updated = state; updated.checked = []; updated }, seen: seen, made: made,
-    paths: empty_ordered_map@std/collections/ordered_map(), asked: empty_ordered_map@std/collections/ordered_map(), later: [])
+    paths: empty_ordered_map@std/collections/ordered_map(), asked: empty_ordered_map@std/collections/ordered_map(), later: [], renamed: [])
 }
 
 pub fn open_type(self: Growth, body: Block@compiler/check/checked, field_type: string, to: Ty@compiler/source, field: string) -> OpenedBody {
@@ -81,6 +91,28 @@ fn uses_in_closure(self: Growth, used: FieldUse) -> List[FieldUse] {
 fn is_plain(self: Instance@compiler/check/context) -> bool { self.args.all(|t| t.type_size() == 1) }
 
 pub fn grow(self: Growth, place: Pos@compiler/source, copied: Instance@compiler/check/context, from: string) -> Grown {
+  self.grow_copy(place, AskedCopy(written: copied, copied: copied, needs: [], in_code: false), from)
+}
+
+fn needs_of_call(self: Growth, call: ClosureCall) -> List[Wanted@compiler/check/context] {
+  match call.fn_type {
+    TPolyFn(params, constraints, _, _, _) =>
+      self.last.ctx.want_by_constraints@compiler/check/derive(constraints, params.bindings_of@compiler/source(call.types), []),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TVec(_) | TSimd(_) | TTuple(_) => []
+  }
+}
+
+pub fn grow_closure(self: Growth, place: Pos@compiler/source, call: ClosureCall, in_code: bool) -> Grown {
+  let copied = call.copy_to_call();
+  if self.paths.value_of(call.from).unwrap_or([]).has_instance_not_larger(copied) {
+    fail@compiler/report(call.at, "polymorphic closures keep creating deeper types without ending")
+  };
+  self.grow_copy(place, AskedCopy(written: copied, copied: copied, needs: self.needs_of_call(call), in_code: in_code), call.from)
+}
+
+fn grow_copy(self: Growth, place: Pos@compiler/source, wants: AskedCopy, from: string) -> Grown {
+  let copied = wants.copied;
   let uses = match self.asked.value_of(copied.label()) {
     Some(used) => Cons(head: used, tail: self.uses_in_closure(used)),
     None() => []
@@ -92,7 +124,7 @@ pub fn grow(self: Growth, place: Pos@compiler/source, copied: Instance@compiler/
   };
   let last = self.last;
   let wanted = Cons(head: written, tail: uses.map(|used| used.written));
-  let checked = last.ctx.check_wants@compiler/check/rounds(last.d, last.ctx.want_at@compiler/check/rounds(wanted, last.d.by_func, []), self.state);
+  let checked = last.ctx.check_wants@compiler/check/rounds(last.d, last.ctx.want_at@compiler/check/rounds(wanted, last.d.by_func, wants.needs), self.state);
   if checked.errors != [] { fail_all@compiler/report(checked.errors) };
   let more = checked.checked.resolve_trait_calls(last.calls, self.generics.shapes);
   let generics = { let mut updated = self.generics; updated.generics = more.generic_table(self.generics.generics); updated };
@@ -100,15 +132,27 @@ pub fn grow(self: Growth, place: Pos@compiler/source, copied: Instance@compiler/
   let sites = more.calls_in_funcs(if copied.args == [] { [] } else { [copied] });
   let seen = generics.shapes.instances_needed(generics, sites, path, self.seen);
   let funcs = generics.instance_funcs(seen.order.newest(seen.order.len() - self.seen.order.len()), more.concrete_funcs());
-  let waits = seen.waiting.len() > 0 or funcs.poly_sites_in_funcs(collect_empty_poly()).has_any;
+  let asked = { let mut updated = wants; updated.written = written; updated };
   let mut now = self;
   now.generics = generics;
   now.state = { let mut updated = checked; updated.checked = []; updated };
   now.seen = { let mut updated = seen; updated.waiting = []; updated.wanted = empty_map(); updated };
   now.paths = funcs.fold(self.paths, |paths, f| paths.with_entry(f.name, Cons(head: copied, tail: path)));
-  now.later = if waits { Cons(head: AskedCopy(written: written, copied: copied), tail: self.later) } else { self.later };
+  now.later = if seen.waiting.len() > 0 { Cons(head: asked, tail: self.later) } else { self.later };
   Grown(growth: now, funcs: funcs)
 }
+
+pub fn rename_copy(self: Growth, copy: Instance@compiler/check/context) -> Growth {
+  let mut updated = self; updated.renamed = Cons(head: copy, tail: self.renamed); updated
+}
+
+pub fn keep_path(self: Growth, from: string, to: string) -> Growth {
+  let mut updated = self; updated.paths = self.paths.with_entry(to, self.paths.value_of(from).unwrap_or([])); updated
+}
+
+pub fn find_written(self: Growth, name: string) -> Option[Func@compiler/check/checked] { self.generics.generics.value_of(name).map(|made| made.value) }
+
+pub fn copies_in_code(self: Growth) -> List[string] { self.last.extra.filter(|e| e.in_code).map(|e| e.copied.label()) }
 
 fn newest(self: List[Instance@compiler/check/context], count: i64) -> List[Instance@compiler/check/context] {
   if count == 0 { [] }

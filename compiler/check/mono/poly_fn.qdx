@@ -1,8 +1,4 @@
-pub record MonoProgram {
-  shapes: Shapes@compiler/check/checked,
-  funcs: List[Func@compiler/check/checked],
-  growth: Growth
-}
+pub record MatchedProgram { shapes: Shapes@compiler/check/checked, funcs: List[Func@compiler/check/checked] }
 
 record PolySite {
   at: Pos@compiler/source,
@@ -30,6 +26,10 @@ fn with_poly_site(self: PolyCollected, key: string, site: PolySite) -> PolyColle
   let existing = self.by_type.value_of(key).unwrap_or([]);
   if existing.any(|s| s.label == site.label) { let mut updated = self; updated.has_any = true; updated }
   else { PolyCollected(by_type: self.by_type.with_entry(key, existing ++ [site]), has_any: true) }
+}
+
+fn with_poly_call(self: PolyCollected, key: string) -> PolyCollected {
+  PolyCollected(by_type: if self.by_type.contains(key) { self.by_type } else { self.by_type.with_entry(key, []) }, has_any: true)
 }
 
 fn poly_sites_in(self, acc: PolyCollected) -> PolyCollected derived {
@@ -78,8 +78,7 @@ fn poly_sites_in(self: Expr@compiler/check/checked, acc: PolyCollected) -> PolyC
           name: name, owner_type_args: type_args, captures: captures);
         captures.poly_sites_in(acc.with_poly_site(fn_type.poly_fn_key(), site))
       } else { captures.poly_sites_in(acc) },
-    KCallPoly(callee, _, _, args, _) =>
-      args.poly_sites_in(callee.poly_sites_in({ let mut updated = acc; updated.has_any = true; updated })),
+    KCallPoly(callee, fn_type, _, args, _) => args.poly_sites_in(callee.poly_sites_in(acc.with_poly_call(fn_type.poly_fn_key()))),
     others => derived self.poly_sites_in(acc)
   }
 }
@@ -179,6 +178,12 @@ fn poly_switch_arms(sites: List[PolySite], index: i64, at: Pos@compiler/source,
   }
 }
 
+fn stop_after(callee: Expr@compiler/check/checked, made: Ty@compiler/source) -> ExprKind@compiler/check/checked {
+  let message = Expr@compiler/check/checked(at: callee.at, kind: KBytes(text: "a function value that nothing makes was called\n"));
+  KBlock(body: Block@compiler/check/checked(stmts: [SRun@compiler/check/checked(value: callee)],
+    result: Expr@compiler/check/checked(at: callee.at, kind: KBuiltin(which: MStop@compiler/check/builtins(), args: [message]))), made: made)
+}
+
 fn poly_expr_rewritten(self, unions: Map[string, PolyUnion]) -> self derived {
   self.map_fields(|field| if type_holds[field.type, Expr@compiler/check/checked]() { field.value.poly_expr_rewritten(unions) }
       else if type_holds[field.type, Ty@compiler/source]() { field.value.poly_expr_rewritten(unions) }
@@ -218,7 +223,10 @@ fn poly_expr_rewritten(self: Expr@compiler/check/checked, unions: Map[string, Po
           let rw_args = args.map(|a| a.poly_expr_rewritten(unions));
           let rw_type_args = call_type_args.map(|t| t.replace_poly_ty(unions));
           let arms = poly_switch_arms(info.sites, 0, self.at, rw_type_args, rw_args);
-          { let mut updated = self; updated.kind = KSwitch(scrutinee: rw_callee, arms: arms, of: info.union_ty, made: ret.replace_poly_ty(unions)); updated }
+          let made = ret.replace_poly_ty(unions);
+          let mut updated = self;
+          updated.kind = if arms == [] { stop_after(rw_callee, made) } else { KSwitch(scrutinee: rw_callee, arms: arms, of: info.union_ty, made: made) };
+          updated
         },
         None() => panic("no polymorphic closure flows to this call")
       },
@@ -253,25 +261,18 @@ fn poly_instance_renames(order: List[Instance@compiler/check/context], unions: M
   }
 }
 
-fn poly_needed_in(self, unions: Map[string, PolyUnion], acc: List[Instance@compiler/check/context]) -> List[Instance@compiler/check/context] derived {
+fn closure_calls_in(self, sites: Map[string, List[PolySite]], from: string, acc: List[ClosureCall]) -> List[ClosureCall] derived {
   self.fold_fields(acc, |found, field| {
-    if type_holds[field.type, Expr@compiler/check/checked]() { field.value.poly_needed_in(unions, found) }
-    else { found }
+    if type_holds[field.type, Expr@compiler/check/checked]() { field.value.closure_calls_in(sites, from, found) } else { found }
   })
 }
 
-fn poly_needed_in(self: Expr@compiler/check/checked, unions: Map[string, PolyUnion], acc: List[Instance@compiler/check/context]) -> List[Instance@compiler/check/context] {
+fn closure_calls_in(self: Expr@compiler/check/checked, sites: Map[string, List[PolySite]], from: string, acc: List[ClosureCall]) -> List[ClosureCall] {
   match self.kind {
-    KCallPoly(callee, fn_type, call_type_args, args, _) => {
-      let base = args.poly_needed_in(unions, callee.poly_needed_in(unions, acc));
-      match unions.value_of(fn_type.poly_fn_key()) {
-        Some(info) => info.sites.fold(base, |more, site|
-          Cons(head: Instance@compiler/check/context(at: self.at, name: site.name,
-            args: site.owner_type_args ++ call_type_args), tail: more)),
-        None() => base
-      }
-    },
-    others => derived self.poly_needed_in(unions, acc)
+    KCallPoly(callee, fn_type, types, args, _) =>
+      sites.value_of(fn_type.poly_fn_key()).unwrap_or([]).fold(args.closure_calls_in(sites, from, callee.closure_calls_in(sites, from, acc)), |more, site|
+        Cons(head: ClosureCall(at: self.at, name: site.name, type_args: site.owner_type_args, fn_type: fn_type, types: types, from: from), tail: more)),
+    others => derived self.closure_calls_in(sites, from, acc)
   }
 }
 
@@ -287,126 +288,20 @@ fn poly_shapes_rewritten(self: Shapes@compiler/check/checked, unions: Map[string
   ({ let mut updated = self; updated.records = records; updated }).with_unions(u_decls)
 }
 
-fn poly_wanted_in(self, ctx: Context@compiler/check/context, acc: List[Wanted@compiler/check/context]) -> List[Wanted@compiler/check/context] derived {
-  self.fold_fields(acc, |found, field| {
-    if type_holds[field.type, Expr@compiler/check/checked]() { field.value.poly_wanted_in(ctx, found) }
-    else { found }
-  })
+pub fn keeps_type_params(self: List[Func@compiler/check/checked]) -> bool { self.poly_sites_in_funcs(collect_empty_poly()).has_any }
+
+pub fn find_closure_calls(self: List[Func@compiler/check/checked]) -> List[ClosureCall] {
+  let sites = self.poly_sites_in_funcs(collect_empty_poly()).by_type;
+  self.fold([], |found, f| f.body.closure_calls_in(sites, f.name, found))
 }
 
-fn poly_wanted_in(self: Expr@compiler/check/checked, ctx: Context@compiler/check/context, acc: List[Wanted@compiler/check/context]) -> List[Wanted@compiler/check/context] {
-  match self.kind {
-    KCallPoly(callee, fn_type, call_type_args, args, _) => {
-      let base = args.poly_wanted_in(ctx, callee.poly_wanted_in(ctx, acc));
-      match fn_type {
-        TPolyFn(tp, cs, _, _, _) =>
-          ctx.want_by_constraints@compiler/check/derive(cs, tp.bindings_of@compiler/source(call_type_args), base),
-        TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
-          | TUnion(..) | TParam(_) | TFn(..) | TVec(_) | TSimd(_) | TTuple(_) => base
-      }
-    },
-    others => derived self.poly_wanted_in(ctx, acc)
-  }
-}
-
-record PolyDemand { inst: Instance@compiler/check/context, chain: List[Instance@compiler/check/context] }
-
-record PolyStep {
-  seen: InstancesSeen,
-  ancestors: Map[string, List[Instance@compiler/check/context]]
-}
-
-fn mark_new_ancestors(order: List[Instance@compiler/check/context], stop_at: i64,
-  chain: List[Instance@compiler/check/context], ancestors: Map[string, List[Instance@compiler/check/context]])
-  -> Map[string, List[Instance@compiler/check/context]] {
-  if order.len() <= stop_at { ancestors }
+pub fn match_closures(self: Growth, funcs: List[Func@compiler/check/checked]) -> MatchedProgram {
+  let shapes = self.generics.shapes;
+  let collected = funcs.poly_sites_in_funcs(collect_empty_poly());
+  if not collected.has_any { MatchedProgram(shapes: shapes, funcs: funcs) }
   else {
-    match order {
-      Nil() => ancestors,
-      Cons(head, tail) => {
-        let label = head.name.instance_label@compiler/source(head.args);
-        mark_new_ancestors(tail, stop_at, chain, ancestors.with_entry(label, chain))
-      }
-    }
+    let tables = build_poly_tables(collected.by_type.entries(), 0, shapes, empty_map());
+    let renames = poly_instance_renames(self.renamed ++ self.seen.order, tables.unions, empty_map());
+    MatchedProgram(shapes: tables.shapes.poly_shapes_rewritten(tables.unions), funcs: funcs.map(|f| f.poly_func_rewritten(tables.unions, renames)))
   }
-}
-
-fn instantiate_poly_demands(demands: List[PolyDemand], shapes: Shapes@compiler/check/checked,
-  generics: Instancing, step: PolyStep) -> PolyStep {
-  match demands {
-    Nil() => step,
-    Cons(head, tail) => {
-      let label = head.inst.name.instance_label@compiler/source(head.inst.args);
-      if step.seen.labels.contains(label) {
-        instantiate_poly_demands(tail, shapes, generics, step)
-      } else {
-        if head.chain.has_instance_not_larger(head.inst) {
-          fail@compiler/report(head.inst.at, "polymorphic closures keep creating deeper types without ending")
-        };
-        let next_chain = Cons(head: head.inst, tail: head.chain);
-        let before_len = step.seen.order.len();
-        let next_seen = shapes.instances_needed(generics, [head.inst], [], step.seen);
-        let next_anc = mark_new_ancestors(next_seen.order, before_len, next_chain, step.ancestors);
-        instantiate_poly_demands(tail, shapes, generics, PolyStep(seen: next_seen, ancestors: next_anc))
-      }
-    }
-  }
-}
-
-fn poly_demands_in_funcs(funcs: List[Func@compiler/check/checked], unions: Map[string, PolyUnion],
-  seen: InstancesSeen, ancestors: Map[string, List[Instance@compiler/check/context]], acc: List[PolyDemand]) -> List[PolyDemand] {
-  match funcs {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let chain = ancestors.value_of(head.name).unwrap_or([]);
-      let needed = head.body.poly_needed_in(unions, []);
-      let fresh = needed.filter(|inst| not seen.labels.contains(inst.name.instance_label@compiler/source(inst.args)))
-        .map(|inst| PolyDemand(inst: inst, chain: chain));
-      poly_demands_in_funcs(tail, unions, seen, ancestors, fresh ++ acc)
-    }
-  }
-}
-
-fn poly_fixpoint(last: LastRound, ancestors: Map[string, List[Instance@compiler/check/context]], shapes: Shapes@compiler/check/checked,
-  generics: Instancing, state: Checking@compiler/check/rounds, seen: InstancesSeen, concrete: List[Func@compiler/check/checked],
-  made: Map[string, MadeVariant]) -> MonoProgram {
-  let all_funcs = generics.instance_funcs(seen.order, concrete);
-  let collected = all_funcs.poly_sites_in_funcs(collect_empty_poly());
-  let growth = start_growth(last, generics, state, seen, made);
-  if not collected.has_any { MonoProgram(shapes: shapes, funcs: all_funcs, growth: growth) }
-  else {
-    let raw_wants = all_funcs.fold([], |acc, f| f.body.poly_wanted_in(last.ctx, acc));
-    let derived_next = last.ctx.check_wants@compiler/check/rounds(last.d, raw_wants, state);
-    if derived_next.errors != [] { fail_all@compiler/report(derived_next.errors) };
-    match derived_next.checked {
-      Cons(..) => {
-        let more = derived_next.checked.resolve_trait_calls(last.calls, shapes);
-        let now = { let mut updated = generics; updated.generics = more.generic_table(generics.generics); updated };
-        let next_concrete = more.concrete_funcs() ++ concrete;
-        let next_seen = shapes.instances_needed(now, more.calls_in_funcs([]), [], seen);
-        poly_fixpoint(last, ancestors, shapes, now, { let mut updated = derived_next; updated.checked = []; updated }, next_seen, next_concrete, made)
-      },
-      Nil() => {
-        let tables = build_poly_tables(collected.by_type.entries(), 0, shapes, empty_map());
-        let demands = poly_demands_in_funcs(all_funcs, tables.unions, seen, ancestors, []);
-        match demands {
-          Nil() => {
-            let final_shapes = tables.shapes.poly_shapes_rewritten(tables.unions);
-            let renames = poly_instance_renames(seen.order, tables.unions, empty_map());
-            MonoProgram(shapes: final_shapes, funcs: all_funcs.map(|f| f.poly_func_rewritten(tables.unions, renames)),
-              growth: { let mut updated = growth; updated.generics.shapes = final_shapes; updated })
-          },
-          Cons(..) => {
-            let next_step = instantiate_poly_demands(demands, tables.shapes, generics, PolyStep(seen: seen, ancestors: ancestors));
-            poly_fixpoint(last, next_step.ancestors, shapes, generics, { let mut updated = derived_next; updated.checked = []; updated }, next_step.seen, concrete, made)
-          }
-        }
-      }
-    }
-  }
-}
-
-fn defunctionalize_poly_fns(last: LastRound, shapes: Shapes@compiler/check/checked, generics: Instancing,
-  state: Checking@compiler/check/rounds, seen: InstancesSeen, concrete: List[Func@compiler/check/checked], made: Map[string, MadeVariant]) -> MonoProgram {
-  poly_fixpoint(last, empty_map(), shapes, generics, state, seen, concrete, made)
 }

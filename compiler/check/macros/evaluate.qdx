@@ -6,7 +6,22 @@ record Running {
 
 record Copies {
   growth: Growth@compiler/check/mono, added: OrderedMap@std/collections/ordered_map[string, Func@compiler/check/checked],
-  fresh: List[Func@compiler/check/checked]
+  fresh: List[Func@compiler/check/checked], open: Map[string, OpenClosure], in_code: List[string]
+}
+
+fn start_copying(growth: Growth@compiler/check/mono) -> Copies {
+  Copies(growth: growth, added: empty_ordered_map@std/collections/ordered_map(), fresh: [], open: empty_map(), in_code: growth.copies_in_code())
+}
+
+fn add_funcs(self: Copies, funcs: List[Func@compiler/check/checked]) -> Copies {
+  let mut updated = self;
+  updated.added = funcs.fold(self.added, |all, f| all.with_entry(f.name, f));
+  updated.fresh = funcs ++ self.fresh;
+  updated
+}
+
+fn add_grown(self: Copies, grown: Grown@compiler/check/mono) -> Copies {
+  let mut updated = self.add_funcs(grown.funcs); updated.growth = grown.growth; updated
 }
 
 ambient mut copied: Copies
@@ -32,15 +47,16 @@ fn find_func(self: Running, label: string) -> Option[Func@compiler/check/checked
 fn copy_func(self: Running, at: Pos@compiler/source, name: string, type_args: List[Ty@compiler/source]) -> string {
   let label = name.instance_label@compiler/source(type_args);
   if self.find_func(label) == None() {
-    let grown = copied.growth.grow(self.place, Instance@compiler/check/context(at: at, name: name, args: type_args),
-      self.owner.name.drop_const_mark@compiler/check/refuse());
-    let funcs = grown.funcs.resolve_case_shapes@compiler/check/mono(self.shapes);
-    let mut updated = copied;
-    updated.growth = grown.growth;
-    updated.added = funcs.fold(copied.added, |all, f| all.with_entry(f.name, f));
-    updated.fresh = funcs ++ copied.fresh;
-    copied = updated;
+    copied = copied.add_grown(copied.growth.grow(self.place, Instance@compiler/check/context(at: at, name: name, args: type_args),
+      self.owner.name.drop_const_mark@compiler/check/refuse()));
   };
+  label
+}
+
+fn copy_closure(self: Running, call: ClosureCall@compiler/check/mono, in_code: bool) -> string {
+  let label = call.copy_to_call().label();
+  if self.find_func(label) == None() { copied = copied.add_grown(copied.growth.grow_closure(self.place, call, in_code)); };
+  if in_code { copied = { let mut updated = copied; updated.in_code = Cons(head: label, tail: copied.in_code); updated }; };
   label
 }
 
@@ -256,7 +272,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       let called = self.evaluate(env, callee);
       let given = self.evaluate_all(env, args);
       match called {
-        VFunction(label, captures, names) => {
+        VFunction(label, _, captures, names) => {
           let result = self.call_function(e.at, label, given ++ captures, names);
           give_back(args, given_back);
           result
@@ -264,8 +280,11 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
         VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => unit_value()
       }
     },
-    KFn(name, type_args, _, captures) =>
-      VFunction(label: self.copy_func(e.at, name, type_args), captures: self.evaluate_all(env, captures.map(|c| c.value)), names: self.names),
+    KFn(name, type_args, fn_type, captures) => {
+      let held = self.evaluate_all(env, captures.map(|c| c.value));
+      if fn_type.is_poly_fn() { VFunction(label: name, type_args: type_args, captures: held, names: self.names) }
+      else { VFunction(label: self.copy_func(e.at, name, type_args), type_args: [], captures: held, names: self.names) }
+    },
     KTry(operand, shape) => {
       let held = self.evaluate(env, operand);
       match held {
@@ -295,7 +314,20 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       result
     },
     KMutArg(name, is_ambient, _) => if is_ambient { self.read_ambient(e.at, name) } else { read_name(name, env) },
-    KCallPoly(..) => self.cannot_go_on(e.at, "this calls a function value that keeps its type parameters"),
+    KCallPoly(callee, fn_type, types, args, _) => {
+      let called = self.evaluate(env, callee);
+      let given = self.evaluate_all(env, args);
+      match called {
+        VFunction(name, type_args, captures, names) => {
+          let call = ClosureCall@compiler/check/mono(at: e.at, name: name, type_args: type_args, fn_type: fn_type, types: types,
+            from: self.owner.name.drop_const_mark@compiler/check/refuse());
+          let result = self.call_function(e.at, self.copy_closure(call, false), given ++ captures, names);
+          give_back(args, given_back);
+          result
+        },
+        VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => unit_value()
+      }
+    },
     KShape(name, types, args) => {
       let given = self.evaluate_all(env, args);
       match returned {
@@ -303,6 +335,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
         None() =>
           if name == raw_reflect_shape@compiler/check/builtins { self.reflect(types, given) }
           else if name == refuse_shape@compiler/check/builtins { self.stop_with(given.field_at(0)) }
+          else if name == case_index_shape@compiler/check/builtins { VInt(value: given.field_at(0).case_of_value()) }
           else { panic("the shape '{}' reached a macro", name) }
       }
     },
@@ -394,6 +427,13 @@ fn block_fields(self: Value) -> List[Value] {
   match self {
     VBlock(_, _, fields) => fields,
     VInt(_) | VBool(_) | VBytes(_) | VVec(_) | VPointer(..) | VCode(_) | VFunction(..) => panic("a macro reads a field of a value without fields")
+  }
+}
+
+fn case_of_value(self: Value) -> i64 {
+  match self {
+    VBlock(_, tag, _) => tag,
+    VInt(_) | VBool(_) | VBytes(_) | VVec(_) | VPointer(..) | VCode(_) | VFunction(..) => panic("a macro asks for the case of a value without cases")
   }
 }
 

@@ -37,6 +37,7 @@ Every name belongs to the stage that made it. In `power_code`, `exponent` is a n
 - **A piece runs each time it is put in.** A macro that needs a value twice binds it first, as in `code { let v = $value; v * v }`.
 - **Names keep their meaning.** A name in a `code` block is looked up in the file the block is written in. A name bound in a block never meets one of the caller.
 - **A `const fn` calls only `const fn`s**, and it has no `extern` functions, input or output. The same source therefore gives the same program on every machine.
+- **A `const fn` cannot use `case_number`**, because how a value is stored is known only once the program is finished. `case_index` gives the case of a value in both stages.
 
 A mistake in a `code` block is found where the macro is written, even when nothing uses the macro.
 

@@ -246,7 +246,7 @@ Each step ends with the whole suite, coverage and the benchmarks, and with its p
 2. **`trait C` in functions**, tested by ordinary programs. `language/generics.md` describes it. (Built.)
 3. **`trait C` in records, unions, traits and impls**, in the same section. (Built.)
 4. **`std/reflect` on top of it**, and the removal of `f.type`, of `needs` on a type parameter and of their rules. `language/macros.md` is rewritten.
-   Before `next` can work, the compiler has to turn stored generic functions into a `match` after macros run, and not before as it does now. A macro learns the type of a field while it runs, and it then calls `some` with that type, which no `match` made earlier can hold. The evaluator therefore calls such a function itself, by copying it for the type. Functions copied for the program after that can use macros too, so running macros and copying repeat until nothing new is needed.
+   Before `next` can work, the compiler has to turn stored generic functions into a `match` after macros run, and not before as it does now. A macro learns the type of a field while it runs, and it then calls `some` with that type, which no `match` made earlier can hold. The evaluator therefore calls such a function itself, by copying it for the type. Functions copied for the program after that can use macros too, so running macros and copying repeat until nothing new is needed. (This part is built.)
 5. **Step 5 of `macros.md`.**
 
 The static and `dyn` forms, with the tables, are built with the closures of `O1`.

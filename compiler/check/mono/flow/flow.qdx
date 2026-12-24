@@ -35,7 +35,8 @@ pub record FlowState {
 pub record FlowEnv {
   plain_fns: Map[string, Map[string, bool]],
   call_variants: Map[string, VariantCallInfo],
-  closures: Map[string, Map[string, ClosureSite]]
+  closures: Map[string, Map[string, ClosureSite]],
+  generic_fns: Map[string, Instance@compiler/check/context]
 }
 
 pub record FlowStep { value: FlowVal, state: FlowState, next_site: i64 }
@@ -402,6 +403,23 @@ fn indirect_call_step(self: FlowEnv, funcs: List[MapEntry[string, bool]], arg_va
   }
 }
 
+fn generic_call_step(self: FlowEnv, funcs: List[MapEntry[string, bool]], types: List[Ty@compiler/source], arg_vals: List[FlowVal],
+  at: Pos@compiler/source, done: FlowStep) -> FlowStep {
+  match funcs {
+    Nil() => done,
+    Cons(head, tail) => {
+      let copy = match self.generic_fns.value_of(head.key) {
+        Some(made) => made.name.instance_label@compiler/source(made.args ++ types),
+        None() => head.key
+      };
+      let held = done.state.captures.value_of(head.key).unwrap_or(empty_ordered_map@std/collections/ordered_map()).entries()
+        .fold(done.state, |known, capture| known.add_param(copy, arg_vals.len() + capture.key, capture.value));
+      let one = empty_map[string, bool]().with_entry(copy, true).entries();
+      self.generic_call_step(tail, types, arg_vals, at, self.indirect_call_step(one, arg_vals, at, held, done.value))
+    }
+  }
+}
+
 fn flow_expr(self: FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], e: Expr@compiler/check/checked,
   state: FlowState, next_site: i64) -> FlowStep {
   match e.kind {
@@ -443,7 +461,13 @@ fn flow_expr(self: FlowEnv, cur_func: string, env: OrderedMap@std/collections/or
       let ret = s2.returns.value_of(callee).unwrap_or(empty_flow_val());
       FlowStep(value: ret, state: s2, next_site: a.next_site)
     },
-    KCallIndirect(callee, args, _) | KCallPoly(callee, _, _, args, _) => {
+    KCallPoly(callee, _, types, args, _) => {
+      let c = self.flow_expr(cur_func, env, callee, state, next_site);
+      let a = self.flow_exprs(cur_func, env, args, c.state, c.next_site);
+      let called = self.generic_call_step(c.value.funcs.entries(), types, a.values, e.at, FlowStep(value: empty_flow_val(), state: a.state, next_site: a.next_site));
+      { let mut updated = called; updated.next_site = a.next_site; updated }
+    },
+    KCallIndirect(callee, args, _) => {
       let c = self.flow_expr(cur_func, env, callee, state, next_site);
       let a = self.flow_exprs(cur_func, env, args, c.state, c.next_site);
       if c.value.funcs.len() == 0 {

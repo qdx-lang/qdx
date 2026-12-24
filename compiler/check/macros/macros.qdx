@@ -54,7 +54,7 @@ fn add_funcs(self: Finishing, funcs: List[Func@compiler/check/checked]) -> Finis
   let mut updated = self;
   updated.copying.funcs = funcs.fold(self.copying.funcs, |all, f| all.with_entry(f.name, f));
   let working = funcs.filter(|f| f.handles_code(self.compiler_types)).fold(self.compiler_only, |names, f| names.with_entry(f.name, true));
-  updated.compiler_only = working.with_unfinished_closures(updated.copying.funcs, funcs.fold([], |found, f| f.body.closures_in_code(false, found)));
+  updated.compiler_only = working.with_unfinished_closures(updated.copying.funcs, funcs.fold(copied.in_code, |found, f| f.body.closures_in_code(false, found)));
   updated
 }
 
@@ -72,22 +72,67 @@ fn run_all(self: Finishing, waiting: List[PlacedFunc@compiler/check/refuse]) -> 
   }
 }
 
+fn take_fresh() -> List[Func@compiler/check/checked] {
+  let fresh = copied.fresh;
+  copied = { let mut updated = copied; updated.fresh = []; updated };
+  fresh
+}
+
+fn wait_for(self: Finishing, funcs: List[Func@compiler/check/checked]) -> List[PlacedFunc@compiler/check/refuse] {
+  funcs.filter(|f| self.runs_in_program(f)).map(|f| PlacedFunc@compiler/check/refuse(func: f, place: None()))
+}
+
+fn copy_call(self: Finishing, found: ClosureCall@compiler/check/mono) -> () {
+  let call = { let mut updated = found; updated.from = found.from.drop_const_mark@compiler/check/refuse(); updated };
+  let label = call.copy_to_call().label();
+  if not self.copying.funcs.contains(label) and not copied.added.contains(label) {
+    match copied.open.value_of(call.name) {
+      Some(held) => {
+        let written = held.write_open(call);
+        copied = copied.add_funcs(written);
+      },
+      None() => { copied = copied.add_grown(copied.growth.grow_closure(call.at, call, false)); }
+    };
+  };
+}
+
+fn copy_all_calls(self: Finishing, calls: List[ClosureCall@compiler/check/mono]) -> () {
+  match calls {
+    Nil() => (),
+    Cons(head, tail) => {
+      self.copy_call(head);
+      self.copy_all_calls(tail)
+    }
+  }
+}
+
+fn copy_calls_left(self: Finishing) -> Finishing {
+  self.copy_all_calls(self.done.without_compiler_only(self.compiler_only).find_closure_calls@compiler/check/mono());
+  match take_fresh() {
+    Nil() => self,
+    Cons(first, later) => {
+      let fresh = Cons(head: first, tail: later);
+      let next = self.add_funcs(fresh);
+      next.finish_round(next.wait_for(fresh))
+    }
+  }
+}
+
 fn finish_round(self: Finishing, waiting: List[PlacedFunc@compiler/check/refuse]) -> Finishing {
   match waiting {
-    Nil() => self,
+    Nil() => self.copy_calls_left(),
     Cons(..) => {
       let ran = self.run_all(waiting);
       let checked = ran.map(|placed| placed.func).check_refusals_among@compiler/check/refuse(self.copying.funcs);
       let round = self.copying.copy_calls(ran.with_funcs(checked), self.state);
-      let fresh = copied.fresh;
-      copied = { let mut updated = copied; updated.fresh = []; updated };
+      let fresh = take_fresh();
       let next = {
         let mut updated = self.add_funcs(fresh);
         updated.state = round.state;
         updated.done = self.done ++ round.calling;
         updated
       };
-      next.finish_round(round.copies ++ fresh.filter(|f| next.runs_in_program(f)).map(|f| PlacedFunc@compiler/check/refuse(func: f, place: None())))
+      next.finish_round(round.copies ++ next.wait_for(fresh))
     }
   }
 }
@@ -104,14 +149,14 @@ fn with_funcs(self: List[PlacedFunc@compiler/check/refuse], funcs: List[Func@com
 
 pub fn finish_funcs(self: List[Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, compiler_types: List[string],
   passing: Map[string, List[Passing@compiler/source]], growth: Growth@compiler/check/mono) -> Finished {
-  if not self.any(|f| f.body.has_put() or f.handles_code(compiler_types)) {
+  if not self.any(|f| f.body.has_put() or f.handles_code(compiler_types)) and not self.keeps_type_params@compiler/check/mono() {
     Finished(funcs: self.with_const_copies@compiler/check/refuse(passing), growth: None())
   }
   else {
-    let start = Finishing(copying: Copying@compiler/check/refuse(funcs: empty_map(), passing: passing, place: None()), shapes: shapes,
-      compiler_types: compiler_types, compiler_only: empty_map(), state: start_copies@compiler/check/refuse(), done: []).add_funcs(self);
-    with mut copied = Copies(growth: growth, added: empty_ordered_map@std/collections/ordered_map(), fresh: []) {
-      let last = start.finish_round(self.filter(|f| start.runs_in_program(f)).map(|f| PlacedFunc@compiler/check/refuse(func: f, place: None())));
+    with mut copied = start_copying(growth) {
+      let start = Finishing(copying: Copying@compiler/check/refuse(funcs: empty_map(), passing: passing, place: None()), shapes: shapes,
+        compiler_types: compiler_types, compiler_only: empty_map(), state: start_copies@compiler/check/refuse(), done: []).add_funcs(self);
+      let last = start.finish_round(start.wait_for(self));
       Finished(funcs: last.done.without_compiler_only(last.compiler_only), growth: Some(value: copied.growth))
     }
   }

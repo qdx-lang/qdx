@@ -9,6 +9,8 @@ pub record LastRound {
   extra: List[AskedCopy]
 }
 
+pub record MonoProgram { shapes: Shapes@compiler/check/checked, funcs: List[Func@compiler/check/checked], growth: Growth }
+
 pub record ReachedClosure { site: ClosureSite@compiler/check/mono/flow, used: Pos@compiler/source }
 
 pub record MadeVariant { count: i64, own: Ty@compiler/source, takes_fn: bool }
@@ -355,7 +357,8 @@ fn collecting_from(self: InstancesSeen, generics: Instancing, concrete: List[Fun
 
 pub fn funcs_with_instances(self: LastRound, written: List[Generic@compiler/check/context]) -> MonoProgram {
   let shapes = self.d.shapes;
-  let wanted = self.ctx.check_wants@compiler/check/rounds(self.d, self.ctx.want_at@compiler/check/rounds(self.extra.map(|e| e.written), self.d.by_func, []),
+  let needs = self.extra.fold([], |all, e| e.needs ++ all);
+  let wanted = self.ctx.check_wants@compiler/check/rounds(self.d, self.ctx.want_at@compiler/check/rounds(self.extra.map(|e| e.written), self.d.by_func, needs),
     self.state);
   if wanted.errors != [] { fail_all@compiler/report(wanted.errors) };
   let funcs = (written ++ wanted.checked).resolve_trait_calls(self.calls, shapes);
@@ -375,15 +378,16 @@ fn variant_rounds(self: LastRound, written: List[Generic@compiler/check/context]
     Nil() => {
       let closures = self.known.merge_closures(seen.closures.entries());
       let all_funcs = generics.instance_funcs(seen.order, concrete);
-      if made.len() == 0 or closures.len() == 0 { defunctionalize_poly_fns(self, self.d.shapes, generics, state, seen, concrete, made) }
+      let program_after: fn(LastRound) -> MonoProgram = |last|
+        MonoProgram(shapes: last.d.shapes, funcs: all_funcs, growth: start_growth(last, generics, state, seen, made));
+      if made.len() == 0 or closures.len() == 0 { program_after(self) }
       else {
         let reaches = self.known_reaches.merge_reaches(
           reachable_variant_closures(all_funcs, self.templates, self.calls.fn_type_name, closures).entries());
         if made.entries().variants_grew(closures, reaches) {
           ({ let mut updated = self; updated.known = closures; updated.known_reaches = reaches; updated }).funcs_with_instances(written)
         } else {
-          defunctionalize_poly_fns({ let mut updated = self; updated.known = closures; updated.known_reaches = reaches; updated }, self.d.shapes, generics,
-            state, seen, concrete, made)
+          program_after({ let mut updated = self; updated.known = closures; updated.known_reaches = reaches; updated })
         }
       }
     },
