@@ -67,9 +67,18 @@ fn cube(n: i64) -> i64 { $(power_code(code { n }, 3)) }
 
 ### `const fn`
 
-As in `const-fn.md`, `const fn` is part of a signature and makes the body part of the interface. A trait function can be one, and every `impl` then writes it too. The body uses only other `const fn` and the built-ins the evaluator can run.
+As in `const-fn.md`, `const fn` is part of a signature and makes the body part of the interface.
 
-One rule is wider than in `K1`. Closures and `let mut` are allowed, since macros go through lists of fields and pass closures to do it. Ambients, `using`, `extern` functions, system calls and floats stay out.
+**A `const fn` can do anything that depends only on its arguments, on other `const fn`s and on the project's files, which it reads with `embed`.** This is wider than the list of `K1`.
+
+| | |
+| --- | --- |
+| Allowed | Closures, `let mut`, `&mut`, floats, vectors, every built-in that always gives the same result, raw memory in a buffer the function made, and an ambient that is bound while the compiler runs |
+| Refused | System calls, `extern` functions, `io` and `arguments`, addresses as numbers, the size of the heap, a call of an ordinary `fn`, and `function_hash` and `program_tests`, which ask about the finished program |
+
+- **Trait functions.** A trait function can be a `const fn`, and every `impl` then writes it too. A `const fn` can also call a trait function that is not one, such as `equals` on a `T`. The `impl` it reaches when it runs in the compiler has to be a `const fn`, or the build fails and names that `impl`. So only the types that macros use need one.
+- **`embed`** is a function any `const fn` can call, so a library can read a file as `std` can. Its path starts at the root of the project and means the same file wherever it is written. It takes no absolute path and no `..`. A `const fn` that calls it runs only in the compiler.
+- **Floats.** Every target is x86-64 today, so the compiler and the program calculate alike. A target of another family has to be checked for the bits of a NaN.
 
 An ordinary call of a `const fn` still runs in the program. It runs in the compiler when a `$`, a constant or a note calls it. A function that takes or returns a `code[T]`, a `case[T]` or a `field[T]` can run only there.
 
@@ -166,7 +175,7 @@ The compiler checks the finished function once more, whatever the macro did. If 
 ### Promises
 
 1. A macro can fail to compile. It can never make a badly typed program compile.
-2. The same source gives the same program on every machine. A macro cannot read files, the clock or the environment, apart from `embed`.
+2. The same source gives the same program on every machine. A macro cannot read the clock, the network or the environment, and it reads only files of the project, which are part of the source.
 3. A macro reaches only the names and fields its own directory can reach.
 4. What a build depends on is in signatures, since only a `const fn` runs in the compiler.
 5. A library that uses `code` breaks only when the language it is written in changes.
@@ -506,7 +515,6 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 - **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
 - **Names.** `case`, `field`, `held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
 - **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
-- **Floats in the compiler.** `K1` leaves them out, and this keeps that.
 
 ## Order of work
 
@@ -514,10 +522,10 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 
 1. **Syntax.** `const fn`, `code { ... }` and `$`.
 2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `code[T]`.
-3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places.
+3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places. It runs after the copies for types are made. The code in a `const fn` is copied with it, so the functions that code calls already have their copies, and only `f.type` in step 4 needs copying and running to take turns. What a `const fn` may use grows with what the evaluator runs.
 4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and `needs` on a type parameter.
 5. **`std/fmt`, then JSON, then `std/cli`,** as written above. If one of them needs something this document does not have, the design is changed before the next.
-6. **Removing `refuse`** and its evaluator, with constants and notes moved to the new one.
+6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one.
 7. **The other uses of the five forms,** then removing the forms and the built-ins they need.
 8. **Reading code,** when something needs it.
 
@@ -530,6 +538,7 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 - **Tokens or a syntax tree as a second way to write code.** Tokens change less than the tree, and what a library writes in `code` changes less than both. A second way would also be the one place where nothing is checked.
 - **Only ordinary code with types as values**, as Zig's `comptime`. It covers the same uses, but a mistake in generic code shows when someone uses it.
 - **A limit on steps**, for the reason under Macros that never end.
+- **`extern` and permissions in the compiler.** The same source would no longer give the same program, a macro for Windows could not run on Linux, and building a project would run the code of its libraries against the outside.
 
 ## Sources
 
