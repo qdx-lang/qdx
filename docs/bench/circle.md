@@ -16,12 +16,12 @@ Recorded on 24 December 2026. Re-run `qdx bench` to refresh.
 | `circle/sin_f32/10000` | 1,340,016 | 134.0/op | 110,004 | 110,003 | 10,000 | 0 B |
 | `circle/cos_f32/10000` | 1,250,016 | 125.0/op | 110,004 | 100,003 | 10,000 | 0 B |
 | `circle/tan_f32/10000` | 2,010,016 | 201.0/op | 150,004 | 150,003 | 10,000 | 0 B |
-| `circle/asin_f64/10000` | 2,875,012 | 287.5/op | 310,004 | 320,792 | 10,000 | 0 B |
-| `circle/acos_f64/10000` | 3,413,926 | 341.4/op | 509,717 | 424,771 | 13,299 | 0 B |
-| `circle/atan_f64/10000` | 2,183,856 | 218.4/op | 110,004 | 140,771 | 10,000 | 0 B |
-| `circle/atan2_f64/10000` | 2,505,392 | 250.5/op | 110,005 | 183,078 | 10,000 | 0 B |
-| `circle/asin_f32/10000` | 1,722,514 | 172.3/op | 190,004 | 225,677 | 0 | 0 B |
-| `circle/acos_f32/10000` | 1,684,239 | 168.4/op | 190,004 | 232,838 | 0 | 0 B |
+| `circle/asin_f64/10000` | 2,285,012 | 228.5/op | 100,004 | 140,792 | 10,000 | 0 B |
+| `circle/acos_f64/10000` | 2,823,926 | 282.4/op | 299,717 | 244,771 | 13,299 | 0 B |
+| `circle/atan_f64/10000` | 2,156,944 | 215.7/op | 100,004 | 120,771 | 10,000 | 0 B |
+| `circle/atan2_f64/10000` | 2,605,391 | 260.5/op | 100,004 | 203,078 | 10,000 | 0 B |
+| `circle/asin_f32/10000` | 1,472,514 | 147.3/op | 90,004 | 145,677 | 0 | 0 B |
+| `circle/acos_f32/10000` | 1,434,239 | 143.4/op | 90,004 | 152,838 | 0 | 0 B |
 | `circle/atan_f32/10000` | 1,252,320 | 125.2/op | 90,004 | 100,771 | 10,000 | 0 B |
 | `circle/atan2_f32/10000` | 1,239,241 | 123.9/op | 90,004 | 103,078 | 10,000 | 0 B |
 
@@ -36,14 +36,14 @@ Recorded on 24 December 2026. Re-run `qdx bench` to refresh.
 | Intel Core i7-14650HX (WSL2) | `circle/sin_f32/10000` | 64.2 us | 793 ns | 155.7 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `circle/cos_f32/10000` | 55.9 us | 578 ns | 179.0 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `circle/tan_f32/10000` | 92.4 us | 2.9 us | 108.2 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `circle/asin_f64/10000` | 113.0 us | 3.6 us | 88.5 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `circle/acos_f64/10000` | 156.2 us | 4.0 us | 64.0 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `circle/atan_f64/10000` | 117.4 us | 2.3 us | 85.2 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `circle/atan2_f64/10000` | 127.7 us (noisy) | 7.3 us | 78.3 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `circle/asin_f32/10000` | 100.9 us | 2.3 us | 99.2 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `circle/acos_f32/10000` | 97.7 us | 2.3 us | 102.3 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `circle/atan_f32/10000` | 71.4 us | 1.7 us | 140.1 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `circle/atan2_f32/10000` | 71.6 us | 1.8 us | 139.6 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `circle/asin_f64/10000` | 106.3 us | 1.8 us | 94.1 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `circle/acos_f64/10000` | 153.0 us | 3.5 us | 65.4 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `circle/atan_f64/10000` | 99.8 us | 2.1 us | 100.2 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `circle/atan2_f64/10000` | 128.9 us | 1.8 us | 77.6 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `circle/asin_f32/10000` | 104.8 us | 2.2 us | 95.4 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `circle/acos_f32/10000` | 99.2 us | 2.3 us | 100.8 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `circle/atan_f32/10000` | 74.8 us | 853 ns | 133.7 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `circle/atan2_f32/10000` | 75.9 us | 473 ns | 131.7 Mops/s |
 
 ## Notes
 
