@@ -39,7 +39,7 @@ Every qdx project and library has a `qdx.json` file at its root.
 - `name` *(required)*: The package's module root name (lowercase letters, digits, underscores; cannot be `std`). Because build outputs live under `target/` and logical addresses are decoupled from physical directories, `build` is not reserved.
 - `libs` *(optional, default `"target/libs"`)*: Physical directory where pinned external libraries are copied. Changing this to `"vendor"` or `"deps"` moves where libraries live on disk without changing any code.
 
-Every package's source code always lives in `src/`, and build outputs/caches live in the fixed `target/` directory.
+Every package's source code always lives in `src/`, its cases in `cases/`, and build outputs/caches live in the fixed `target/` directory. `testing.md` describes cases, `qdx test --cases` and the list of libraries only for tests, which `qdx.json` holds.
 
 `qdx clean` removes build outputs under `target/` while preserving the configured `libs` directory (if it sits inside `target/`).
 
@@ -74,7 +74,7 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 - **Pinned libraries:** only the parts the project uses are checked, since the rest cannot be fixed from the project that pins it.
 - **Exit status:** 0 when everything is valid, and 1 otherwise.
 - **`--unused`:** also lists each function that is not `pub` and that no `main`, `pub` function, `impl` or constant reaches on any OS. A function that only tests reach is listed too, since tests are not a use of it. A `pub` function never is, because another project may call it. The command exits with 1 when it lists any. Without the flag unused code is not mentioned.
-- **`qdx test` is unchanged**, and `tasks -- check` runs both.
+- **`qdx test` runs only unit tests**, `qdx test --cases` runs the cases, and `tasks -- check` runs both.
 
 ### Library commands
 
@@ -141,6 +141,6 @@ To guarantee `(sources + qdx.lock + Target) -> identical executable bytes`:
 ## Order of work
 
 1. Add a general-purpose RFC 8259 JSON parser and serializer in `std/encoding/json` (general JSON value type, strict parsing with duplicate object key rejection, and deterministic formatting) usable by any qdx program, not just the compiler. It reads and shows numbers with the `parse` and `show` of `f64`.
-2. Introduce `qdx.json` (`name`, `libs`, and workspace `members`) with the fixed `src/` convention, JSON `qdx.lock`, `qdx new <name>`, `qdx init`, `qdx check`, `qdx remove <name>`, and update `compiler/workspace` and `compiler/libs` to read `libs` from `qdx.json` instead of hard-coding workspace root and `build/libs`. The same step moves the tests, since 769 of the 808 cases in `tasks/cases` and the 307 programs in `docs/content` are bare files today: `tasks/` puts each one in a project of its own (`qdx.json` and `src/main.qdx`) before running it, and the commands written in the cases change from `qdx run main.qdx` to `qdx run`.
+2. Introduce `qdx.json` (`name`, `libs`, and workspace `members`) with the fixed `src/` convention, JSON `qdx.lock`, `qdx new <name>`, `qdx init`, `qdx check`, `qdx remove <name>`, and update `compiler/workspace` and `compiler/libs` to read `libs` from `qdx.json` instead of hard-coding workspace root and `build/libs`. The same step moves the tests, since 769 of the 808 cases in `tasks/cases` and the 307 programs in `docs/content` are bare files today: `tasks/` puts each one in a project of its own (`qdx.json` and `src/main.qdx`) before running it, and the commands written in the cases change from `qdx run main.qdx` to `qdx run`. The runner of cases moves from `tasks/` into `qdx test --cases`.
 3. Update `qdx add` and `qdx update` to read the target library's `qdx.json`, copy only its `src/` tree, resolve and pin transitive dependencies (including sibling workspace members) from its `qdx.lock`/workspace, and refuse a library whose name is already taken.
 4. Embed the compiler's `compiler/` + `std/` SHA-256 hash and the hash of `std/` alone during bootstrap, enforce the first as a hard check in `qdx.lock` (with `qdx update --compiler`) and check the second against the installed folder in `qdx verify`, add `qdx build --print-hash`, and verify determinism invariants across Linux and Windows targets.

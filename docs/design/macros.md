@@ -689,8 +689,10 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 
 ## Open
 
-- **Pieces inside closures.** A closure in a `code` block cannot take in a piece that names a variable of the program, as `|x| x * $n` does with `code { n }`. The closure would have to hold the variable, whose type the evaluator does not know. Binding the piece first works, as in `let by = $n;` before the closure.
-- **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
+- **Pieces inside closures, to be built next.** A closure in a `code` block cannot take in a piece that names a variable of the program, as `|x| x * $n` does with `code { n }`. The piece will stand where its `$` is, and the closure will hold the variables it names, as if it were written by hand. A piece then runs at every call of the closure, and `let by = $n;` before the closure runs it once. This needs the type of each variable a piece names.
+- **The place of an error in a test, to be fixed next.** A macro that stops inside a `test` names a line of `std/test/run` and not the test.
+- **A derived `==` against one written by hand.** On a union of 5 cases the derived one was about 4% slower on 25 December 2026, and on 20 cases no difference was measured. The cause is not known.
+- **Testing a macro** needs no form of its own. A test can use a macro through `$`, the decision to refuse can be a function that gives an `Option` or a `Result`, and a case of `testing.md` shows the refusal itself.
 - **Names.** `case`, `Field`, `Held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
 - **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
 
