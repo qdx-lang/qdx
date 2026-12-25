@@ -239,6 +239,33 @@ impl Show for Point {}
 
 `is_simple`, `when_missing` and `spelling` in `std` are already default bodies in all but name, since their `derived` bodies look at no field.
 
+### `#[derive(...)]`
+
+Most types need several traits whose default bodies do all the work. As in Rust, a record or union lists them above its declaration.
+
+```qdx
+#[derive(Equal, Show)]
+record Point { x: i64, y: i64 }
+```
+
+This means the same as two `impl`s and nothing more.
+
+```qdx
+impl Equal for Point {}
+
+impl Show for Point {}
+```
+
+- **Nothing is given that is not listed.** A trait that is missing from the list is an error where it is used.
+- **Every function of a listed trait has a default body.** A trait with a function that has none is an error at its name in the list, since only an `impl` can write that function.
+- **A type has one `impl` of a trait.** A type with its own version leaves the trait out of the list and writes the `impl`. Doing both is an error, and so is listing a trait twice.
+- **On a generic type every type parameter has the trait.** `#[derive(Show)]` on `Box[T]` means `impl[T: Show] Show for Box[T] {}`. A type for which this asks too much writes the `impl`.
+- **A trait is listed by its name alone.** A trait with parameters takes their defaults, as `Equal` does. Any other arguments need an `impl`.
+- **It stands only on a record or a union.** Tuples, lists and other types without a declaration of their own use `impl`.
+- **It is not a note.** The compiler reads it and `type_notes` does not list it, so `derive` cannot be the name of a note.
+
+An empty `impl` stays valid, because types without a declaration need it.
+
 ### What was tried
 
 A copy of the compiler had the functions above and six of the walks in `compiler/` written with them on 25 December 2026. It had no default bodies.

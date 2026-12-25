@@ -202,6 +202,38 @@ area 9, a room
 - **A type has a trait only when an `impl` says so.** When every function has a default body, `impl Area for Square {}` is enough.
 - **The body can use a [macro]({{< relref "/language/macros#going-through-a-type" >}})** to go through the fields of the type that takes it. A field without a trait the macro asks for is an error at the `impl`, whether or not anything calls the function.
 
+### Deriving traits
+
+A record or a union can list traits in `#[derive(...)]` above its declaration. Each one means the same as an empty `impl` of that trait for the type.
+
+```qdx
+trait Named { fn name(self) -> string { "thing" } }
+
+trait Priced { fn price(self) -> i64 { 10 } }
+
+#[derive(Named, Priced)]
+record Lamp { watts: i64 }
+
+#[derive(Named)]
+record Box[T] { value: T }
+
+fn main() -> i64 {
+  let lamp = Lamp(watts: 5);
+  print("{} {} {}", lamp.name(), lamp.price(), Box(value: lamp).name());
+  0
+}
+```
+
+```output
+thing 10 thing
+```
+
+- **Every function of a listed trait has a default body.** A trait with a function that has none is an error at its name in the list.
+- **A type with its own version of a trait** leaves the trait out of the list and writes the `impl`. Doing both is an error, and so is listing a trait twice.
+- **On a generic type every type parameter needs the trait.** `Box` above has `Named` as if by `impl[T: Named] Named for Box[T] {}`. Write that `impl` yourself when a type can ask for less.
+- **A trait is listed by its name alone**, with its address if it needs one, as in `#[derive(Named@shop/names)]`. A trait with type parameters takes their defaults, and an `impl` gives it others.
+- **Other types use an `impl`**, since a list or a tuple has no declaration to write the traits above.
+
 ### Traits that ask for others
 
 `trait Titled: Named` asks every type with `Titled` to have `Named` too, and `+` joins several, as in `trait Loud: Titled + Show`.
@@ -360,6 +392,8 @@ The shape functions inspect a type and work in any function, not only a derived 
 ### Notes
 
 A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `string`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, reflection reads them as `List[Note]` (`std/reflect/`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
+
+`#[derive(...)]` before a record or a union [gives it traits](#deriving-traits). It is not a note, so reflection does not list it.
 
 There are two exceptions. A [`static`]({{< relref "/language/functions#statics" >}}) takes `#[keep]` and no other note. The compiler reads the notes of `main` to name the program in its executable. In the program's own directory, `main` can carry `name` and `version`, both strings and given together.
 

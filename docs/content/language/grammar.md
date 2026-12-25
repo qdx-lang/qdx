@@ -31,7 +31,7 @@ os-branch   = name "=>" "{" { declaration | extern } "}" ;
 extern      = "extern" ( "qdx" | bytes ) "{" { extern-fn } "}" ;
 extern-fn   = [ "pub" ] "fn" ( name | type-name ) "(" [ typed-names ] ")" [ "->" type ] using ;
 notes       = { "#[" note-item { "," note-item } "]" } ;
-note-item   = name [ "=" expression ] ;
+note-item   = name [ "=" expression ] | "derive" "(" type-reference { "," type-reference } ")" ;
 trait       = "trait" type-name ( [ ":" traits ] "{" { trait-function } "}" | "=" type { "|" type } ) ;
 trait-function = [ "const" ] "fn" name [ fn-type-params ] "(" [ trait-params ] ")" "->" type [ using ] [ block | [ "const" ] "derived" [ "needs" traits ] block ] ;
 trait-params   = ( "self" | param ) { "," param } ;

@@ -253,7 +253,22 @@ fn main() -> i64 { 0 }
 the impl of 'Show' for 'i64' has no 'width'
 ```
 
-An `impl` gives every function of its trait that has no [default body]({{< relref "/language/generics#default-bodies" >}}).
+An `impl` gives every function of its trait that has no [default body]({{< relref "/language/generics#default-bodies" >}}). The same message comes at a trait listed in `#[derive(...)]`. Take the trait out of the list and write its `impl`, since only an `impl` can give that function.
+
+## 'derive' goes only before a record or a union
+
+```qdx
+#[derive(Show)]
+fn helper() -> i64 { 0 }
+
+fn main() -> i64 { helper() }
+```
+
+```error
+'derive' goes only before a record or a union
+```
+
+[`#[derive(...)]`]({{< relref "/language/generics#deriving-traits" >}}) gives traits to the type declared after it, so a field, a case, a function or a constant takes none. It names at least one trait (`'derive' needs a trait, as in #[derive(Show)]`), each without type arguments (`'derive' takes a trait by its name alone, so write an impl to give 'Equal' type arguments`).
 
 ## ... asks for ..., which ... does not have
 
