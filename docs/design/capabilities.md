@@ -33,7 +33,7 @@ About 500 of the 6,730 functions in the repository need a line, by a count on 23
 
 A closure's permission counts for the function that writes the closure, so `fold` and `Map` need no line. Of about 5,100 closures in the repository 32 use anything outside.
 
-- `join` refuses a closure that uses a permission. A function that passes a closure on to `join` has to say so in its own signature, and how that is written is open.
+- `join` refuses a closure that uses a permission. A function that passes a closure on to `join` has to say so in its own signature. `parallelism.md` proposes `#[uses()]` before the closure's type, with nothing between the brackets.
 - A stored `dyn` closure that uses one says it in its type, so it cannot be hidden in a record. The note goes right before the type, as in `job: #[uses(clock)] dyn fn(i64) -> i64`.
 
 ## `extern`

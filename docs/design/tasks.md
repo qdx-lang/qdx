@@ -1,15 +1,15 @@
-# Tasks and waiting
+# Tasks and waiting (`C3`)
 
-Status: draft, 23 December 2026. Nothing here is built or tested in qdx. One part is decided, that a started task is `linear`. Everything else is a proposal.
+Status: draft, rewritten 25 December 2026 for ownership (`ownership.md`), permissions (`capabilities.md`) and the fixed stack (`stack.md`). Nothing here is built. Two parts are decided, that a started task is `linear` and that its stack is 64 MB.
 
-`join` (`parallelism.md`) splits heavy calculation over the processor. This note is about the other need, a program such as a server that waits for many things at once.
+`join` (`parallelism.md`) spreads calculation over the processor and gives the same result as one thread. A task is for a program that waits for many things, such as a server. What such a program does depends on what arrives first.
 
-## Tasks
+## A task
 
-A task is a function that runs on a stack of its own, as a goroutine does in Go. When it waits, for example in a `read` with no data yet, the thread leaves its stack as it is and runs another task.
+A task is a function that runs on a stack of its own. When it waits, for example in a `read` with no data yet, its worker leaves that stack as it is and runs another task.
 
-- **One kind of function.** Any function can wait, because its variables stay on the task's stack. `std` needs one version of `read`, which switches to another task inside a task and simply waits outside one. Rust's `async` makes a second kind of function, needs a `box` at each level of a recursion, and needs `Pin` to borrow across a wait.
-- **Nothing for programs that start no task.** The scheduler is in the program only when it is reached.
+- **One kind of function.** Any function can wait, because its variables stay on the task's stack. `std` needs one `read`, which moves to another task inside a task and simply waits outside one. Rust's `async` makes a second kind of function, needs a `Box` at each level of a recursion, and needs `Pin` to borrow across a wait.
+- **Nothing for a program without tasks.** The code that switches is in the program only when it is reached.
 
 ## Starting and waiting
 
@@ -23,42 +23,77 @@ let saved_a = a.wait();
 let saved_b = b.wait();
 ```
 
-**Decided.** A started task is `linear` (`ownership.md`), so one that is never waited for does not compile. In Zig, whose `std.Io` is close to this design, that is a mistake the compiler does not report.
+- **A started task is `linear`,** so one that is never waited for does not compile. In Zig, whose `std.Io` is close to this design, that is a mistake the compiler does not report.
+- **A task can borrow from the function that starts it.** Rust has to refuse this, because the handle of a task can be forgotten there while the task goes on. Here the handle cannot be forgotten. It carries the lifetime of what the task borrows, so it is waited for before that value ends. Such a handle cannot be sent through a `channel`, because two tasks that hold each other's handles could keep both from ever being waited for.
 
-## Threads
+```text
+let config = read_config()?;
+let a = start(|| serve(&config, first));
+let b = start(|| serve(&config, second));
+```
 
-- One thread accepts connections and hands them to about one worker thread for each processor thread. Each worker runs many tasks.
-- A task holds only what is safe on any thread, so one that holds an `rc` is refused and the error suggests `arc`. The compiler checks this without anything written in signatures. Two tasks can never change the same value, since a `&mut` is exclusive and there is no global that changes.
-- Under that rule a program cannot tell whether a task stays on its worker or moves to a free one, so it is a question of speed, to be measured.
+- **Giving a task a `linear` value.** A closure cannot take one, since it would be lost if the closure were never called. `start_with(file, |file| copy(file))` takes the value as an argument and passes it on, so an open file can be given to a task.
+- **A stop in a task** stops the whole program with its message, as anywhere else. A failure the program should survive is a `Result`, and `wait` returns it.
+
+### Leaving early
+
+```text
+let a = start(|| fetch(&first));
+let b = start(|| fetch(&second));
+let one = a.wait()?;
+```
+
+The `?` would leave while `b` is still running, and `b` is `linear`, so this does not compile. The writer waits for both first, or cancels one.
+
+**Proposal.** `b.cancel()` asks the task to end and waits until it has. Whatever the task is waiting for then returns an error that says it was cancelled, and the task leaves through its ordinary `?`. Files are closed and values are dropped as always. A task that only calculates is not interrupted.
+
+### Many tasks
+
+A server starts a task for each connection and cannot keep a name for each. A `Tasks` group holds any number of them and is itself `linear`. Starting one in the group, taking the next finished one and waiting for all the rest are enough for a server.
 
 ## Sharing data that changes
 
-- **`channel`** comes first. It moves a value to another task, so one task owns it at a time.
-- **`mutex`** may come later, if a real server is too slow without it. It would hold its value and give it only to a closure, as in `online.change(|n| n = n + 1)`, so locking and unlocking cannot be forgotten. Deadlock stays possible, and so would a cycle of `arc` values that is never freed.
-- The order in which tasks arrive differs between runs, so both need a capability and neither can be used in a `join` branch.
+- **A `channel` comes first.** It moves a value from one task to another, so one task owns it at a time. It has a fixed length, and sending to a full one waits. A fast sender can then not fill the memory.
+- **A `Mutex` may come later,** if a real server is too slow without it. It would hold its value and give it only to a closure, as in `online.change(|n| n = n + 1)`, so unlocking cannot be forgotten.
+- **A `static mut` is refused in a task,** since two tasks could change it at once. Only code outside every task can use one.
+- **A task may hold shared values,** which `Rc[T]` allows when its count is atomic. `parallelism.md` proposes one type for that.
 
-## Stacks
+## What a reader sees
 
-Each task reserves addresses for a stack that never moves, as in `stack.md`.
+The order in which tasks arrive differs between runs, so a function that receives from a channel or takes the next finished task has a permission, `tasks`, and says so in `#[uses(tasks)]`. Tests, `const fn` and the branches of a `join` have none.
 
-- **64 MB each**, as a first number. It is the most that leaves room for a million tasks, since 128 TB of addresses hold about two million. Zig 0.17 reserves 60 MB for each task on Linux.
-- **Real memory** is about 8 KB for a small task, by estimate, 4 KB of stack and about 4 KB the system needs to map it.
-- **The guard page.** With `mprotect` each stack takes two memory areas, and Linux allows 65,530 for each process by default, which stops a program near 32,000 tasks. `MADV_GUARD_INSTALL`, from Linux 6.13, needs no area of its own. The first task tries it and falls back to `mprotect`, so the floor stays Linux 5.14.
+Starting a task and waiting for it by name gives the same result every time, as long as the task itself does. That needs no permission of its own, and what the task uses counts for the function that writes it.
+
+## When nothing can go on
+
+When every task waits for another one, and none waits for the OS, the program can never go on. The runtime sees this and stops with an error that names where each waits, up to a few. Go does the same.
+
+## Stacks and workers
+
+- **The stack of a task** is 64 MB of addresses, like every stack. It always starts empty, so a task stops at the same depth every time. About 2 million fit in the addresses of a program.
+- **Real memory** was 8.3 KB for a stack with one page touched, which is 4 KB of stack and 4.3 KB of page tables. 100,000 tasks take about 830 MB.
+- **A stack that is done** goes back to a pool and is used again. How much of its touched memory is given back to the OS first is to be measured.
+- **The guard page** makes two memory areas of each stack on Linux when it is set with `mprotect`. The usual limit of 65,530 areas would stop a program near 32,000 tasks. `MADV_GUARD_INSTALL`, from Linux 6.13, needs no area of its own, and 100,000 stacks took as long with either. The first task tries it and falls back to `mprotect`, so the floor stays Linux 5.14.
+- **Workers** are those of `join`. A task may go on with another worker after it waited. A program cannot see that, because nothing in it belongs to a thread, so it is only a question of speed.
 
 ## Open
 
-- A closure cannot take a `linear` value (`ownership.md`), and a task starts from a closure, so a task cannot be given one, such as a file being written.
-- A task still running has to be finished before `?` leaves early. Zig cancels it with `defer`. Whether and how a task can be cancelled is open.
-- Waiting for many tasks at once needs a group.
-- How the workers wait on Linux and on Windows.
+- **How a worker waits for the OS.** `io_uring` or `epoll` on Linux and completion ports on Windows. Reading an ordinary file may block the worker whatever is chosen, except with `io_uring`.
+- **A task that calculates for long** keeps its worker, and the others wait. Go interrupts such a task. Whether qdx has to is not known.
+- **Passing a closure on.** `start` has to know that a closure uses no `static mut`. A function that takes a closure and passes it on to `start` has to say so in its signature, and how that is written is open.
+- **The size of a `channel`** and whether one without a length exists.
 
-## First tests
+## Order of work
 
-1. 100,000 stacks of 64 MB, their real memory and the guard pages, on Linux and Windows.
-2. The cost of switching between two tasks.
-3. A small server with tasks that stay on their worker and with tasks that move.
+After `join`, whose stacks and workers it uses.
+
+1. `start` and `wait` with borrowing and `linear` handles, on the workers of `join`.
+2. Waiting for the OS on Linux, then on Windows.
+3. Groups, `cancel` and `channel`.
+4. A small server, measured with tasks that stay on their worker and with tasks that move.
 
 ## Sources
 
 - [Zig's New Async I/O](https://kristoff.it/blog/zig-new-async-io/), [Asynchrony is not Concurrency](https://kristoff.it/blog/asynchrony-is-not-concurrency/), and `std/Io.zig` and `std/Io/Uring.zig` of Zig 0.17.0
-- Guard pages and the limit on memory areas: [kaikai issue 3327](https://github.com/lnds/kaikai/issues/3327), [Linux 6.13 guard pages](https://lwn.net/Articles/1011366)
+- Guard pages and the limit on memory areas, [kaikai issue 3327](https://github.com/lnds/kaikai/issues/3327) and [Linux 6.13 guard pages](https://lwn.net/Articles/1011366)
+- Why Rust cannot let a task borrow, [the scoped task trilemma](https://without.boats/blog/the-scoped-task-trilemma/)

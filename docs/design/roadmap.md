@@ -22,15 +22,15 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `std/sys` sockets | Remote `qdx add`, drives streaming byte/hash traits |
 | `T3` | Open | Seeded property tests with shrinking, and deterministic simulation testing (DST) | `testing.md` | none | Automated fuzzing and DST for `std` and user programs |
 | `T4` | Partial | `.case` files in `cases/` run by `qdx test --cases` in every project (tests after the functions of a `trait` or an `impl` are built) | `testing.md`, `manifest.md` | `M3` | Tests of whole programs outside this repository |
-| `D1` | Partial | Per-worker stacks (the growing stack on Linux and on Windows and general tail calls built) | `stack.md` | none | Cross-platform deep recursion, prerequisite for `P11` |
-| `D2` | Open | A stack as large as the machine's memory that never moves, so a value on it can be passed by its address (tried in a copy of the compiler) | `stack.md` | none | Borrowing a large record without a copy, returned `&mut`, `O1` |
-| `P11` | Open | Deterministic fork-join parallelism (`join(f, g)` over atomic heap chunks and worker stacks) | `parallelism.md` | `D1` worker stacks | Parallel `tasks -- check`, 10+ GiB/s BLAKE3 |
+| `D1` | Partial | Stacks for the branches of `join` and for tasks, 64 MB each (general tail calls built) | `stack.md` | `D2` | `P11`, `C3` |
+| `D2` | Open | A stack of 64 MB that never moves, so a value on it can be passed by its address, with a message when it ends, and the refusal of a function that can never finish | `stack.md` | none | Borrowing a large record without a copy, returned `&mut`, `O1` |
+| `P11` | Open | `join(f, g)` over workers, with the same result and the same stops as one thread (draft) | `parallelism.md` | `O1`, `C2`, `D1` | Parallel `tasks -- check`, 10+ GiB/s BLAKE3, the workers of `C3` |
 | `L3` | Proposal | Loops, as `while` in the language, `while` rewritten into tail recursion, or library helpers such as `counted` and `repeated`, decided by measuring agent turns first | `loops.md` | none | A use for `let mut`, and repetition without a helper function for each loop |
 | `A1` | Proposal | Fixed-size value arrays (`[T; N]`) with const generics and static uniqueness in-place updates | `arrays.md` | none | Flat O(1) inline buffers without heap indirection |
 | `C1` | Partial | Phase 4: deterministic `ambient collect`/`reduce` with `P11` `join` (Phases 1 to 3 `ambient`, `ambient mut`, `with`, `using`, `io` built) | `ambient.md` | `P11` | Parallel deterministic accumulation without locks |
 | `C2` | Open | Permissions written as `#[uses(fs.read)]`, typed `extern` blocks for Linux, Windows and x86, and names that belong to libraries, in place of `io` | `capabilities.md` | `O1`, `M3` | A function's use of the outside visible above it, `qdx add` showing what a library calls |
 | `C4` | Partial | `static mut`, whose use a permission shows (plain `static` with `#[keep]` is built), and parameters and `&mut` in place of `ambient`, `with` and `using` | `state.md` | `C2` for `static mut`, `C2` and `O1` for ambients | State that a signature always shows |
-| `C3` | Proposal | Tasks that wait, each on its own stack, and `channel` | `tasks.md` | `D2`, `O1`, `C2` | Servers with many connections |
+| `C3` | Proposal | Tasks that wait, each on its own stack of 64 MB, which can borrow because their handles are `linear`, and `channel` (draft) | `tasks.md` | `P11` | Servers with many connections |
 | `P10` | Active | Stage 1 general-purpose optimisations (`P10a` to `P10f` and the parity of `P10g` built, the loop state of `P10g`, `P10h`, `P10i` and `P10j` next, and `P10k`, inlining small functions that branch, to be designed, ahead of Stage 2 `P12` to `P14`) | `performance.md` | none | Exhausts general-purpose headroom against `gcc -O2` before whole-program qdx passes |
 | `V1` | Proposal | Proofs, with `Proof[P]` a caller has to supply, `prove(P)` and a prover in the compiler that starts with boolean algebra and order | `proofs.md` | `B2` | Calls that cannot go wrong, facts for the optimiser and `P14` |
 | `X1` | Open | Calls from programs in other languages, through exported functions behind a thunk that takes the System V or Windows x64 convention, switches to a qdx stack and sets up `r13`, `r14` and `r15`, with a page under `docs/content` for their writers | none yet | `P12` (`abi.md`) | Libraries and plugins written in qdx for C, Rust and other languages |
@@ -42,7 +42,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **A stack that never moves (`D2`).** Right before `O1`, whose records on the stack are passed by address.
+1. **A stack that never moves (`D2`).** 64 MB everywhere. Right before `O1`, whose records on the stack are passed by address.
 2. **Ownership and memory (`O1`).** The audit and the representation, then the allocator, written modes and lifetimes, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `Rc[T]`/`Arc[T]`. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`.
 3. **Records inside a `Vec` (`S3`),** now part of step 3 of `O1`. What remains after it is large records, if measuring supports them.
 4. **The project manifest (`M3`).** `string` and `char` are built, and the library and the compiler use them, and `std/encoding/json` is built on them. Next is `qdx.json`, `src/`, workspaces and the pinned compiler, with `cases/` and `qdx test --cases` (`T4`) in the same step.
@@ -58,7 +58,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 14. **Calls from other languages (`X1`).** Once the convention inside a program is settled, exported functions get a thunk from the System V and Windows x64 conventions, and `docs/content` gets a page for programs that call qdx.
 15. **Remote packages (`M2`).** Networking and TLS 1.3 for remote `qdx add`, on the local libraries of `M1`.
 16. **Property testing & DST (`T3`).** Seeded property tests with shrinking and deterministic simulation testing for `std` and user programs.
-17. **Parallelism & concurrency (`D1` worker stacks -> `P11` -> `C1` Phase 4 -> `C3`).** Per-worker stacks, deterministic fork-join `join(f, g)` and `ambient collect`/`reduce`. Then tasks and `channel` (`tasks.md`), whose design is a draft.
+17. **Parallelism & concurrency (`D1` -> `P11` -> `C3`).** Stacks for branches, workers and `join`. Then tasks, groups and `channel`, on the same workers.
 18. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
 19. **Proposals & deferred (`L3`, `A1`, `N2`, `I2`, `R2`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and so do `f16` and `bf16` vectors.
 

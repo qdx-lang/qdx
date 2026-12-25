@@ -1,6 +1,6 @@
 # Accumulating ambients and more capabilities (`C1`)
 
-Status: partly built, and written before the decision of 24 December 2026 that ambients leave the language (`state.md`). What is not built here has not been designed again since. Read-only ambients, `ambient mut`, `let mut`, `with`, `using` and the `io` and `arguments` capabilities are built and documented in `docs/content/language/ambients.md`, with the reasons in `docs/content/internals/reasons.md`. What remains depends on `P11` (`parallelism.md`) and on the seeded random numbers of `E1`. It builds on the capability rules described under Capabilities are permissions in `docs/content/internals/reasons.md`.
+Status: partly built, and written before the decision of 24 December 2026 that ambients leave the language (`state.md`). What is not built here has not been designed again since, and `parallelism.md` proposes to gather by returning from a branch in place of `collect` and `reduce`. Read-only ambients, `ambient mut`, `let mut`, `with`, `using` and the `io` and `arguments` capabilities are built and documented in `docs/content/language/ambients.md`, with the reasons in `docs/content/internals/reasons.md`. What remains depends on `P11` (`parallelism.md`) and on the seeded random numbers of `E1`. It builds on the capability rules described under Capabilities are permissions in `docs/content/internals/reasons.md`.
 
 ## Accumulators
 

@@ -203,7 +203,7 @@ Where each allocation goes is decided at compile time. A function gets one varia
 
 ## Lowering
 
-The stack will never move (`stack.md`, decided 23 December 2026, not built), so a value on it can be passed by its address.
+The stack will never move (`stack.md`, 64 MB for each, decided 25 December 2026, not built), so a value on it can be passed by its address.
 
 - A `&T` to a small value passes its words, and a `&T` to a large one passes its address, on the stack or on the heap. Nothing can change the value while the borrow is alive, so both mean the same and only speed differs. The size of the type alone decides, so every function has one form. Where the border lies is measured in step 3. Reading a record of 20 fields took 1.83 ns a call by words and 1.36 ns by address, with no difference up to 8 fields (`stack.md`).
 - A block that a borrow points into is kept whole for as long as the borrow is alive.
@@ -231,7 +231,8 @@ With `&mut self`, a method that changes a value is called for its effect and ret
 - **`compiler/ir/unique`.** A `&mut` and a consumed value are unique by construction, so updates through them run in place without the analysis. The analysis still serves code it can prove more about, and its liveness places every drop.
 - **`P11` parallelism.** Values are immutable and carry no count, so workers read the same value through `&T` with no atomic operation.
 - **Shared ownership.** `Rc[T]` (not atomic) and `Arc[T]` (atomic) are opt-in, with an $O(1)$ `.clone()` and a drop when the count reaches zero. Values are immutable, so no cycle can form and neither needs a `Weak` type. Cyclic graphs use indexes into a `Vec`. Persistent structures (`S4`) share their nodes through `Rc[T]`.
-- **Tasks.** `mutex`, `atomic` and `channel` are not part of `O1`. They belong to the design of tasks (`tasks.md`).
+- **Tasks.** `mutex`, `atomic` and `channel` are not part of `O1`. They belong to the design of tasks (`tasks.md`), which relies on `linear` handles so that a task can borrow.
+- **One shared type.** `parallelism.md` proposes `Rc[T]` alone, with an atomic count only in a program that reaches `join` or a task. It is not decided.
 - **Incremental checking (`I1`).** A `pub fn`'s modes and lifetimes are part of its signature, so they are in its interface hash with no summary of their own.
 - **Records inside a `Vec` (`S3`).** Inline values are stored in a `Vec` themselves, and reading a whole item loads its words, so the cost `storage.md` names for a whole record out of a `Vec` goes away. Large records are stored the same way, so nothing is left for `S3`.
 - **Unboxing in `compiler/ir`.** Inline values need no unboxing, so the passes keep their work for values in a `box`.

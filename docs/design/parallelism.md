@@ -1,71 +1,108 @@
-# Deterministic fork-join parallelism (`P11`)
+# Fork and join (`P11`)
 
-Status: decided 24 November 2026, not yet built. Depends on `F1b` (closures, built), `D1` (Linux growing stack is built, while worker stacks in `stack.md` land with this track) and shared atomic heap chunking below.
+Status: draft, rewritten 25 December 2026 for ownership (`ownership.md`), permissions (`capabilities.md`) and the fixed stack (`stack.md`). It replaces the design of 24 November 2026, which was older than all three. Nothing is built.
+
+`join` spreads heavy calculation over the processor. `tasks.md` is about waiting for many things at once. Both run on the same workers and stacks.
 
 ## Requirements
 
 In order of importance:
 
-1. **Bit-for-bit determinism.** A parallel program produces the exact same value, output and stop behaviour as its sequential equivalent, on any core count and under any thread schedule.
-2. **No data races.** Values in qdx are immutable, so parallelism exposes no shared mutable memory, no locks to user code and no raw thread spawning.
-3. **Zero copy on join.** Returning a large record, list or `bytes` value from a parallel branch copies nothing, because only the result word (or words) crosses back to the parent.
-4. **No cost to sequential programs.** A program that never calls a parallel primitive runs with one thread, no worker pool and no atomic instructions on the heap path.
-5. **Library API over minimal primitives.** The compiler and runtime provide one fork-join primitive (`join`), while higher-level patterns (`par_map`, `par_fold`, parallel BLAKE3 Merkle hashing, parallel test/case execution) live in `std`.
-6. **Everything in-house, no arbitrary magic numbers.** Worker count comes from the machine's CPU affinity mask (`sched_getaffinity`), not a hard-coded constant.
+1. **The same result as one thread.** A program gives the same value and stops in the same way on any number of cores and under any schedule. Running out of memory is the one exception, since it depends on the machine already.
+2. **No data races,** refused when compiling.
+3. **Nothing is copied at a join.** A value made in a branch is moved to the parent as its words.
+4. **No cost to a program without it.** Such a program has no workers and no atomic instruction.
+5. **One primitive.** The compiler and the runtime know `join`, and everything else is written in `std`.
+6. **No number picked by feel.** The number of workers is the number of processor threads the OS lets the program use.
 
-## API model
+## Writing it
 
-User code sees only deterministic fork-join, never raw threads or channels:
+```text
+pub fn join[A, B, L: #[uses()] once fn() -> A, R: #[uses()] once fn() -> B](left: L, right: R) -> (A, B)
 
-- **Primitive:** `join[A, B](left: fn() -> A, right: fn() -> B) -> pair[A, B]`
-  - Runs `left()` and `right()` potentially in parallel and returns both results once both complete.
-  - If either branch stops (`panic` or runtime error), the program stops deterministically (if both stop, `left`'s stop wins so the error message does not depend on scheduling).
-  - Because `F1b` closures capture immutable values, `join(|| tree_cv(left), || tree_cv(right))` in `std/crypto/blake3` is a one-line change.
-- **Library operations (in `std`):**
-  - `par_mapped[T, U](self: List[T], f: fn(T) -> U) -> List[U]` (divide-and-conquer over `join`, preserving exact element order).
-  - `par_folded[T, R](self: List[T], empty: R, leaf: fn(T) -> R, combine: fn(R, R) -> R) -> R` (fixed binary reduction tree, so `combine` is evaluated in a fixed tree shape independent of scheduling).
+let (low, high) = join(|| sum(&prices.slice(0, half)), || sum(&prices.slice(half, count)));
+```
 
-### Purity / side-effect boundary
+- **A branch can borrow from its parent.** The parent waits, so everything it holds stays alive, and the stack never moves. Both branches may read one value. Two branches may change two parts of one `Vec` through `split_at_mut`, and the ownership rules already refuse two that change the same part.
+- **A branch has no permission.** `#[uses()]` with nothing between the brackets says that a closure uses nothing outside. It is the spelling `capabilities.md` already has for a stored closure, and it settles how a function that passes a closure on to `join` says so. A branch can therefore not print, read a file or use a `static mut`.
+- **Gathering** is returning. A branch that finds errors returns them beside its value, and the parent puts the left ones first. The `collect` and `reduce` ambients that `ambient.md` planned for this are not needed, and ambients leave the language (`state.md`).
 
-- `join` branches must not perform conflicting external I/O or depend on evaluation order. The `io` ambient capability check (`compiler/check/ambient/ambient.qdx`) is already built, so `join` refuses `io` inside its branches (as `ambient.md` specifies).
+### In `std`
 
-## Memory model: shared atomic heap chunks
+- **`par_map`** gives the items in their order.
+- **`par_fold`** combines in a tree whose shape depends only on the number of items, so the result is the same even when combining is not associative, as with `+` on floats.
+- **No size to choose.** Both split their work further only while some worker has nothing to do, so a caller never says how small a piece should be.
 
-Instead of copying results out of isolated worker heaps on `join`, all threads share one address space and allocate from **atomic heap chunks**:
+## Stopping
 
-- **Global chunk arena:** A shared `mmap`-backed arena (or linked list of large `mmap` segments) hands out fixed-size chunks (sized to a multiple of `page_size`) using a single atomic `lock xadd` on the arena cursor.
-- **Lock-free fast path per worker:** Each worker keeps its own bump pointer (`r15`) and chunk end (`r14`) in registers, identical to the single-threaded allocator today. Every normal allocation inside a chunk is still `add r15, rax; cmp r15, r14` with **zero atomics and zero locks**.
-- **Slow path:** Only when a worker exhausts its chunk (or allocates a block larger than a chunk) does it request a new chunk from the shared arena atomically.
-- **Zero-copy join:** Because every chunk lives in the shared address space and qdx values are immutable, a value allocated by a worker is immediately readable by the parent and sibling workers after `join` with **zero copying**.
-- **Regions inside workers:** A `region` opened inside a worker allocates from that worker's current chunk (or a worker-local region stack) and reclaims only what that worker allocated inside the region, without touching any other worker's chunks.
-- **Single-threaded fast path:** Programs that never reach `join` keep the existing single-threaded `brk` allocator with zero overhead.
+A stop takes effect when every branch before it, in the order one thread would run them, has finished.
 
-## Worker runtime and stacks (`stack.md`)
+- **The left branch stops.** The program stops at once and does not wait for the right one.
+- **The right branch stops.** The stop is kept until the left branch has finished. If the left one stops too, its message is the one written. If the left one never ends, neither does the program, as on one thread.
+- **What counts.** This covers `panic`, a division by zero, an index outside a `Vec` and a recursion that is too deep.
+- **How.** A branch that stops on another worker writes its message into the `join` it belongs to and gives its worker back. Nothing on its stack is dropped, because the program is about to end.
 
-- **Thread creation and parking (`std/os/syscall/linux`):** `sys_clone` (with `CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD`) and `sys_futex` (`FUTEX_WAIT` / `FUTEX_WAKE`) for sleeping idle workers without busy-spinning.
-- **Per-worker `r13` block:** As specified in `stack.md`, each worker gets its own `r13` control block, its own growing stack mapping and its own `sigaltstack` before running any qdx code. `SIGSEGV` stack growth stays per-thread and lock-free.
-- **Work-stealing deque (Chase-Lev):** Each worker pushes the right thunk of `join(left, right)` onto its local deque, runs `left` directly on its own stack, and pops `right` on return. Idle workers steal from the top of other workers' deques, so deep recursion (such as BLAKE3's Merkle tree) incurs almost no synchronization when all cores are busy.
+## Stacks
+
+A branch that another worker takes runs on a fresh stack, and it starts at the depth where the parent called `join`.
+
+- **Why the depth counts.** On one thread the right branch runs on the parent's stack, below everything the parent has there. Given a whole empty stack it would reach deeper, so a program could stop on one run and pass on the next. Starting lower in the fresh stack gives it exactly the same room. The pages above are never touched and cost nothing.
+- **Why a fresh one.** A waiting worker that ran other work on top of its own stack would have less room than one thread has, and the program could stop only because of the schedule.
+- **Waiting.** A worker whose left branch is done, while the right one is still running elsewhere, leaves the parent's stack as it is and takes other work. Whichever branch finishes last goes on with the parent. Moving to another stack took about 6 ns in a trial.
+
+## Workers
+
+- **Taking work.** Each worker keeps the right branches it has not started in a queue of its own. It takes back the newest, and a worker with nothing to do takes the oldest of another. When nobody takes a branch, a `join` is a few instructions and two calls.
+- **Sleeping.** A worker with nothing to do sleeps in the kernel, with `futex` on Linux and `NtWaitForAlertByThreadId` on Windows. It never waits by spinning for long.
+- **Starting.** The workers start at the first `join` or task the program reaches.
+
+## Memory
+
+| Belongs to a worker | Belongs to a stack |
+| --- | --- |
+| The freelists of the allocator | The bump heap of its regions |
+| The queue of branches | How deep it started |
+| The small stack for the fault handler | |
+
+- **Why the bump heap goes with the stack.** A parent may go on with another worker after a `join`, while a region it opened is still open. The region has to find its own memory there.
+- **What crosses a join** is in owner memory, never in a bump heap, so a branch never allocates in a region of its parent. Regions a branch opens itself are its own. `O2` may later give a branch a region whose results move up.
+- **A block freed by another worker** goes back to the worker that made it, as `ownership.md` describes.
+
+## Shared ownership
+
+`ownership.md` plans `Rc[T]`, whose count is a plain number, and `Arc[T]`, whose count is atomic. With both, a branch or a task must refuse an `Rc`. A function such as `par_map[T]` would have to say in its signature that `T` holds none, which is what `Send` and `Sync` do in Rust.
+
+**Proposal.** One type, `Rc[T]`, for both. The compiler knows the whole program. It makes the count atomic when the program reaches `join` or a task, and plain otherwise.
+
+- **What it saves.** The second type, the rule that keeps them apart, and a constraint on every generic function that runs in parallel. No program can get it wrong.
+- **What it costs.** In a trial an atomic count took 3.5 ns and a plain one 0.1 ns, so a parallel program pays on each `.clone()` and drop of a shared value, also where only one thread uses it. Passing `&T` counts nothing.
+- **It keeps the rule of `ownership.md`** that knowing the whole program only makes it faster and never changes what it means.
 
 ## Rejected
 
-- **Exposed threads, mutexes and channels (`std/thread`).** Allows data races and non-deterministic scheduling, violating requirement 1.
-- **Per-worker private heaps with copy-on-join.** Avoids atomics on chunk refills, but forces `O(size)` evacuation copies whenever a parallel branch returns a large list or buffer.
+- **Threads in the language.** Their order differs between runs. Tasks cover the programs that need to wait.
+- **A heap for each worker, copied at a join.** Every large result would be copied.
+- **A smaller stack for branches.** The program would then stop or not depending on who ran the branch.
+- **Running other work on top of a waiting stack.** Simpler, as no stack is ever left waiting, but it changes how deep a branch can go.
 
-## Dependencies
+## Open
 
-- `F1b` (closures) is built.
-- `D1` (the Linux growing stack) is built, and worker stacks (`stack.md`) land in step 1 below.
-- `H2` (BLAKE3) is built and serves as the main scaling benchmark, with a target of 10 GiB/s or more on 24 threads.
+- **Counting instructions and `qdx bench`** need a count for each worker, added at the end.
+- **Memory of many regions.** How large the bump heap of a stack starts.
+- **What a `join` costs when nobody takes the branch.** It is measured first, because `par_map` depends on it.
 
 ## Order of work
 
-1. Add `sys_clone`, `sys_futex` and `sys_sched_getaffinity` to `std/os/syscall/linux`.
-2. Build shared atomic heap chunks and per-worker `r13` + growing stack + `sigaltstack` initialization in `compiler/codegen/`.
-3. Implement the work-stealing worker pool and the `join` primitive in the runtime, keeping sequential programs untouched when `join` is unreached.
-4. Add `par_mapped` / `par_folded` to `std/collections/vec` and wire `join` into `std/crypto/blake3` (`tree_cv`) and `tasks/` (`suite.qdx` / `docs.qdx`), measuring scaling from 1 to 24 threads.
+After `O1` and `C2`.
+
+1. Several stacks and moving between them, on Linux and Windows, in the runtime.
+2. Workers, their queues, sleeping and waking, and freelists for each worker.
+3. `join`, with the rule for stopping. Its test runs every program with 1, 2 and many workers and with a schedule that is shuffled on purpose, and compares value, message and exit status.
+4. `par_map` and `par_fold`, then BLAKE3 (`tree_cv`) and `tasks -- check`, measured from 1 to 24 threads, with 10 GiB/s or more for BLAKE3 as the target.
 
 ## Sources
 
 - Westrick et al., *Disentanglement in Nested-Parallel Programs* (POPL 2020)
-- Blelloch et al., *Internally Deterministic Parallel Algorithms Can Be Fast* (PPoPP 2012): <https://jshun.csail.mit.edu/determ.pdf>
+- Blelloch et al., *Internally Deterministic Parallel Algorithms Can Be Fast* (PPoPP 2012), <https://jshun.csail.mit.edu/determ.pdf>
 - Chase and Lev, *Dynamic Circular Work-Stealing Deque* (SPAA 2005)
+- Tzannes et al., *Lazy Binary-Splitting* (PPoPP 2010), for splitting without a size
