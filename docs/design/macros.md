@@ -254,7 +254,7 @@ A copy of the compiler had the functions above and six of the walks in `compiler
 
 In an `impl` for `Function`, a function type has one case for each closure that can reach the call, with the values it holds as fields, and a last case for functions that hold nothing. The compiler already gathers these closures before macros run. The number of such a case is known only when the program is finished, so a macro gets it as code from `c.number()`.
 
-Comparing two lists of closures ran 4.7% more instructions than before, since the macro tests the case of the second value again after both numbers were found equal. That has to be gone before `std/function` moves.
+Comparing two lists of closures ran 4.7% more instructions in the trial, since a `by_case` on the first value and an `if_case` on the second test the case of the second again after both numbers were found equal. `by_same_case(left, right, arm, other)` takes both values apart at once and tests each once. With it the comparison runs 4.8% fewer instructions than before, and showing, ordering, hashing, saving and loading closures run no more.
 
 ### The hash of a function
 

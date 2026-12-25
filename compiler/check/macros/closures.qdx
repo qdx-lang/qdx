@@ -1,0 +1,152 @@
+fn closures_here(self: Running, t: Ty@compiler/source) -> List[FnCase@compiler/check/context] {
+  match copied.growth.closures_reaching(self.writes_for) {
+    Some(cases) => cases,
+    None() => self.refuse_use("a macro looks inside a function value only in an impl for 'Function', and this is '" ++ t.type_name() ++ "'")
+  }
+}
+
+fn list_closures(self: Running, t: Ty@compiler/source) -> List[CaseDecl@compiler/source] {
+  let holding_nothing = CaseDecl@compiler/source(at: self.place, name: "", fields: [], notes: []);
+  self.closures_here(t).map(|c| CaseDecl@compiler/source(at: self.place, name: "", fields: c.fields, notes: [])) ++ [holding_nothing]
+}
+
+fn closure_label(self: Running, t: Ty@compiler/source, case: i64) -> Option[string] {
+  self.closures_here(t).label_at(case)
+}
+
+fn label_at(self: List[FnCase@compiler/check/context], index: i64) -> Option[string] {
+  match self {
+    Nil() => None(),
+    Cons(head, tail) => if index == 0 { Some(value: head.label) } else { tail.label_at(index - 1) }
+  }
+}
+
+fn is_function(self: Ty@compiler/source) -> bool {
+  match self {
+    TFn(..) => true,
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..) | TParam(_)
+      | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+fn write_here(self: Running, kind: ExprKind@compiler/check/checked) -> Expr@compiler/check/checked { Expr@compiler/check/checked(at: self.place, kind: kind) }
+
+fn read_captures(self: Running, whole: Expr@compiler/check/checked, fields: List[Param@compiler/source]) -> List[Expr@compiler/check/checked] {
+  let of = closure_read_type@compiler/check/checked(fields.map(|f| f.type));
+  numbers_below(fields.len(), []).map(|index|
+    self.write_here(KGet(target: whole, index: closure_header_words@compiler/check/checked + index, of: of)))
+}
+
+fn numbers_below(count: i64, done: List[i64]) -> List[i64] {
+  if count == 0 { done } else { numbers_below(count - 1, Cons(head: count - 1, tail: done)) }
+}
+test numbers_below_counts_up_from_zero {
+  numbers_below(3, []) == [0, 1, 2] and numbers_below(0, []) == []
+}
+
+fn number_code(self: Running, t: Ty@compiler/source, from: Origin) -> Expr@compiler/check/checked {
+  if not t.is_function() { self.write_here(KInt(value: from.case)) }
+  else {
+    match self.closure_label(t, from.case) {
+      Some(label) => self.closure_number(label),
+      None() => self.refuse_use("the macro used here asks for the number of the case for functions that hold nothing, and each of those has its own")
+    }
+  }
+}
+
+fn closure_number(self: Running, label: string) -> Expr@compiler/check/checked {
+  self.write_here(KBuiltin(which: MFnCaseOf@compiler/check/builtins(label: label), args: []))
+}
+
+fn number_of_value(self: Running, value: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+  self.write_here(KBuiltin(which: MFnCaseIndex@compiler/check/builtins(), args: [value]))
+}
+
+fn same_number(self: Running, left: Expr@compiler/check/checked, right: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+  self.write_here(KCompare(op: CmpEq@compiler/check/checked(), compared: t_i64@compiler/source(), left: left, right: right))
+}
+
+fn choose_block(self: Running, cond: Expr@compiler/check/checked, then: Expr@compiler/check/checked, other: Expr@compiler/check/checked, made: Ty@compiler/source)
+  -> Expr@compiler/check/checked {
+  self.write_here(KIf(made: made, cond: cond, then_block: Block@compiler/check/checked(stmts: [], result: then),
+    else_block: Block@compiler/check/checked(stmts: [], result: other)))
+}
+
+record ClosureArm { case: i64, names: List[string], body: Expr@compiler/check/checked }
+
+fn bind_names(self: Running, names: List[string], values: List[string]) -> List[Stmt@compiler/check/checked] {
+  match names {
+    Nil() => [],
+    Cons(name, later) => match values {
+      Nil() => panic("a macro holds more values than it was given"),
+      Cons(value, more) => Cons(head: SBind@compiler/check/checked(name: name, value: self.read_var(value)), tail: self.bind_names(later, more))
+    }
+  }
+}
+
+fn write_arm(self: Running, arms: List[ClosureArm], case: i64, values: List[string], other: List[Expr@compiler/check/checked], made: Ty@compiler/source)
+  -> Expr@compiler/check/checked {
+  match arms.first_where(|a| a.case == case) {
+    Some(arm) => self.write_here(KBlock@compiler/check/checked(made: made,
+      body: Block@compiler/check/checked(stmts: self.bind_names(arm.names, values), result: arm.body))),
+    None() => match other {
+      Cons(body, _) => body,
+      Nil() => panic("a macro leaves out a closure")
+    }
+  }
+}
+
+fn choose_closure(self: Running, left: List[FnCase@compiler/check/context], case: i64, arms: List[ClosureArm], values: List[string],
+  other: List[Expr@compiler/check/checked], made: Ty@compiler/source) -> Expr@compiler/check/checked {
+  let body = self.write_arm(arms, case, values, other, made);
+  match left {
+    Nil() => body,
+    Cons(head, tail) => {
+      let first = self.read_var(values.first_name());
+      self.choose_block(self.same_number(self.number_of_value(first), self.closure_number(head.label)), body,
+        self.choose_closure(tail, case + 1, arms, values, other, made), made)
+    }
+  }
+}
+
+fn first_name(self: List[string]) -> string {
+  match self {
+    Nil() => panic("a macro takes no value apart"),
+    Cons(head, _) => head
+  }
+}
+
+fn write_closure_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, value: Expr@compiler/check/checked, arms: List[ClosureArm],
+  other: List[Expr@compiler/check/checked]) -> Expr@compiler/check/checked {
+  let whole = write_name("value");
+  let chain = self.choose_closure(self.closures_here(t), 0, arms, [whole], other, made);
+  self.write_here(KBlock@compiler/check/checked(made: made, body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: whole, value: value)], result: chain)))
+}
+
+fn write_same_closures(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, left: Expr@compiler/check/checked, right: Expr@compiler/check/checked,
+  arms: List[ClosureArm], other: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+  let first = write_name("value");
+  let second = write_name("value");
+  let chain = self.choose_closure(self.closures_here(t), 0, arms, [first, second], [other], made);
+  let same = self.same_number(self.number_of_value(self.read_var(first)), self.number_of_value(self.read_var(second)));
+  self.write_here(KBlock@compiler/check/checked(made: made, body: Block@compiler/check/checked(
+    stmts: [SBind@compiler/check/checked(name: first, value: left), SBind@compiler/check/checked(name: second, value: right)],
+    result: self.choose_block(same, chain, other, made))))
+}
+
+fn make_closure(self: Running, t: Ty@compiler/source, from: Origin, placed: List[Placed@compiler/check/checked]) -> Expr@compiler/check/checked {
+  match self.closure_label(t, from.case) {
+    None() => self.refuse_use("the macro used here makes a function that holds nothing, and it cannot say which"),
+    Some(label) => self.write_here(KFn(name: label, type_args: [], fn_type: t, captures: self.case_of(t, from).fields.captures_placed(placed)))
+  }
+}
+
+fn captures_placed(self: List[Param@compiler/source], placed: List[Placed@compiler/check/checked]) -> List[Captured@compiler/check/checked] {
+  match self {
+    Nil() => [],
+    Cons(head, tail) => match placed {
+      Nil() => panic("a closure is made without a value it holds"),
+      Cons(first, later) => Cons(head: Captured@compiler/check/checked(name: head.name, type: head.type, value: first.value), tail: tail.captures_placed(later))
+    }
+  }
+}

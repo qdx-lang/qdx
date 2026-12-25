@@ -126,15 +126,15 @@ fn main() -> i64 {
 8
 ```
 
-`if_case` tests for one case. A macro compares two values with `by_case` on the first and `if_case` on the second.
+`by_same_case` takes two values apart at once. It gives the code of the arm when both are of the same case, and other code when they are not. `if_case` tests one value for one case.
 
 ```qdx
 const fn same_code[T](left: Code[T], right: Code[T]) -> Code[bool] {
-  by_case(left, |c, mine| if_case(right, c, |theirs| c.fold(code { true }, fn[F: Equal]|so_far, f| {
+  by_same_case(left, right, |c, mine, theirs| c.fold(code { true }, fn[F: Equal]|so_far, f| {
     let a = mine.get(f);
     let b = theirs.get(f);
     code { $so_far and $a == $b }
-  }), code { false }))
+  }), code { false })
 }
 
 union Shape { Dot(), Circle(radius: i64) }
@@ -217,6 +217,13 @@ age is negative
 ```
 
 `fold` and `map` are ordinary functions of `std/reflect` over `next`. A library writes its own in the same way, with a [trait parameter]({{< relref "/language/generics#trait-parameters" >}}) for the traits that its callers choose.
+
+## Function values
+
+In an `impl` for `Function`, a macro can also take a [function value]({{< relref "/language/functions#function-values" >}}) apart. There is one case for each closure that can be in the value, with the values it holds as fields, and a last case without fields for every function that holds nothing. Elsewhere such a macro is refused, since which closures a value can be is only gathered for these `impl`s.
+
+- **The number of a case** in the program is known only when the program is finished, so `c.number()` gives it as code. It is the number that `case_index` gives. For any other type it is `c.index`.
+- **The last case has no number and cannot be made**, since it stands for many functions. `function_at` gives one of them by its number.
 
 ## Opaque types
 

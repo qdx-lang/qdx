@@ -130,10 +130,12 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `cases_of[T]()` | `List[Case[T]]` | The cases of `T`, which is a union, a record or a tuple. The last two have one case. |
+| `cases_of[T]()` | `List[Case[T]]` | The cases of `T`, which is a union, a record or a tuple. The last two have one case. In an `impl` for `Function` it can also be a function type. |
 | `is_record[T]()` | `bool` | Whether `T` is a record, and not a union or a tuple. |
 | `by_case(value: Code[T], arm: fn(Case[T], Held[T]) -> Code[R])` | `Code[R]` | A `match` on `value` with the code `arm` gives for each case. |
 | `if_case(value: Code[T], c: Case[T], then: fn(Held[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `then` gives when `value` is of the case `c`, and `other` when it is not. |
+| `by_same_case(left: Code[T], right: Code[T], arm: fn(Case[T], Held[T], Held[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `arm` gives for the case both values are of, or `other` when their cases differ. |
+| `c.number()` | `Code[i64]` | The number of the case `c` in the program, which `case_index` gives for a value of that case. |
 | `by_index(index: Code[i64], arm: fn(Case[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `arm` gives for the case numbered `index`, or `other` when there is none. |
 | `c.fold(start: S, step: fn[F: C](S, Field[T, F]) -> S)` | `S` | What `step` gives for the last field, where each call gets what the one before gave, and the first gets `start`. |
 | `c.map(step: fn[F: C](Field[T, F]) -> R)` | `List[R]` | What `step` gives for each field. |

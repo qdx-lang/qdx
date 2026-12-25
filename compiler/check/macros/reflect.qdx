@@ -143,7 +143,8 @@ fn list_cases(self: Running, t: Ty@compiler/source) -> List[CaseDecl@compiler/so
       [CaseDecl@compiler/source(at: decl.at, name: name, fields: self.shapes.fields_of(name, args), notes: decl.notes)]
     },
     TTuple(items) => [CaseDecl@compiler/source(at: self.place, name: "", fields: tuple_params(items, 0), notes: [])],
-    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TFn(..) | TPolyFn(..)
+    TFn(..) => self.list_closures(t),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TPolyFn(..)
       | TVec(_) | TSimd(_) =>
       self.refuse_use("'" ++ t.type_name() ++ "' is not a record, a union or a tuple, so the macro used here cannot look inside it")
   }
@@ -177,7 +178,9 @@ fn hold_case(self: Running, t: Ty@compiler/source, case: Value) -> Value {
   let seen = self.view_at(t, from.views);
   let whole = write_name("value");
   let fields = self.case_of(t, from).fields;
-  let pieces = if seen.is_union_type() { self.name_fields(fields) } else { self.read_fields(self.read_var(whole), seen, fields.len(), 0) };
+  let pieces = if seen.is_function() { self.read_captures(self.read_var(whole), fields) }
+    else if seen.is_union_type() { self.name_fields(fields) }
+    else { self.read_fields(self.read_var(whole), seen, fields.len(), 0) };
   record_value([from.origin_value(), text_value(whole), record_value(pieces.map(|p| VCode(piece: p)))])
 }
 
@@ -223,26 +226,66 @@ fn binders_of(self: HeldCase) -> List[string] {
   })
 }
 
-fn write_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, value: Expr@compiler/check/checked, arms: List[Value],
-  other: List[Expr@compiler/check/checked]) -> Value {
-  let first = arms.field_at(0).block_fields();
-  let held = first.field_at(0).read_held();
-  let seen = self.view_at(t, held.origin.views);
-  let shown = self.view_code(t, held.origin.views, value);
-  let kind = if seen.is_union_type() {
-    let written = arms.map(|a| {
-      let own = a.block_fields().field_at(0).read_held();
-      only_case@compiler/check/checked(own.origin.case, own.binders_of(), a.block_fields().field_at(1).code_in())
-    });
-    let taken = arms.map(|a| a.block_fields().field_at(0).read_held().origin.case);
-    let left = cases_left(self.list_cases(seen), 0, taken);
-    KSwitch@compiler/check/checked(scrutinee: shown, of: seen, made: made,
-      arms: written ++ (if left == [] { [] } else { other.map(|body| Arm@compiler/check/checked(cases: left, body: body)) }))
+record CaseArm { held: HeldCase, body: Expr@compiler/check/checked }
+
+fn read_arm(self: Value) -> CaseArm {
+  let parts = self.block_fields();
+  CaseArm(held: parts.field_at(0).read_held(), body: parts.field_at(1).code_in())
+}
+
+fn first_arm(self: List[CaseArm]) -> CaseArm {
+  match self {
+    Nil() => panic("a macro takes a value apart without any case"),
+    Cons(head, _) => head
+  }
+}
+
+fn write_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, value: Expr@compiler/check/checked, arms: List[CaseArm],
+  other: List[Expr@compiler/check/checked]) -> Expr@compiler/check/checked {
+  let first = arms.first_arm();
+  let views = first.held.origin.views;
+  let seen = self.view_at(t, views);
+  let shown = self.view_code(t, views, value);
+  if seen.is_function() {
+    self.write_closure_cases(seen, made, shown, arms.map(|a| ClosureArm(case: a.held.origin.case, names: [a.held.whole], body: a.body)), other)
+  }
+  else if seen.is_union_type() {
+    let written = arms.map(|a| only_case@compiler/check/checked(a.held.origin.case, a.held.binders_of(), a.body));
+    let left = cases_left(self.list_cases(seen), 0, arms.map(|a| a.held.origin.case));
+    self.write_here(KSwitch@compiler/check/checked(scrutinee: shown, of: seen, made: made,
+      arms: written ++ (if left == [] { [] } else { other.map(|body| Arm@compiler/check/checked(cases: left, body: body)) })))
   } else {
-    KBlock@compiler/check/checked(body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: held.whole, value: shown)],
-      result: first.field_at(1).code_in()), made: made)
-  };
-  VCode(piece: Expr@compiler/check/checked(at: self.place, kind: kind))
+    self.write_here(KBlock@compiler/check/checked(made: made,
+      body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: first.held.whole, value: shown)], result: first.body)))
+  }
+}
+
+record SameArm { left: HeldCase, right: HeldCase, body: Expr@compiler/check/checked }
+
+fn read_same_arm(self: Value) -> SameArm {
+  let parts = self.block_fields();
+  SameArm(left: parts.field_at(0).read_held(), right: parts.field_at(1).read_held(), body: parts.field_at(2).code_in())
+}
+
+fn write_same_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, left: Expr@compiler/check/checked, right: Expr@compiler/check/checked,
+  arms: List[SameArm], other: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+  if t.is_function() {
+    self.write_same_closures(t, made, left, right,
+      arms.map(|a| ClosureArm(case: a.left.origin.case, names: [a.left.whole, a.right.whole], body: a.body)), other)
+  } else {
+    self.write_cases(t, made, left, self.match_right(t, made, right, arms, other), [])
+  }
+}
+
+fn match_right(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, right: Expr@compiler/check/checked, arms: List[SameArm],
+  other: Expr@compiler/check/checked) -> List[CaseArm] {
+  match arms {
+    Nil() => [],
+    Cons(head, tail) => {
+      let body = self.write_cases(t, made, right, [CaseArm(held: head.right, body: head.body)], [other]);
+      Cons(head: CaseArm(held: head.left, body: body), tail: self.match_right(t, made, right, tail, other))
+    }
+  }
 }
 
 fn cases_left(cases: List[CaseDecl@compiler/source], index: i64, taken: List[i64]) -> List[CaseMatch@compiler/check/checked] {
@@ -269,8 +312,8 @@ fn make_case(self: Running, t: Ty@compiler/source, case: Value, given: List[Made
   given.map(|m| if m.origin != from {
     self.refuse_use("the macro used here gives the field '" ++ m.name ++ "' to a case it does not belong to")
   } else { 0 });
-  VCode(piece: Expr@compiler/check/checked(at: self.place,
-    kind: KMake(of: t, case_index: from.case, fields: self.place_made(t, self.case_of(t, from).fields, 0, given))))
+  let placed = self.place_made(t, self.case_of(t, from).fields, 0, given);
+  VCode(piece: if t.is_function() { self.make_closure(t, from, placed) } else { self.write_here(KMake(of: t, case_index: from.case, fields: placed)) })
 }
 
 fn place_made(self: Running, t: Ty@compiler/source, fields: List[Param@compiler/source], index: i64, given: List[MadeField]) -> List[Placed@compiler/check/checked] {
@@ -360,9 +403,17 @@ fn reflect(self: Running, at: Pos@compiler/source, types: List[Ty@compiler/sourc
   else if what == "keep" { keep_field(given.field_at(1).read_held(), given.field_at(2)) }
   else if what == "hold" { self.hold_case(t, given.field_at(1)) }
   else if what == "read" { self.read_piece(given.field_at(1).read_held(), given.field_at(2)) }
-  else if what == "match" { self.write_cases(t, made, given.field_at(1).code_in(), given.field_at(2).read_list(), []) }
+  else if what == "number" { VCode(piece: self.number_code(t, given.field_at(1).block_fields().field_at(5).origin_in())) }
+  else if what == "match" {
+    VCode(piece: self.write_cases(t, made, given.field_at(1).code_in(), given.field_at(2).read_list().map(|a| a.read_arm()), []))
+  }
+  else if what == "match same" {
+    VCode(piece: self.write_same_cases(t, made, given.field_at(1).code_in(), given.field_at(2).code_in(),
+      given.field_at(3).read_list().map(|a| a.read_same_arm()), given.field_at(4).code_in()))
+  }
   else if what == "test" {
-    self.write_cases(t, made, given.field_at(1).code_in(), [record_value([given.field_at(2), given.field_at(3)])], [given.field_at(4).code_in()])
+    let arm = CaseArm(held: given.field_at(2).read_held(), body: given.field_at(3).code_in());
+    VCode(piece: self.write_cases(t, made, given.field_at(1).code_in(), [arm], [given.field_at(4).code_in()]))
   }
   else if what == "pair" {
     let field = given.field_at(1).block_fields();
