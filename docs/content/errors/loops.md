@@ -16,7 +16,7 @@ fn main() -> i64 {
 'break' has no loop to leave
 ```
 
-`break` and `continue` belong to the nearest `while` around them. To end a function early, give its value from a branch of an `if`, or use `?`.
+`break` and `continue` belong to the nearest `for` or `while` around them. To end a function early, give its value from a branch of an `if`, or use `?`.
 
 ## cannot leave a loop from inside a closure
 
@@ -52,6 +52,45 @@ Write the test as a statement before the `let`, as in `if i == 1 { break; } let 
 ## the condition of 'while' must be bool
 
 A number is not a condition. Compare it, as in `while left != 0`.
+
+## 'for' goes through a Vec, a List or a range
+
+```qdx
+fn main() -> i64 {
+  for letter in "abc" { print("{}", letter); }
+  0
+}
+```
+
+```error
+'for' goes through a Vec, a List or a range, but this is string
+```
+
+Give it a list, as in `for letter in text.to_bytes().to_vec()`, or a range, as in `for i in 0..count`.
+
+## a range is written only after 'in'
+
+`let r = 0..3;` is refused, since a range is not a value. Keep its two ends instead.
+
+## the start of a range must be an integer type
+
+A range counts by one, so its ends are integers. The end must have the type of the start.
+
+## cannot change while a loop goes through it
+
+```qdx
+fn main() -> i64 {
+  let mut left = [1, 2, 3].to_vec();
+  for item in left { left = left.push(item); }
+  0
+}
+```
+
+```error
+'left' cannot change while a loop goes through it
+```
+
+The loop walks the list as it was before the first round. Collect the changes in another `let mut`, or use a `while` with an index.
 
 ## the block of 'while' must be ()
 

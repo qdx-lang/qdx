@@ -1,0 +1,62 @@
+trait RefusesChanges {
+  fn refuse_changes(self, walked: List[string]) -> () {
+    $(fold_holding[Expr@compiler/source](code { self }, code { () }, fn[F: RefusesChanges]|before, part| code { { $before; $part.refuse_changes(walked) } }))
+  }
+}
+
+impl RefusesChanges for ExprKind@compiler/source {}
+
+impl RefusesChanges for Init@compiler/source {}
+
+impl RefusesChanges for AmbientBind@compiler/source {}
+
+impl[T: RefusesChanges] RefusesChanges for List[T] {}
+
+fn without_names(self: List[string], names: List[string]) -> List[string] { self.filter(|name| not names.contains(name)) }
+
+impl RefusesChanges for Arm@compiler/source {
+  fn refuse_changes(self: Arm@compiler/source, walked: List[string]) -> () { self.body.refuse_changes(walked.without_names(self.arm_binders())) }
+}
+
+impl RefusesChanges for Block@compiler/source {
+  fn refuse_changes(self: Block@compiler/source, walked: List[string]) -> () {
+    let left = self.stmts.fold(walked, |names, s| match s {
+      SLet(_, name, _, value) | SLetMut(_, name, _, value) => { value.refuse_changes(names); names.without_names([name]) },
+      SLetTuple(_, pat, _, value) => { value.refuse_changes(names); names.without_names(pat.let_pattern_names()) },
+      SExpr(value) | SBlock(value) => { value.refuse_changes(names); names }
+    });
+    self.result.refuse_changes(left)
+  }
+}
+
+pub fn names_alone(self: List[Expr@compiler/source]) -> List[string] {
+  self.fold([], |names, e| match e.kind {
+    EVar(name) => Cons(head: name, tail: names),
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..) | ECall(..)
+      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
+      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => names
+  })
+}
+test names_alone_takes_only_plain_names {
+  let at = Pos@compiler/source(file: "", line: 0, col: 0);
+  [Expr@compiler/source(at: at, kind: EVar(name: "items")), Expr@compiler/source(at: at, kind: EBool(value: true))].names_alone() == ["items"]
+}
+
+fn refuse_change(self: Pos@compiler/source, name: string, walked: List[string]) -> () {
+  if walked.contains(name) { fail@compiler/report(self, "'" ++ name ++ "' cannot change while a loop goes through it") }
+}
+
+impl RefusesChanges for Expr@compiler/source {
+  fn refuse_changes(self: Expr@compiler/source, walked: List[string]) -> () {
+    match self.kind {
+      EAssign(name, _, value) => { self.at.refuse_change(name, walked); value.refuse_changes(walked) },
+      EMut(name) => self.at.refuse_change(name, walked),
+      EClosure(_, params, body, _) => body.refuse_changes(walked.without_names(params)),
+      EFor(items, body, _, _, _) => {
+        items.refuse_changes(walked);
+        body.refuse_changes(if items.len() == 1 { items.names_alone() ++ walked } else { walked })
+      },
+      others => self.kind.refuse_changes(walked)
+    }
+  }
+}

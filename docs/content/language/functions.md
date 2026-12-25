@@ -395,6 +395,49 @@ fn main() -> i64 { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
 
 ## Repetition
 
+A `for` runs its block once for each item of a `Vec` or a `List`, or for each number of a range.
+
+```qdx
+fn total(prices: Vec[i64]) -> i64 {
+  let mut sum = 0;
+  for price in prices { sum = sum + price; }
+  sum
+}
+
+fn labels(names: List[(string, i64)]) -> string {
+  let mut text = "";
+  for (name, count) in names {
+    if count == 0 { continue; }
+    text = text ++ name ++ ":" ++ count.to_text() ++ ";";
+  }
+  text
+}
+
+fn squares(n: i64) -> Vec[i64] {
+  let mut made: Vec[i64] = [].to_vec();
+  for i in 0..n { made = made.push(i * i); }
+  made
+}
+
+fn main() -> i64 {
+  print("{}", total([3, 4, 5].to_vec()));
+  print("{}", labels([("a", 1), ("b", 0), ("c", 2)]));
+  print("{}", squares(4).show());
+  0
+}
+```
+
+```output
+12
+a:1;c:2;
+Vec[0, 1, 4, 9]
+```
+
+- **A range** `a..b` goes from `a` to the number before `b`, and has no rounds when `b` is not above `a`. Both ends have the same integer type. A range is written only after `in` and is not a value.
+- **The item** has a new name each round, which cannot be assigned. A tuple is taken apart as in a `let`, and `_` leaves the item without a name.
+- **What it walks** is worked out once, before the first round, and so are the ends of a range. A name being walked cannot be assigned or passed as `&mut` inside the loop.
+- **A `Map`** is walked through its `entries()`, and two lists together through a range, as in `for i in 0..names.len()`.
+
 A `while` repeats its block for as long as its condition holds. What changes from one round to the next is a [`let mut`](#let-mut) declared before it.
 
 ```qdx

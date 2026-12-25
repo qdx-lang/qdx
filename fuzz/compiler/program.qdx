@@ -2,7 +2,7 @@ pub record Source { text: string }
 
 impl Show for Source { fn show(self: Source) -> string { "\n" ++ self.text } }
 
-record Scope { read: Vec[string], assigned: Vec[string], depth: i64, in_loop: bool, indent: string }
+record Scope { read: Vec[string], assigned: Vec[string], depth: i64, in_loop: bool, indent: string, by_while: bool }
 
 const deepest_block: i64 = 4
 
@@ -24,7 +24,7 @@ fn fresh_name(random: &mut Random@std/test/fuzz, start: string) -> string { star
 
 fn line(self: Scope, text: string) -> string { self.indent ++ text ++ "\n" }
 test line_puts_the_indent_before_the_text {
-  Scope(read: [].to_vec(), assigned: [].to_vec(), depth: 0, in_loop: false, indent: "  ").line("a;") == "  a;\n"
+  Scope(read: [].to_vec(), assigned: [].to_vec(), depth: 0, in_loop: false, indent: "  ", by_while: false).line("a;") == "  a;\n"
 }
 
 fn expression(random: &mut Random@std/test/fuzz, scope: Scope, depth: i64) -> string {
@@ -58,7 +58,7 @@ record Written { text: string, scope: Scope }
 
 fn wrapped(self: Scope, start: string, inside: string, end: string) -> string { self.line(start ++ " {") ++ inside ++ self.line("}" ++ end) }
 test wrapped_puts_a_block_around_lines {
-  Scope(read: [].to_vec(), assigned: [].to_vec(), depth: 0, in_loop: false, indent: "").wrapped("region", "  a;\n", "") == "region {\n  a;\n}\n"
+  Scope(read: [].to_vec(), assigned: [].to_vec(), depth: 0, in_loop: false, indent: "", by_while: false).wrapped("region", "  a;\n", "") == "region {\n  a;\n}\n"
 }
 
 fn assignment(random: &mut Random@std/test/fuzz, scope: Scope) -> string {
@@ -126,8 +126,44 @@ fn loop_of(random: &mut Random@std/test/fuzz, scope: Scope) -> string {
     ++ scope.wrapped("while " ++ name ++ " < " ++ rounds ++ also, inside.line(name ++ " = " ++ name ++ " + 1;") ++ block(&mut random, inside), "")
 }
 
+fn walk(random: &mut Random@std/test/fuzz, scope: Scope) -> string {
+  let kind = random.number(0, 2);
+  let place = fresh_name(&mut random, "p");
+  let end = place ++ "e";
+  let name = if random.chance(1, 4) { random.one_of(scope.read) } else { place ++ "x" };
+  let first = if kind == 0 { random.number(-2, 3).to_text() } else { "0" };
+  let items = if kind > 0 { random.vec_of(4, |r| r.number(0, 70_000).to_text()).to_list().join(", ") } else { "" };
+  let last = if kind > 0 { "" } else if random.chance(1, 3) { "(" ++ random.one_of(scope.read) ++ " & 3)" } else { random.number(0, 5).to_text() };
+  let ignores = random.chance(1, 8);
+  let by_name = random.chance(1, 2);
+  let named = kind > 0 and (by_name or items == "");
+  let inside = {
+    let mut updated = scope.deeper();
+    if scope.by_while { updated.indent = updated.indent ++ "  "; }
+    if not ignores { updated.assigned = scope.assigned.filter(|n| n != name); updated = updated.reading(name); }
+    updated.in_loop = true;
+    updated
+  };
+  let body = block(&mut random, inside);
+  if scope.by_while {
+    let start = scope.deeper();
+    let read = if kind == 0 { place } else { end ++ ".at(" ++ place ++ ")" };
+    let bind = if ignores { "" } else { inside.line("let " ++ name ++ " = " ++ read ++ ";") };
+    let held = if kind == 0 { last } else { "[" ++ items ++ "].to_vec()" };
+    let typed = if kind == 0 { "" } else { ": Vec[i64]" };
+    scope.wrapped("", start.line("let mut " ++ place ++ " = " ++ first ++ ";") ++ start.line("let " ++ end ++ typed ++ " = " ++ held ++ ";")
+      ++ start.wrapped("while " ++ place ++ " < " ++ end ++ if kind == 0 { "" } else { ".len()" },
+        bind ++ inside.line(place ++ " = " ++ place ++ " + 1;") ++ body, ""), "")
+  } else {
+    let made = if kind == 1 { "[" ++ items ++ "].to_vec()" } else { "[" ++ items ++ "]" };
+    let walked = if kind == 0 { first ++ ".." ++ last } else if named { end } else { made };
+    let before = if named { scope.line("let " ++ end ++ (if kind == 1 { ": Vec[i64] = " } else { ": List[i64] = " }) ++ made ++ ";") } else { "" };
+    before ++ scope.wrapped("for " ++ (if ignores { "_" } else { name }) ++ " in " ++ walked, body, "")
+  }
+}
+
 fn statement(random: &mut Random@std/test/fuzz, scope: Scope) -> Written {
-  let kinds = if scope.depth >= deepest_block { 5 } else { 12 };
+  let kinds = if scope.depth >= deepest_block { 5 } else { 14 };
   let kind = random.number(0, kinds);
   if kind > 2 and kind < 5 { declaration(&mut random, scope) } else {
     let text = if kind < 3 { assignment(&mut random, scope) }
@@ -137,7 +173,7 @@ fn statement(random: &mut Random@std/test/fuzz, scope: Scope) -> Written {
       else if kind == 9 { scope.wrapped("with mut seen = (" ++ bounded(&mut random, scope) ++ ") & 255", block(&mut random, scope.deeper()), "") }
       else if kind == 10 { option_match(&mut random, scope) }
       else if kind == 11 { union_match(&mut random, scope) }
-      else if scope.depth < deepest_loop { loop_of(&mut random, scope) }
+      else if scope.depth < deepest_loop { if kind == 12 { loop_of(&mut random, scope) } else { walk(&mut random, scope) } }
       else { assignment(&mut random, scope) };
     Written(text: text, scope: scope)
   }
@@ -156,9 +192,8 @@ fn block(random: &mut Random@std/test/fuzz, scope: Scope) -> string {
   if scope.in_loop and scope.depth > 1 and random.chance(1, 4) { text ++ scope.line(random.one_of(["break;", "continue;"].to_vec())) } else { text }
 }
 
-fn function_text(random: &mut Random@std/test/fuzz, index: i64) -> string {
-  let n = index.to_text();
-  let start = Scope(read: ["a", "b", "x", "y"].to_vec(), assigned: ["x", "y"].to_vec(), depth: 0, in_loop: false, indent: "  ");
+fn function_text(random: &mut Random@std/test/fuzz, n: string, by_while: bool) -> string {
+  let start = Scope(read: ["a", "b", "x", "y"].to_vec(), assigned: ["x", "y"].to_vec(), depth: 0, in_loop: false, indent: "  ", by_while: by_while);
   "\nconst fn f" ++ n ++ "(a: i64, b: i64, x: &mut i64, y: &mut i64) -> Option[i64] {\n" ++ block(&mut random, start)
     ++ "  Some(value: x * 65536 + y)\n}\n\nconst fn run" ++ n ++ "(a: i64, b: i64) -> (i64, i64, i64, i64) {\n  let mut x = a;\n  let mut y = b;\n"
     ++ "  with mut seen = 5 {\n    let given = f" ++ n ++ "(a, b, &mut x, &mut y);\n    (given.unwrap_or(-1), x, y, seen)\n  }\n}\n\n"
@@ -172,10 +207,15 @@ fn random_program(random: &mut Random@std/test/fuzz) -> Source {
   let mut checks = "";
   let mut i = 0;
   while i < count {
-    text = text ++ function_text(&mut random, i);
     let n = i.to_text();
+    let made_before = random.choices_made().len();
+    text = text ++ function_text(&mut random, n, false);
+    let mut again = replaying@std/test/fuzz(random.choices_made());
+    for _ in 0..made_before { again.choice(65_536); }
+    text = text ++ function_text(&mut again, n ++ "w", true);
     checks = checks ++ "  let made" ++ n ++ " = all" ++ n ++ "(opaque(0));\n  print(\"{}\", made" ++ n ++ ".show());\n"
-      ++ "  if made" ++ n ++ " != known" ++ n ++ " { print_error(\"the evaluator gives {}\", known" ++ n ++ ".show()); return_status = 1; }\n";
+      ++ "  if made" ++ n ++ " != known" ++ n ++ " { print_error(\"the evaluator gives {}\", known" ++ n ++ ".show()); return_status = 1; }\n"
+      ++ "  if made" ++ n ++ " != all" ++ n ++ "w(opaque(0)) { print_error(\"with while instead of for it gives {}\", all" ++ n ++ "w(opaque(0)).show()); return_status = 1; }\n";
     i = i + 1;
   }
   Source(text: text ++ "\nfn main() -> i64 {\n  let mut return_status = 0;\n" ++ checks ++ "  return_status\n}\n")

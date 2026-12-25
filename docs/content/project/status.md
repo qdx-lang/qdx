@@ -69,7 +69,6 @@ These are intended, and nothing below works today.
 **The language**
 
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
-- Loops are not planned. Repetition stays a function that calls itself.
 
 **The toolchain**
 

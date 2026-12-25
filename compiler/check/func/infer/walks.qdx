@@ -1,0 +1,99 @@
+const block_of_for: string = "the block of 'for'"
+
+fn expr_at(self: List[Expr@compiler/source], index: i64) -> Expr@compiler/source {
+  match self {
+    Nil() => panic("a loop has too few parts"),
+    Cons(head, tail) => if index == 0 { head } else { tail.expr_at(index - 1) }
+  }
+}
+
+fn named(self: Expr@compiler/source, name: string) -> Expr@compiler/source { self.with_kind(EVar(name: name)) }
+
+fn bind(self: Expr@compiler/source, name: string, value: Expr@compiler/source) -> Stmt@compiler/source {
+  SLet@compiler/source(at: self.at, name: name, annotation: None(), value: value)
+}
+
+fn bind_mut(self: Expr@compiler/source, name: string, value: Expr@compiler/source) -> Stmt@compiler/source {
+  SLetMut@compiler/source(at: self.at, name: name, annotation: None(), value: value)
+}
+
+fn nothing_after(self: Expr@compiler/source, stmts: List[Stmt@compiler/source]) -> Block@compiler/source {
+  Block@compiler/source(stmts: stmts, result: self.with_kind(ETuple(items: [])))
+}
+
+fn whole_loop(self: Expr@compiler/source, before: List[Stmt@compiler/source], cond: Expr@compiler/source, body: Block@compiler/source, next: List[Stmt@compiler/source])
+  -> Expr@compiler/source {
+  let loop = self.with_kind(EWhile(cond: cond, body: body, next: self.nothing_after(next)));
+  self.with_kind(EBlock(body: self.nothing_after(before ++ [SBlock@compiler/source(value: loop)])))
+}
+
+fn starting_with(self: Block@compiler/source, first: Stmt@compiler/source) -> Block@compiler/source {
+  let mut updated = self; updated.stmts = Cons(head: first, tail: self.stmts); updated
+}
+
+fn count_up(self: Expr@compiler/source, before: List[Stmt@compiler/source], end: Expr@compiler/source, item: Expr@compiler/source, body: Block@compiler/source) -> Expr@compiler/source {
+  let place = self.named(walked_place@compiler/source);
+  let one = self.with_kind(ast_int@compiler/source(1));
+  let next = self.with_kind(EAssign(name: walked_place@compiler/source, path: [], value: self.with_kind(EBinary(op: OpAdd(), left: place, right: one))));
+  self.whole_loop(before, self.with_kind(EBinary(op: OpCompare(kind: CLt()), left: place, right: end)),
+    body.starting_with(self.bind(walked_item@compiler/source, item)), [SExpr@compiler/source(value: next)])
+}
+
+record Held { before: List[Stmt@compiler/source], name: string }
+
+fn held_as(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], value: Expr@compiler/source) -> Held {
+  match [value].names_alone@compiler/resolve() {
+    Cons(name, _) => if env.contains(name) and not self.is_mutable_local(name) { Held(before: [], name: name) } else { value.held_apart() },
+    Nil() => value.held_apart()
+  }
+}
+
+fn held_apart(self: Expr@compiler/source) -> Held {
+  Held(before: [self.bind(walked_items@compiler/source, self)], name: walked_items@compiler/source)
+}
+
+fn read_from(self: Expr@compiler/source, name: string) -> Expr@compiler/source {
+  match self.kind {
+    ECall(called, types, args, dotted, lookup) => match args {
+      Cons(_, others) => self.with_kind(ECall(name: called, type_args: types, args: Cons(head: self.named(name), tail: others), dotted: dotted, lookup: lookup)),
+      Nil() => self
+    },
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..)
+      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
+      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => self
+  }
+}
+
+fn walk_range(self: Expr@compiler/source, first: Expr@compiler/source, end: Held, body: Block@compiler/source) -> Expr@compiler/source {
+  self.count_up(Cons(head: self.bind_mut(walked_place@compiler/source, first), tail: end.before), self.named(end.name), self.named(walked_place@compiler/source), body)
+}
+
+fn walk_vec(self: Expr@compiler/source, items: Held, body: Block@compiler/source, reads: List[Expr@compiler/source]) -> Expr@compiler/source {
+  let zero = self.with_kind(ast_int@compiler/source(0));
+  self.count_up(items.before ++ [self.bind_mut(walked_place@compiler/source, zero)], reads.expr_at(0).read_from(items.name), reads.expr_at(1).read_from(items.name), body)
+}
+
+fn walk_list(self: Expr@compiler/source, items: Expr@compiler/source, body: Block@compiler/source) -> Expr@compiler/source {
+  let left = self.with_kind(EAssign(name: walked_place@compiler/source, path: [], value: self.named(walked_items@compiler/source)));
+  let leave = self.with_kind(EBlock(body: self.nothing_after([SExpr@compiler/source(value: self.with_kind(ELeave(again: false)))])));
+  let choose = self.with_kind(EMatch(scrutinee: self.named(walked_place@compiler/source), arms: [
+    single_arm@compiler/source(self.at, empty_list_name@compiler/source, [], leave),
+    single_arm@compiler/source(self.at, list_item_name@compiler/source, [walked_item@compiler/source, walked_items@compiler/source],
+      self.with_kind(EBlock(body: body.starting_with(SExpr@compiler/source(value: left)))))]));
+  self.whole_loop([self.bind_mut(walked_place@compiler/source, items)], self.with_kind(EBool(value: true)), self.nothing_after([SBlock@compiler/source(value: choose)]), [])
+}
+
+fn walks_a_list(self: Arm@compiler/source) -> bool { self.arm_binders().contains(walked_item@compiler/source) }
+
+fn result_label(self: Arm@compiler/source) -> string { if self.walks_a_list() { block_of_for } else { "'" ++ self.arm_label() ++ "' arm" } }
+
+fn result_place(self: Arm@compiler/source) -> Pos@compiler/source {
+  match self.body.kind {
+    EBlock(body) => if self.walks_a_list() { body.result.at } else { self.body.at },
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..) | ECall(..)
+      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
+      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => self.body.at
+  }
+}
+
+fn loop_block(self: Block@compiler/source) -> string { if self.stmts != [] { block_of_for } else { "the block of 'while'" } }

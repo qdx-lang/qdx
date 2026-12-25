@@ -7,21 +7,23 @@ qdx leaves out many features that other languages have. This page lists them, ea
 
 ## A loop
 
-There is no `for` or `while`. Write a function that calls itself, with everything that would change in the loop as a parameter and one branch that stops.
+`for` walks a list or a range and `while` repeats on a condition. There is no `for (init; test; step)`, no `loop` and no `do`, and a loop gives no value. What changes from one round to the next is a `let mut` declared before it.
 
 ```qdx
-fn sum_to(limit: i64, next: i64, total: i64) -> i64 {
-  if next > limit { total } else { sum_to(limit, next + 1, total + next) }
+fn sum_to(limit: i64) -> i64 {
+  let mut total = 0;
+  for next in 1..limit + 1 { total = total + next; }
+  total
 }
 
-fn main() -> i64 { sum_to(10, 1, 0) }
+fn main() -> i64 { sum_to(10) }
 ```
 
 ```status
 55
 ```
 
-A function that calls itself last, as this one does, runs in constant stack. See [repetition]({{< relref "/language/functions#repetition" >}}).
+A function that calls itself last costs the same as a loop. See [repetition]({{< relref "/language/functions#repetition" >}}).
 
 ## Changing a variable
 

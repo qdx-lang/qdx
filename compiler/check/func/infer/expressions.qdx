@@ -109,7 +109,7 @@ fn literal_kind(self: Expr@compiler/source) -> Option[VarKind@compiler/check/con
       | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..)
       | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_)
       | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
-      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | ELeave(_) => None()
+      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => None()
   }
 }
 
@@ -317,7 +317,7 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
         | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..)
         | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_)
         | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
-        | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | ELeave(_) => self.type_unary_op(env, e, operand, "-", false, expected, st)
+        | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => self.type_unary_op(env, e, operand, "-", false, expected, st)
     },
     EComplement(operand) => self.type_unary_op(env, e, operand, "~", true, expected, st),
     ENot(operand) => {
@@ -404,7 +404,8 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
       Cons(..) => self.type_assign(env, e, name, e.rebuilt_along(Expr@compiler/source(at: e.at, kind: EVar(name: name)), path, value), st)
     },
     ECode(body) => self.type_code(env, e, body, expected, st),
-    EWhile(cond, body) => self.type_while(env, e, cond, body, st),
+    EWhile(cond, body, next) => self.type_while(env, e, cond, body, next, st),
+    EFor(items, body, reads, _, item) => self.type_for(env, e, items, body, reads, item, st),
     ELeave(again) => Typed@compiler/check/context(type: IvTuple(items: []), value: e.p_rebuilt(PeLeave(again: again)), state: st),
     EPut(value) => self.type_put(env, e, value, st)
   }
@@ -731,15 +732,45 @@ fn list_field(self: Made@compiler/check/context, at: Pos@compiler/source, name: 
 }
 
 fn type_while(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
-  cond: Expr@compiler/source, body: Block@compiler/source, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  cond: Expr@compiler/source, body: Block@compiler/source, next: Block@compiler/source, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
   let bool_t = IvFixed@compiler/check/context(t: TBool());
   let c = self.type_expr(env, cond, bool_t.i_expecting(), st);
   let tested = c.state.unify_assign@compiler/check/func/unify(cond.at, "the condition of 'while'", bool_t, c.type);
   let nothing = IvTuple@compiler/check/context(items: []);
   let round = self.type_block_of(env, body, Some(value: nothing), tested);
-  let done = round.state.unify_assign@compiler/check/func/unify(body.result.at, "the block of 'while'", nothing, round.type);
+  let checked = round.state.unify_assign@compiler/check/func/unify(body.result.at, next.loop_block(), nothing, round.type);
+  let after = self.type_block_of(env, next, Some(value: nothing), checked);
   let whole = { let mut updated = body; updated.stmts = Cons(head: SExpr(value: cond), tail: body.stmts); updated };
-  Typed@compiler/check/context(type: nothing, value: e.p_rebuilt(PeWhile(cond: c.value, body: round.value, reads: self.names_read(whole, env))), state: done)
+  Typed@compiler/check/context(type: nothing, value: e.p_rebuilt(PeWhile(cond: c.value, body: round.value, next: after.value, reads: self.names_read(whole, env))), state: after.state)
+}
+
+fn type_for(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
+  items: List[Expr@compiler/source], body: Block@compiler/source, reads: List[Expr@compiler/source], item: string,
+  st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  let first = items.expr_at(0);
+  let walked = self.type_expr(env, first, None(), st);
+  let checked = if items.len() == 1 { walked.state } else {
+    let last = items.expr_at(1);
+    let end = self.type_expr(env, last, walked.state.resolve(walked.type).i_expecting(), walked.state);
+    end.state.require_int(first.at, "the start of a range", walked.type)
+      .unify_assign@compiler/check/func/unify(last.at, "the end of the range", walked.type, end.type)
+  };
+  if checked.errors != st.errors { Typed@compiler/check/context(type: IvTuple(items: []), value: walked.value, state: checked) } else {
+    let resolved = checked.resolve(walked.type);
+    let written = if items.len() > 1 { e.walk_range(first, self.held_as(env, items.expr_at(1)), body) } else {
+      match resolved {
+        IvVec(_) => e.walk_vec(self.held_as(env, first), body, reads),
+        IvUnion(..) => if resolved.itype_base_name() == self.make_target(e.at, item).type.base_name@compiler/check/context() { e.walk_list(first, body) }
+          else { checked.refuse_walk(first.at, resolved) },
+        IvVar(_) | IvRecord(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvFixed(_) | IvTraits(_) => checked.refuse_walk(first.at, resolved)
+      }
+    };
+    self.type_expr(env, written, None(), st)
+  }
+}
+
+fn refuse_walk(self: Solver@compiler/check/context, at: Pos@compiler/source, given: Itype@compiler/check/context) -> Expr@compiler/source {
+  fail@compiler/report(at, "'for' goes through a Vec, a List or a range, but this is " ++ self.itype_name@compiler/check/func/unify(given))
 }
 
 fn type_if(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,

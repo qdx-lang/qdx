@@ -119,7 +119,7 @@ fn top_op(self: Expr@compiler/source) -> Binop@compiler/source {
       | EComplement(_) | ENot(_) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..)
       | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_)
       | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
-      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | ELeave(_) =>
+      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) =>
       panic("arithmetic without an operator")
   }
 }
@@ -203,7 +203,7 @@ fn field_target_of(self: Expr@compiler/source, path: List[string]) -> Option[Fie
     EVar(name) => if path == [] { None() } else { Some(value: FieldTarget(at: self.at, name: name, path: path)) },
     EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
       | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EMatch(..)
-      | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | ELeave(_) => None()
+      | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => None()
   }
 }
 
@@ -406,13 +406,40 @@ fn parse_keyword_expr(self: TypeNames, tokens: List[Token@compiler/lex], word: s
   else if word == "while" {
     let cond = self.parse_expr(tokens.after());
     let body = self.parse_block(cond.rest);
-    Parsed(value: Expr@compiler/source(at: at, kind: EWhile(cond: cond.value, body: body.value)), rest: body.rest)
+    Parsed(value: Expr@compiler/source(at: at, kind: EWhile(cond: cond.value, body: body.value, next: nothing_done(at))), rest: body.rest)
   }
+  else if word == "for" { self.parse_for(tokens) }
   else if word == "break" or word == "continue" {
     fail@compiler/report(at, "'" ++ word ++ "' is a statement of its own and gives no value, as in if done { " ++ word ++ "; }")
   }
   else if word == "fn" and tokens.after().is_sym("[") { self.parse_generic_closure(tokens) }
   else { tokens.expect_token("an expression") }
+}
+
+fn nothing_done(at: Pos@compiler/source) -> Block@compiler/source {
+  Block@compiler/source(stmts: [], result: Expr@compiler/source(at: at, kind: ETuple(items: [])))
+}
+
+fn parse_for(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Expr@compiler/source] {
+  let at = tokens.first().at;
+  let pattern = parse_let_pattern(tokens.after());
+  if pattern.rest.first().ident_of() != "in" { pattern.rest.expect_token("'in'") };
+  let first = self.parse_expr(pattern.rest.after());
+  let last = if first.rest.is_sym(rest_mark) { Some(value: self.parse_expr(first.rest.after())) } else { None() };
+  let body = self.parse_block(last.map(|l| l.rest).unwrap_or(first.rest));
+  let named: fn(string) -> Expr@compiler/source = |name| Expr@compiler/source(at: at, kind: EVar(name: name));
+  let bind = match pattern.value {
+    LpName(name) => if name == ignored_field@compiler/source { [] } else {
+      [SLet@compiler/source(at: at, name: name, annotation: None(), value: { let mut updated = named(walked_item@compiler/source); updated.at = first.value.at; updated })]
+    },
+    LpTuple(_) => [SLetTuple@compiler/source(at: at, pat: pattern.value, annotation: None(), value: { let mut updated = named(walked_item@compiler/source); updated.at = first.value.at; updated })]
+  };
+  let read: fn(string, List[Expr@compiler/source]) -> Expr@compiler/source = |name, others| Expr@compiler/source(at: at,
+    kind: ECall(name: name, type_args: [], args: Cons(head: named(walked_items@compiler/source), tail: others), dotted: true, lookup: ByName()));
+  Parsed(value: Expr@compiler/source(at: at, kind: EFor(items: Cons(head: first.value, tail: last.map(|l| [l.value]).unwrap_or([])),
+    body: { let mut updated = body.value; updated.stmts = bind ++ body.value.stmts; updated },
+    reads: [read("len", []), read("at", [named(walked_place@compiler/source)])],
+    empty: empty_list_name@compiler/source, item: list_item_name@compiler/source)), rest: body.rest)
 }
 
 fn parse_generic_closure(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Expr@compiler/source] {
@@ -638,7 +665,7 @@ fn passes_on(self: Expr@compiler/source, matched: List[string]) -> bool {
     }),
     EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
       | EBinary(..) | EIf(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_)
-      | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | ELeave(_) => false
+      | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => false
   }
 }
 
@@ -651,7 +678,7 @@ fn path_names(self: Expr@compiler/source) -> List[string] {
     },
     EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
       | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EMatch(..) | EBlock(_)
-      | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | ELeave(_) => []
+      | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => []
   }
 }
 

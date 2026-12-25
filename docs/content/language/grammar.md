@@ -70,7 +70,7 @@ block     = "{" { statement } [ expression ] "}" ;
 statement = "let" [ "mut" ] name [ ":" type ] "=" expression ";"
           | "let" "(" name { "," name } ")" "=" expression ";"
           | expression ";"
-          | ( if | match | with-expr | region | while | block ) [ ";" ]
+          | ( if | match | with-expr | region | for | while | block ) [ ";" ]
           | ( "break" | "continue" ) ";" ;
 
 expression     = or ;
@@ -87,7 +87,7 @@ unary          = ( "-" | "~" ) unary | "&" "mut" reference | field-assign | acce
 field-assign   = reference "." name { "." name } "=" expression ;
 access         = primary { "." ( call | name | integer ) | "(" [ expression { "," expression } ] ")" | "?" } ;
 primary        = integer | float | bytes | character | "true" | "false" | reference [ type-args ]
-               | assign | call | make | closure | if | match | with-expr | region | while | block | list | tuple | fold | build
+               | assign | call | make | closure | if | match | with-expr | region | for | while | block | list | tuple | fold | build
                | "code" block | "$" name | "$" "(" expression ")" | "(" expression ")" ;
 assign         = reference "=" expression ;
 with-expr      = "with" [ "mut" ] reference "=" expression { "," [ "mut" ] reference "=" expression } block ;
@@ -105,6 +105,7 @@ pattern        = type-name "(" [ arg-pattern { "," arg-pattern } | ".." ] ")"
 arg-pattern    = sub-pattern { "|" sub-pattern } ;
 sub-pattern    = pattern | name | "_" ;
 region         = "region" block ;
+for            = "for" ( name | "(" name { "," name } ")" ) "in" expression [ ".." expression ] block ;
 while          = "while" expression block ;
 ```
 
