@@ -9,8 +9,8 @@ union LaneArg { EachItem(name: string), SameForAll(name: string) }
 
 #[derive(Equal)]
 union LaneStep {
-  ReadItems(name: string, items: Atom@compiler/ir/tree, kind: IntKind@compiler/source),
-  WorkOnItems(name: string, op: SimdOp@compiler/check/builtins, args: List[LaneArg]),
+  ReadItems(name: string, items: Atom@compiler/ir/tree, from: IntKind@compiler/source, kind: IntKind@compiler/source),
+  WorkOnItems(name: string, kind: IntKind@compiler/source, op: SimdOp@compiler/check/builtins, args: List[LaneArg]),
   WriteItems(name: string, items: string, kind: IntKind@compiler/source, value: LaneArg)
 }
 
@@ -32,11 +32,6 @@ record LoopTest { name: string, loops_when: bool }
 
 record Placed { arg: LaneArg, lanes: Lanes }
 
-fn of_bits(self: Lanes, bits: i64) -> Option[Lanes] {
-  if self.bits == 0 { let mut updated = self; updated.bits = bits; Some(value: updated) }
-  else if self.bits == bits { Some(value: self) } else { None() }
-}
-
 fn with_splat(self: Lanes, name: string, value: Atom@compiler/ir/tree, kind: IntKind@compiler/source) -> Placed {
   let arg = SameForAll(name: name);
   if self.splats.any(|s| s.name == name) { Placed(arg: arg, lanes: self) } else {
@@ -48,10 +43,10 @@ fn with_splat(self: Lanes, name: string, value: Atom@compiler/ir/tree, kind: Int
 
 fn place(self: Lanes, a: Atom@compiler/ir/tree, kind: IntKind@compiler/source) -> Option[Placed] {
   match a.kind {
-    AInt(value) => Some(value: self.with_splat("%all" ++ value.to_text(), a, kind)),
+    AInt(value) => Some(value: self.with_splat("%all" ++ kind.int_bits().to_text() ++ "of" ++ value.to_text(), a, kind)),
     AVar(name) => match self.each.value_of(name) {
       Some(arg) => Some(value: Placed(arg: arg, lanes: self)),
-      None() => if name != self.index and self.kept.is_set@compiler/ir/tree(name) { Some(value: self.with_splat(name ++ "$all", a, kind)) } else { None() }
+      None() => if name != self.index and self.kept.is_set@compiler/ir/tree(name) { Some(value: self.with_splat(name ++ "$all" ++ kind.int_bits().to_text(), a, kind)) } else { None() }
     },
     ABool(_) | ABytes(_) | AFn(_) => None()
   }
@@ -90,7 +85,7 @@ fn take_read(self: Lanes, name: string, args: List[Atom@compiler/ir/tree], elem:
   let items = args.item_at(0)?;
   let param = self.param_named(items)?;
   if not self.is_index(args.item_at(1)?) { None() } else {
-    let read = self.of_bits(kind.int_bits())?.with_lane(name, ReadItems(name: name, items: items, kind: kind));
+    let read = self.with_lane(name, ReadItems(name: name, items: items, from: kind, kind: kind));
     Some(value: if checked { read.with_size_check(param) } else { let mut updated = read; updated.proven = true; updated })
   }
 }
@@ -99,7 +94,7 @@ fn take_write(self: Lanes, name: string, args: List[Atom@compiler/ir/tree], elem
   let kind = elem.number_kind()?;
   let param = self.param_named(args.item_at(0)?)?;
   if not self.is_index(args.item_at(1)?) or self.written.entries() != [] { None() } else {
-    let value = self.of_bits(kind.int_bits())?.place(args.item_at(2)?, kind)?;
+    let value = self.place(args.item_at(2)?, kind)?;
     let mut updated = value.lanes.with_size_check(param);
     updated.steps = Cons(head: WriteItems(name: name, items: param, kind: kind, value: value.arg), tail: updated.steps);
     updated.written = updated.written.with_entry(name, param);
@@ -130,9 +125,9 @@ fn lane_op(self: ArithOp@compiler/check/checked, kind: IntKind@compiler/source) 
 fn adds_up(self: ArithOp@compiler/check/checked) -> bool { self == ArithAdd() or self == ArithBitXor() or self == ArithBitOr() }
 
 fn take_pair(self: Lanes, name: string, op: SimdOp@compiler/check/builtins, kind: IntKind@compiler/source, left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree) -> Option[Lanes] {
-  let first = self.of_bits(kind.int_bits())?.place(left, kind)?;
+  let first = self.place(left, kind)?;
   let second = first.lanes.place(right, kind)?;
-  Some(value: second.lanes.with_lane(name, WorkOnItems(name: name, op: op, args: [first.arg, second.arg])))
+  Some(value: second.lanes.with_lane(name, WorkOnItems(name: name, kind: kind, op: op, args: [first.arg, second.arg])))
 }
 
 fn total_param(self: Lanes, a: Atom@compiler/ir/tree) -> Option[string] {
@@ -142,7 +137,7 @@ fn total_param(self: Lanes, a: Atom@compiler/ir/tree) -> Option[string] {
 
 fn take_total(self: Lanes, name: string, param: string, op: ArithOp@compiler/check/checked, kind: IntKind@compiler/source, added: Atom@compiler/ir/tree) -> Option[Lanes] {
   if not op.adds_up() or kind.int_bits() < 32 or self.totals.any(|t| t.param == param) { None() } else {
-    let value = self.of_bits(kind.int_bits())?.place(added, kind)?;
+    let value = self.place(added, kind)?;
     let mut updated = value.lanes;
     updated.totals = Cons(head: Total(param: param, name: name, op: op, kind: kind, value: value.arg), tail: updated.totals);
     Some(value: updated)
@@ -200,10 +195,49 @@ fn take(self: Lanes, name: string, value: Value@compiler/ir/tree) -> Option[Lane
     VBinary(op, kind, left, right) => self.take_binary(name, op, kind, left, right),
     VCompare(op, compared, left, right) => self.take_compare(name, op, compared, left, right),
     VBuiltin(which, args) => self.take_builtin(name, which, args),
-    VCast(from, to, operand) => if from.int_bits() == to.int_bits() { self.with_same(name, operand) } else { None() },
+    VCast(from, to, operand) => if from.int_bits() == to.int_bits() { self.with_same(name, operand) }
+      else if from.int_bits() < to.int_bits() { self.take_wider(name, from, to, operand) } else { None() },
     VNeg(kind, operand) => self.take_pair(name, SoSub(elem: kind), kind, Atom@compiler/ir/tree(at: value.at, kind: AInt(value: 0)), operand),
     VNot(_) | VShort(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
   }
+}
+
+fn take_wider(self: Lanes, name: string, from: IntKind@compiler/source, to: IntKind@compiler/source, operand: Atom@compiler/ir/tree) -> Option[Lanes] {
+  let read = self.each.value_of(operand.name_of()?)?;
+  let items = self.steps.fold(None(), |found, step| match step {
+    ReadItems(own, items, first, kind) => if EachItem(name: own) == read and first == from and kind == from { Some(value: items) } else { found },
+    WorkOnItems(..) | WriteItems(..) => found
+  })?;
+  Some(value: self.with_lane(name, ReadItems(name: name, items: items, from: from, kind: to)))
+}
+
+fn uses(self: LaneStep, name: string) -> bool {
+  match self {
+    ReadItems(..) => false,
+    WorkOnItems(_, _, _, args) => args.contains(EachItem(name: name)),
+    WriteItems(_, _, _, value) => value == EachItem(name: name)
+  }
+}
+
+fn without_unused_reads(self: Lanes) -> Lanes {
+  let steps = self.steps.filter(|step| match step {
+    ReadItems(name, _, _, _) => self.steps.any(|other| other.uses(name)) or self.totals.any(|t| t.value == EachItem(name: name)),
+    WorkOnItems(..) | WriteItems(..) => true
+  });
+  let mut updated = self; updated.steps = steps; updated
+}
+
+fn lane_bits(self: LaneStep) -> i64 {
+  match self {
+    ReadItems(_, _, _, kind) | WorkOnItems(_, kind, _, _) | WriteItems(_, _, kind, _) => kind.int_bits()
+  }
+}
+
+fn with_one_size(self: Lanes) -> Option[Lanes] {
+  let bits = self.steps.first_where(|_| true)?.lane_bits();
+  if self.steps.all(|s| s.lane_bits() == bits) and self.totals.all(|t| t.kind.int_bits() == bits) {
+    let mut updated = self; updated.bits = bits; Some(value: updated)
+  } else { None() }
 }
 
 fn take_steps(self: Lanes, steps: List[Step@compiler/ir/tree]) -> Option[Lanes] {
@@ -314,7 +348,7 @@ fn loop_from(self: IrFunc@compiler/ir/tree, index: Atom@compiler/ir/tree, count:
   if not kept.is_set@compiler/ir/tree(count_name) or not params.is_set@compiler/ir/tree(index_name) or kept.is_set@compiler/ir/tree(index_name) { None() } else {
     let start = Lanes(index: index_name, params: params, kept: kept, bits: 0, each: empty_ordered_map@std/collections/ordered_map(), steps: [], sized: [], splats: [],
       totals: [], tests: empty_ordered_map@std/collections/ordered_map(), next_index: None(), written: empty_ordered_map@std/collections/ordered_map(), proven: false);
-    let taken = start.take_steps(round.steps)?;
+    let taken = start.take_steps(round.steps)?.without_unused_reads().with_one_size()?;
     let lanes = { let mut updated = taken; updated.steps = taken.steps.reverse(); updated };
     let found = WideLoop(count: count_name, lanes: lanes, args: round.args, test: round.test);
     if found.does_work() and lanes.moves_on(self.params, round.args) { Some(value: found) } else { None() }
@@ -387,8 +421,8 @@ fn lane(self: Writer, arg: LaneArg, block: i64) -> Atom@compiler/ir/tree {
 fn step_in_block(self: Writer, step: LaneStep, block: i64) -> Step@compiler/ir/tree {
   let index = self.var(self.loop.lanes.index);
   match step {
-    ReadItems(name, items, kind) => self.bind_vector(name.in_block(block), SoReadItems(elem: kind, skip: block), [items, index]),
-    WorkOnItems(name, op, args) => self.bind_vector(name.in_block(block), op, args.map(|a| self.lane(a, block))),
+    ReadItems(name, items, from, kind) => self.bind_vector(name.in_block(block), SoReadItems(elem: from, lane: kind, skip: block), [items, index]),
+    WorkOnItems(name, _, op, args) => self.bind_vector(name.in_block(block), op, args.map(|a| self.lane(a, block))),
     WriteItems(name, items, kind, value) => {
       let before = if block == 0 { items } else { name.in_block(block - 1) };
       self.bind_vector(name.in_block(block), SoWriteItems(elem: kind, skip: block), [self.var(before), index, self.lane(value, block)])
@@ -528,7 +562,8 @@ fn widen(self: Writer) -> List[IrFunc@compiler/ir/tree] {
     updated.params = f.params ++ [last_start] ++ vectors.map(|a| a.name_of().unwrap());
     updated.param_ymm = f.param_ymm ++ [false] ++ vectors.map(|_| true); updated };
   let entry = { let mut updated = f; updated.body = self.entry_body(); updated };
-  [entry, narrow, wide]
+  let rest = if self.blocks == 1 { [narrow] } else { ({ let mut updated = self; updated.f = narrow; updated.blocks = 1; updated }).widen() };
+  [entry, wide] ++ rest
 }
 
 fn widen_loop(self: IrFunc@compiler/ir/tree) -> Option[List[IrFunc@compiler/ir/tree]] {
@@ -583,5 +618,5 @@ test a_sum_gets_a_wide_loop_and_keeps_its_narrow_one {
   let empty_shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map());
   let prog = ir_program_of@compiler/ir/tree(empty_shapes, [main_f, sum_f], "main", empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash());
   let names = prog.with_checks_and_licm@compiler/ir/checks().with_wide_loops().program_funcs().map(|f| f.name);
-  names.len() == 5 and names.contains("sum[i64]$licm$wide") and names.contains("sum[i64]$licm$narrow")
+  names.len() == 7 and names.contains("sum[i64]$licm$wide") and names.contains("sum[i64]$licm$narrow")
 }

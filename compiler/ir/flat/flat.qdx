@@ -1,0 +1,153 @@
+trait Flattened {
+  fn flatten(self, once: OrderedMap@std/collections/ordered_map[string, bool]) -> self {
+    $(map_holding[Term@compiler/ir/tree](code { self }, fn[F: Flattened]|part| code { $part.flatten(once) }))
+  }
+}
+
+impl Flattened for Value@compiler/ir/tree {}
+
+impl Flattened for ValueKind@compiler/ir/tree {}
+
+impl Flattened for Step@compiler/ir/tree {}
+
+impl Flattened for IrArm@compiler/ir/tree {}
+
+impl[T: Flattened] Flattened for List[T] {}
+
+impl Flattened for Term@compiler/ir/tree {
+  fn flatten(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
+    let result = self.result.flatten(once);
+    let last = match result.opened(once) {
+      Some(inner) => inner,
+      None() => Term@compiler/ir/tree(steps: [], result: result)
+    };
+    let steps = self.steps.fold([], |done, step| step.flatten(once).spread(once, done));
+    Term@compiler/ir/tree(steps: last.steps.fold(steps, |done, step| Cons(head: step, tail: done)).reverse(), result: last.result)
+  }
+}
+
+fn opened(self: Value@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Option[Term@compiler/ir/tree] {
+  match self.kind {
+    VBlock(body) => if body.steps.all(|s| s.names_bound@compiler/ir/tree([]).all(|name| once.is_set@compiler/ir/tree(name))) { Some(value: body) } else { None() },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VBuiltin(..) | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  }
+}
+
+fn spread(self: Step@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], done: List[Step@compiler/ir/tree]) -> List[Step@compiler/ir/tree] {
+  match self {
+    StLet(name, made, value) => match value.opened(once) {
+      Some(body) => Cons(head: StLet(name: name, made: made, value: body.result), tail: body.steps.fold(done, |all, step| Cons(head: step, tail: all))),
+      None() => Cons(head: self, tail: done)
+    },
+    StFields(..) => Cons(head: self, tail: done),
+    StRun(value) => match value.opened(once) {
+      Some(body) => Cons(head: StRun(value: body.result), tail: body.steps.fold(done, |all, step| Cons(head: step, tail: all))),
+      None() => Cons(head: self, tail: done)
+    }
+  }
+}
+
+fn holds_block(self: Value@compiler/ir/tree) -> bool {
+  match self.kind {
+    VBlock(_) => true,
+    others => self.kind.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.holds_block())
+  }
+}
+
+pub fn without_blocks(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().map(|f|
+    if not f.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.holds_block()) { f } else {
+      let mut updated = f; updated.body = f.body.flatten(f.names_bound_once()); updated
+    }))
+}
+test without_blocks_moves_the_steps_of_a_block_before_it {
+  let flat = program_of_blocks(["x", "y"]).without_blocks().program_funcs().first_where(|f| f.name == "main").unwrap();
+  let kept = program_of_blocks(["x", "x"]).without_blocks().program_funcs().first_where(|f| f.name == "main").unwrap();
+  flat.body.steps.len() == 2 and kept.body.steps.len() == 1
+}
+
+fn program_of_blocks(names: List[string]) -> IrProgram@compiler/ir/tree {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let one = Value@compiler/ir/tree(at: at, kind: VAtom(a: Atom@compiler/ir/tree(at: at, kind: AInt(value: 1))));
+  match names {
+    Cons(outer, others) => {
+      let block = Value@compiler/ir/tree(at: at, kind: VBlock(body: Term@compiler/ir/tree(steps: others.map(|name| StLet(name: name, made: false, value: one)), result: one)));
+      let main_f = IrFunc@compiler/ir/tree(name: "main", params: [], param_ymm: [], ret_ymm: false, ret_places: [],
+        body: Term@compiler/ir/tree(steps: [StLet(name: outer, made: false, value: block)], result: one));
+      ir_program_of@compiler/ir/tree(Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map()), [main_f], "main",
+        empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash())
+    },
+    Nil() => panic("a program of blocks has a name")
+  }
+}
+
+fn reads_in(self: List[Atom@compiler/ir/tree], counts: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
+  self.fold(counts, |so_far, a| match a.kind {
+    AVar(name) => so_far.with_entry(name, so_far.value_of(name).unwrap_or(0) + 1),
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => so_far
+  })
+}
+
+fn own_atoms(self: Value@compiler/ir/tree) -> List[Atom@compiler/ir/tree] {
+  match self.kind {
+    VAtom(a) | VNeg(_, a) | VNot(a) | VCast(_, _, a) | VGet(a, _, _) | VShort(_, a, _) | VIf(a, _, _) | VSwitch(a, _) => [a],
+    VBinary(_, _, left, right) | VCompare(_, _, left, right) => [left, right],
+    VCall(_, _, args) | VBuiltin(_, args) => args,
+    VCallIndirect(callee, args, _) => Cons(head: callee, tail: args),
+    VMake(_, _, fields) => fields.map(|f| f.value),
+    VBlock(_) | VRegion(..) => []
+  }
+}
+
+fn value_of_step(self: Step@compiler/ir/tree) -> Value@compiler/ir/tree { match self { StLet(_, _, value) | StRun(value) | StFields(_, _, value) => value } }
+
+fn joins_its_reader(self: Value@compiler/ir/tree) -> bool {
+  match self.kind {
+    VCompare(..) | VGet(..) => true,
+    VBuiltin(which, _) => match which.vec_item() {
+      Some(elem) => which == MVec@compiler/check/builtins(op: VoAtUnchecked@compiler/check/builtins(elem: elem)),
+      None() => false
+    },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VMake(..) | VBlock(_)
+      | VRegion(..) | VSwitch(..) => false
+  }
+}
+
+fn marked_when(self: Step@compiler/ir/tree, read_once: fn(string) -> bool) -> Step@compiler/ir/tree {
+  match self {
+    StLet(name, made, value) => StLet(name: name, made: made or (value.joins_its_reader() and read_once(name)), value: value),
+    StRun(_) | StFields(..) => self
+  }
+}
+
+trait MarkedOnce {
+  fn mark(self, once: OrderedMap@std/collections/ordered_map[string, bool], reads: OrderedMap@std/collections/ordered_map[string, i64]) -> self {
+    $(map_holding[Term@compiler/ir/tree](code { self }, fn[F: MarkedOnce]|part| code { $part.mark(once, reads) }))
+  }
+}
+
+impl MarkedOnce for Value@compiler/ir/tree {}
+
+impl MarkedOnce for ValueKind@compiler/ir/tree {}
+
+impl MarkedOnce for Step@compiler/ir/tree {}
+
+impl MarkedOnce for IrArm@compiler/ir/tree {}
+
+impl[T: MarkedOnce] MarkedOnce for List[T] {}
+
+impl MarkedOnce for Term@compiler/ir/tree {
+  fn mark(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], reads: OrderedMap@std/collections/ordered_map[string, i64]) -> Term@compiler/ir/tree {
+    let here = self.steps.fold(self.result.own_atoms().reads_in(empty_ordered_map@std/collections/ordered_map()), |counts, s| s.value_of_step().own_atoms().reads_in(counts));
+    let read_once: fn(string) -> bool = |name| once.is_set@compiler/ir/tree(name) and reads.value_of(name) == Some(value: 1) and here.value_of(name) == Some(value: 1);
+    Term@compiler/ir/tree(steps: self.steps.map(|s| s.mark(once, reads).marked_when(read_once)), result: self.result.mark(once, reads))
+  }
+}
+
+pub fn with_reads_marked(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().map(|f| {
+    let reads = f.body.fold_parts[Atom@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |counts, a| [a].reads_in(counts));
+    let mut updated = f; updated.body = f.body.mark(f.names_bound_once(), reads); updated
+  }))
+}
