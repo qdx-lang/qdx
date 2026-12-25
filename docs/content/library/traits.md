@@ -13,7 +13,7 @@ pub trait Equal[R = self] {
 }
 
 pub trait Order[R = self] {
-  fn order(self, other: R) -> i64 derived { ... }
+  const fn order(self, other: R) -> i64 { ... }
 }
 
 pub trait Add[R = self, out O = self] {
@@ -32,11 +32,11 @@ pub trait Hasher {
 }
 
 pub trait Hash {
-  fn hash[H: Hasher](self, state: H) -> H derived { ... }
+  const fn hash[H: Hasher](self, state: H) -> H { ... }
 }
 ```
 
-Every integer and float type, `bool`, `bytes`, `string` and `char` have `Hash`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal.
+Every integer and float type, `bool`, `bytes`, `string` and `char` have `Hash`. A record or a union with `#[derive(Hash)]` takes its case index and then each field in order, so two values hash alike only when they are equal.
 
 In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `Digest@std/crypto/sha256` state with an `impl Hasher`. Because `Digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mix()` and `.mix_bytes()` come from `Hasher`.
 
@@ -154,15 +154,15 @@ The trait `Format` fills a template from the fields of a value, with `values.fil
 
 ## Encoding
 
-In `std/encoding/binary/`. The traits `Encode` and `Decode` turn a value into bytes and back. Every integer and float type writes as many bytes as it is wide, lowest first, with `-0.0` written as `0.0`, a `bool` is one byte, a `char` is its number as a `u32`, and `bytes`, a `string` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
+In `std/encoding/binary/`. The traits `Encode` and `Decode` turn a value into bytes and back. Every integer and float type writes as many bytes as it is wide, lowest first, with `-0.0` written as `0.0`, a `bool` is one byte, a `char` is its number as a `u32`, and `bytes`, a `string` and a list give their length first. A record or a union with `#[derive(Encode, Decode)]` is written as its case index and its fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
 
 ```text
 pub trait Encode {
-  fn encode(self, out: bytes) -> bytes derived { ... }
+  fn encode(self, out: bytes) -> bytes { ... }
 }
 
 pub trait Decode {
-  fn decode(input: bytes, at: i64) -> Result[Part[self, i64], DecodeError] derived { ... }
+  fn decode(input: bytes, at: i64) -> Result[Part[self, i64], DecodeError] { ... }
 }
 ```
 
@@ -172,10 +172,13 @@ pub trait Decode {
 | --- | --- | --- |
 | `value.encode_value()` | `bytes` | `value.encode("")`, for any `T: Encode`. |
 | `data.decode_value[T]()` | `Result[T, DecodeError]` | The value `data` encodes, for any `T: Decode`, or the `DecodeError` that stopped it. |
+| `encode_fields@std/encoding/binary(c: Case[T], held: Held[T], out: Code[bytes])` | `Code[bytes]` | For [macros]({{< relref "/language/macros#going-through-a-type" >}}). The code that writes every field of the case `c` after `out`. |
+| `decode_fields@std/encoding/binary(c: Case[T], input: Code[bytes], from: Code[i64], left: FieldsLeft[T], done: List[Made[T]])` | `Code[Result[Part[T, i64], DecodeError]]` | For macros. The code that reads the fields in `left` and makes the case `c` from them and from `done`. |
 
 A `DecodeError` is `UnexpectedEnd()` when the bytes run out, as they do for a list, `Vec` or map whose length says it has more items than follow, `InvalidBool(byte: u8)` for a `bool` byte other than 0 or 1, `InvalidFloat(bits: u64)` for the bits of an infinity or a NaN, `InvalidText(at: i64)` for the position in the input where a `string` stops being valid UTF-8 or a `char` has the number of no character, and `UnknownCase(type_name: bytes, index: i64)` for a case index the type does not have. `NegativeLength(length: i64)` comes from a length below zero, `TrailingBytes(count: i64)` from bytes left after the value, and `UnknownFunction(hash: bytes)` from a [function value]({{< relref "/library/traits#function-values" >}}) whose code the program does not hold.
 
 ```qdx
+#[derive(Encode, Decode)]
 union Move { Step(dx: i64, dy: i64), Wait() }
 
 fn main() -> i64 {

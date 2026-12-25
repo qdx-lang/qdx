@@ -95,6 +95,7 @@ A record, union or list can be compared when all its field types can be, and has
 Integer and float types, `bool`, `string`, `char` and `bytes` are compared by the machine. Every other type is compared through the traits `Equal` and `Order` in `std/ops`, as [other types](#operators-on-other-types) below describes: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`. `==` never falls back to `order`, so a type parameter declared only `Order` has no `==`. The two traits give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in constant stack, as the `tail` of a list, and any other such field uses stack, which grows as needed.
 
 ```qdx
+#[derive(Order)]
 record Point { x: i64, y: i64 }
 
 fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }

@@ -5,7 +5,7 @@ weight: 4
 
 ## Lists
 
-In `std/collections/list/`. Declares the type `List[T]`, with its cases `Nil` and `Cons`, and the functions on lists. The record `Part[V, S]` that `map_fields_with` and `build_case` carry their state in is in `std/reflect/`. List literals and `++` are written as [lists]({{< relref "/language/lists#lists" >}}) describes.
+In `std/collections/list/`. Declares the type `List[T]`, with its cases `Nil` and `Cons`, and the functions on lists. The functions that compare items, which are `sort`, `sort_by` and `contains`, are in `std/slices/`. The record `Part[V, S]` that `map_fields_with` and `build_case` carry their state in is in `std/reflect/`. List literals and `++` are written as [lists]({{< relref "/language/lists#lists" >}}) describes.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -137,6 +137,8 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `by_same_case(left: Code[T], right: Code[T], arm: fn(Case[T], Held[T], Held[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `arm` gives for the case both values are of, or `other` when their cases differ. |
 | `c.number()` | `Code[i64]` | The number of the case `c` in the program, which `case_index` gives for a value of that case. |
 | `by_index(index: Code[i64], arm: fn(Case[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `arm` gives for the case numbered `index`, or `other` when there is none. |
+| `has_fields[T]()` | `bool` | Whether any case of `T` has a field. |
+| `case_place(value: Code[T])` | `Code[i64]` | The code for what `case_index` gives for `value`, seen through its view when `T` is opaque. |
 | `by_view[T](seen: fn[V: C](View[T, V]) -> R, plain: fn() -> R)` | `R` | What `seen` gives for the view of `T` when `T` is an [opaque type]({{< relref "/language/macros#opaque-types" >}}) of another directory, and what `plain` gives otherwise. |
 | `view.look(value: Code[T])` | `Code[V]` | The code of the value that stands for `value`. |
 | `view.gives_order()` | `bool` | Whether the type is `ordered as` its view. |

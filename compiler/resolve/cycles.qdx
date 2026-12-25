@@ -1,6 +1,23 @@
 record Use { from: string, to: string, name: string, at: Pos@compiler/source }
 
-record Walk { r: Resolver, from: string, uses: Map[string, Use] }
+record Walk { r: Resolver, from: string, uses: Map[string, Use], tuple_sizes: Map[i64, bool], counts_before_rest: Map[string, i64] }
+
+fn with_tuple_size(self: Walk, size: i64) -> Walk {
+  if self.tuple_sizes.contains(size) { self }
+  else { let mut updated = self; updated.tuple_sizes = self.tuple_sizes.with_entry(size, true); updated }
+}
+
+fn with_rest_size(self: Walk, name: string, given: i64) -> Walk {
+  match self.counts_before_rest.value_of(name.bare_name@compiler/source()) {
+    None() => self,
+    Some(before) => if given < before { self } else { self.with_tuple_size(given - before) }
+  }
+}
+
+fn counts_before_rest(self: List[Func@compiler/source]) -> Map[string, i64] {
+  self.filter(|f| f.params.any(|p| p.passing == ByRest@compiler/source()))
+    .fold(empty_map(), |counts, f| counts.with_entry(f.name.bare_name@compiler/source(), f.params.len() - 1))
+}
 
 fn is_outside_the_rule(self: string) -> bool { self.is_privileged_address@compiler/source() }
 
@@ -12,8 +29,9 @@ fn with_use(self: Walk, identity: string, at: Pos@compiler/source) -> Walk {
       else {
         let seen = Use(from: self.from, to: declared.module,
           name: identity.bare_name@compiler/source(), at: at);
-        Walk(r: self.r, from: self.from,
-          uses: self.uses.with_first_entry(self.from ++ "\n" ++ declared.module, seen))
+        let mut updated = self;
+        updated.uses = self.uses.with_first_entry(self.from ++ "\n" ++ declared.module, seen);
+        updated
       }
   }
 }
@@ -24,7 +42,7 @@ fn uses_in_type(self: Walk, at: Pos@compiler/source, t: Ty@compiler/source) -> W
     TFn(params, ret, _) => self.uses_in_types(at, params).uses_in_type(at, ret),
     TPolyFn(_, constraints, params, ret, _) => self.uses_of_constraints(at, constraints).uses_in_types(at, params).uses_in_type(at, ret),
     TVec(elem) => self.uses_in_type(at, elem),
-    TTuple(items) => self.uses_in_types(at, items),
+    TTuple(items) => self.with_tuple_size(items.len()).uses_in_types(at, items),
     TTraits(traits) => self.uses_of_constraints(at, traits),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TParam(_) | TSimd(_) => self
   }
@@ -59,7 +77,9 @@ impl Uses for Expr@compiler/source {
       EVar(name) | EMut(name) => w.with_free_use(bound, name, self.at),
       EFnRef(name, type_args) => w.with_free_use(bound, name, self.at).uses_in_types(self.at, type_args),
       ECall(name, type_args, args, dotted, lookup) => args.uses_in(bound,
-        (if lookup.calls_local(dotted, name, bound) or (lookup == ByType() and w.r.is_builtin(name)) { w } else { w.with_use(name, self.at) }).uses_in_types(self.at, type_args)),
+        (if lookup.calls_local(dotted, name, bound) or (lookup == ByType() and w.r.is_builtin(name)) { w } else { w.with_use(name, self.at) }).with_rest_size(name, args.len())
+          .uses_in_types(self.at, type_args)),
+      ETuple(items) => items.uses_in(bound, w.with_tuple_size(items.len())),
       EClosure(types, params, body, _) => body.uses_in(params ++ bound, w.uses_of_constraints(self.at, types.constraints)),
       EMake(name, type_args, inits) => inits.uses_in(bound, w.with_use(name, self.at).uses_in_types(self.at, type_args)),
       EList(items, empty, item) => items.uses_in(bound, w.with_use(empty, self.at).with_use(item, self.at)),
@@ -106,7 +126,11 @@ impl Uses for Block@compiler/source {
 }
 
 fn walk_from(self: Walk, at: Pos@compiler/source) -> Walk {
-  Walk(r: self.r, from: at.file.module_of@compiler/source(), uses: self.uses)
+  let mut updated = self; updated.from = at.file.module_of@compiler/source(); updated
+}
+
+fn uses_in_ambients(self: Walk, ambients: List[AmbientDecl@compiler/source]) -> Walk {
+  ambients.fold(self, |found, a| found.walk_from(a.at).uses_in_type(a.at, a.type))
 }
 
 fn uses_in_funcs(self: Walk, funcs: List[Func@compiler/source]) -> Walk {
@@ -130,6 +154,14 @@ fn uses_of_constraints(self: Walk, at: Pos@compiler/source, constraints: List[Ty
   match constraints {
     Nil() => self,
     Cons(head, tail) => (if head.trait.is_set_name@compiler/source() { self } else { self.with_use(head.trait, at) }).uses_of_constraints(at, tail)
+  }
+}
+
+fn uses_in_impls(self: Walk, impls: List[ImplDecl@compiler/source]) -> Walk {
+  match impls {
+    Nil() => self,
+    Cons(head, tail) => self.walk_from(head.at).with_use(head.trait, head.at).uses_in_types(head.at, Cons(head: head.for_type, tail: head.trait_args))
+      .uses_of_constraints(head.at, head.constraints).uses_in_impls(tail)
   }
 }
 
@@ -282,22 +314,27 @@ fn check_each_use(self: Map[string, List[Use]], remaining: List[Use]) -> i64 {
   }
 }
 
-pub opaque record Layers { edges: Map[string, List[Use]] }
+pub opaque record Layers { edges: Map[string, List[Use]], tuple_sizes: List[i64] }
+
+pub fn sizes_of_tuples(self: Layers) -> List[i64] { self.tuple_sizes }
 
 fn check_no_cycles(self: Resolver, prog: Program@compiler/source) -> Layers {
-  let start = Walk(r: self, from: self.program_module, uses: empty_map());
+  let start = Walk(r: self, from: self.program_module, uses: empty_map(), tuple_sizes: empty_map().with_entry(0, true),
+    counts_before_rest: prog.funcs.counts_before_rest());
   let found = start.uses_in_funcs(prog.funcs)
     .uses_in_consts(prog.consts)
     .uses_in_records(prog.records)
     .uses_in_unions(prog.unions)
-    .uses_in_traits(prog.traits);
+    .uses_in_traits(prog.traits)
+    .uses_in_impls(prog.impls)
+    .uses_in_ambients(prog.ambients);
   let all = found.uses.in_key_order([]);
   let edges = all.reverse().adjacency_of(empty_map());
   edges.check_each_use(all);
-  Layers(edges: edges)
+  Layers(edges: edges, tuple_sizes: found.tuple_sizes.entries().map(|e| e.key).sort())
 }
 
-pub fn no_layers() -> Layers { Layers(edges: empty_map()) }
+pub fn no_layers() -> Layers { Layers(edges: empty_map(), tuple_sizes: [0]) }
 
 fn found_use_cycle(self: Layers, from: string, to: string, name: string, at: Pos@compiler/source) -> Option[string] {
   if from == to or to.len() == 0 or to.is_outside_the_rule()
@@ -319,7 +356,7 @@ test found_use_cycle_skips_same_empty_and_core_and_detects_cycle {
     .with_entry("<qdx>", [Use(from: "<qdx>", to: "app", name: "a", at: at)])
     .with_entry("app", [Use(from: "app", to: "app", name: "a", at: at)])
     .with_entry("", [Use(from: "", to: "app", name: "a", at: at)]);
-  let l = Layers(edges: edges);
+  let l = Layers(edges: edges, tuple_sizes: []);
   l.found_use_cycle("app", "app", "x", at) == None()
     and l.found_use_cycle("app", "", "x", at) == None()
     and l.found_use_cycle("app", "<qdx>", "x", at) == None()

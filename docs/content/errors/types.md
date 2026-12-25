@@ -100,10 +100,10 @@ fn main() -> i64 {
 ```
 
 ```error
-values of type 'Entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'Order'
+values of type 'Entry' cannot be ordered with '<', '<=', '>' or '>=': it has no impl of 'Order'
 ```
 
-`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, `string`, `char`, function values, a type parameter declared `Order`, and a record, tuple, union, list or `Vec` whose fields are all of such types, through the `order` that the trait `Order` derives. `bool` and SIMD vectors have no order. To sort by some fields only, compare those fields.
+`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, `string`, `char`, function values, a type parameter declared `Order`, and a tuple, list or `Vec` whose items have an order. A record or a union needs `Order` too, usually from `#[derive(Order)]`, which compares the fields one after another. Every field then needs an order (`the field 'seen' has the type 'bool', which has no 'Order' for the macro used here`), and `bool` and SIMD vectors have none. To sort by some fields only, give those fields to `sort_by`.
 
 ## condition of 'if' must be bool
 
