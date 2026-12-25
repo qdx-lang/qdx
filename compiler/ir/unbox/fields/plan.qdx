@@ -18,12 +18,7 @@ fn leaf_of(self: Term@compiler/ir/tree, params: List[string]) -> LeafKind {
   }
 }
 
-fn arm_leaves(self: List[IrArm@compiler/ir/tree], params: List[string], done: List[LeafKind]) -> List[LeafKind] {
-  match self {
-    Nil() => done,
-    Cons(head, tail) => tail.arm_leaves(params, head.body.leaves(params, done))
-  }
-}
+fn arm_leaves(self: List[IrArm@compiler/ir/tree], params: List[string], done: List[LeafKind]) -> List[LeafKind] { self.fold(done, |leaves, arm| arm.body.leaves(params, leaves)) }
 
 fn leaves(self: Term@compiler/ir/tree, params: List[string], done: List[LeafKind]) -> List[LeafKind] {
   match self.result.kind {
@@ -39,12 +34,7 @@ fn leaves(self: Term@compiler/ir/tree, params: List[string], done: List[LeafKind
   }
 }
 
-fn set_size(self: List[MapEntry[string, bool]]) -> i64 {
-  match self {
-    Nil() => 0,
-    Cons(head, tail) => (if head.value { 1 } else { 0 }) + tail.set_size()
-  }
-}
+fn set_size(self: List[MapEntry[string, bool]]) -> i64 { self.filter(|e| e.value).len() }
 
 fn size(self: OrderedMap@std/collections/ordered_map[string, bool]) -> i64 { self.entries().set_size() }
 
@@ -66,63 +56,60 @@ fn with_case(self: Judged, count: i64) -> Judged {
   }
 }
 
-fn judge_leaves(self: List[LeafKind], counts: OrderedMap@std/collections/ordered_map[string, i64], possible: OrderedMap@std/collections/ordered_map[string, bool], cased: OrderedMap@std/collections/ordered_map[string, bool], j: Judged)
+fn judge_leaves(self: List[LeafKind], counts: OrderedMap@std/collections/ordered_map[string, i64], possible: OrderedMap@std/collections/ordered_map[string, bool], cased: OrderedMap@std/collections/ordered_map[string, bool], before: Judged)
   -> Judged {
-  match self {
-    Nil() => j,
-    Cons(head, tail) => tail.judge_leaves(counts, possible, cased, match head {
-      LMake(count) => j.with_count(count),
-      LCase(shape) => j.with_case(union_tag_words@compiler/check/checked + shape.places.len()),
-      LParam(_) => j,
-      LCall(label) => if not possible.is_set@compiler/ir/tree(label) { let mut updated = j; updated.possible = false; updated }
-        else { match counts.value_of(label) {
-          Some(count) => if cased.is_set@compiler/ir/tree(label) { j.with_case(count) } else { j.with_count(count) },
-          None() => j
-        } },
-      LOther() => { let mut updated = j; updated.possible = false; updated }
-    })
+  let mut j = before;
+  for leaf in self {
+    match leaf {
+      LMake(count) => { j = j.with_count(count); },
+      LCase(shape) => { j = j.with_case(union_tag_words@compiler/check/checked + shape.places.len()); },
+      LParam(_) => {},
+      LCall(label) => {
+        if not possible.is_set@compiler/ir/tree(label) { j.possible = false; } else {
+          match counts.value_of(label) {
+            Some(count) => { j = if cased.is_set@compiler/ir/tree(label) { j.with_case(count) } else { j.with_count(count) }; },
+            None() => {}
+          }
+        }
+      },
+      LOther() => { j.possible = false; }
+    }
   }
+  j
 }
 
-fn leaf_params(self: List[LeafKind], done: List[string]) -> List[string] {
-  match self {
-    Nil() => done,
-    Cons(head, tail) => tail.leaf_params(match head {
-      LParam(name) => if done.contains(name) { done } else { Cons(head: name, tail: done) },
-      LMake(_) | LCase(_) | LCall(_) | LOther() => done
-    })
+fn leaf_params(self: List[LeafKind], before: List[string]) -> List[string] {
+  let mut names = before;
+  for leaf in self {
+    match leaf {
+      LParam(name) => { if not names.contains(name) { names = Cons(head: name, tail: names); } },
+      LMake(_) | LCase(_) | LCall(_) | LOther() => {}
+    }
   }
+  names
 }
 
 fn has_other(self: List[LeafKind]) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => match head {
-      LOther() => true,
-      LMake(_) | LCase(_) | LParam(_) | LCall(_) => tail.has_other()
-    }
-  }
+  self.any(|leaf| match leaf {
+    LOther() => true,
+    LMake(_) | LCase(_) | LParam(_) | LCall(_) => false
+  })
 }
 
 record Candidate { func: IrFunc@compiler/ir/tree, leaves: List[LeafKind], params: List[string] }
 
 fn candidates(self: List[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool]) -> List[Candidate] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => if fixed.contains(head.name) or head.ret_ymm { tail.candidates(fixed) } else {
-      let leaves = head.body.leaves(head.params, []);
-      if leaves.has_other() { tail.candidates(fixed) }
-      else { Cons(head: Candidate(func: head, leaves: leaves, params: leaves.leaf_params([])), tail: tail.candidates(fixed)) }
-    }
+  let mut found: List[Candidate] = [];
+  for f in self {
+    if fixed.contains(f.name) or f.ret_ymm { continue; }
+    let leaves = f.body.leaves(f.params, []);
+    if not leaves.has_other() { found = Cons(head: Candidate(func: f, leaves: leaves, params: leaves.leaf_params([])), tail: found); }
   }
+  found.reverse()
 }
 
 fn splittable(self: List[string], body: Term@compiler/ir/tree) -> bool {
-  match self {
-    Nil() => true,
-    Cons(head, tail) => not body.param_use_in@compiler/ir/tree(head, ParamUse@compiler/ir/tree(whole: false, fields: [])).whole
-      and not body.names_bound@compiler/ir/tree([]).contains(head) and tail.splittable(body)
-  }
+  self.all(|name| not body.param_use_in@compiler/ir/tree(name, ParamUse@compiler/ir/tree(whole: false, fields: [])).whole and not body.names_bound@compiler/ir/tree([]).contains(name))
 }
 
 record ResultUses { whole: OrderedMap@std/collections/ordered_map[string, bool], parts: OrderedMap@std/collections/ordered_map[string, bool] }
@@ -150,11 +137,7 @@ fn whole_result_labels(self: Term@compiler/ir/tree, fields: OrderedMap@std/colle
 
 fn whole_in_arms(self: List[IrArm@compiler/ir/tree], fields: OrderedMap@std/collections/ordered_map[string, bool], tail_of_fields: bool, used_whole: ResultUses)
   -> ResultUses {
-  match self {
-    Nil() => used_whole,
-    Cons(head, tail) => tail.whole_in_arms(fields, tail_of_fields,
-      head.body.whole_result_labels(fields, tail_of_fields, used_whole))
-  }
+  self.fold(used_whole, |uses, arm| arm.body.whole_result_labels(fields, tail_of_fields, uses))
 }
 
 fn whole_in_bound(self: Value@compiler/ir/tree, fields: OrderedMap@std/collections/ordered_map[string, bool], tail_of_fields: bool, used_whole: ResultUses) -> ResultUses {
@@ -206,26 +189,24 @@ fn whole_in_steps(self: List[Step@compiler/ir/tree], within: Term@compiler/ir/tr
 }
 
 fn funcs_whole(self: List[IrFunc@compiler/ir/tree], fields: OrderedMap@std/collections/ordered_map[string, bool], used_whole: ResultUses) -> ResultUses {
-  match self {
-    Nil() => used_whole,
-    Cons(head, tail) => tail.funcs_whole(fields, head.body.whole_result_labels(fields, fields.is_set@compiler/ir/tree(head.name), used_whole))
-  }
+  self.fold(used_whole, |uses, f| f.body.whole_result_labels(fields, fields.is_set@compiler/ir/tree(f.name), uses))
 }
 
 fn param_key(self: string, position: i64) -> string { self ++ result_field_mark ++ position.to_text() }
 
-fn count_args(self: List[Atom@compiler/ir/tree], label: string, position: i64, made: OrderedMap@std/collections/ordered_map[string, i64], counts: OrderedMap@std/collections/ordered_map[string, i64])
+fn count_args(self: List[Atom@compiler/ir/tree], label: string, from: i64, made: OrderedMap@std/collections/ordered_map[string, i64], before: OrderedMap@std/collections/ordered_map[string, i64])
   -> OrderedMap@std/collections/ordered_map[string, i64] {
-  match self {
-    Nil() => counts,
-    Cons(head, tail) => tail.count_args(label, position + 1, made, match head.kind {
-      AVar(name) => match made.value_of(name) {
-        Some(count) => if count > 0 { counts.with_entry(label.param_key(position), count) } else { counts },
-        None() => counts
-      },
-      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => counts
-    })
+  let mut counts = before;
+  let mut position = from;
+  for arg in self {
+    let count = match arg.kind {
+      AVar(name) => made.value_of(name).unwrap_or(0),
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => 0
+    };
+    if count > 0 { counts = counts.with_entry(label.param_key(position), count); }
+    position = position + 1;
   }
+  counts
 }
 
 trait FieldCounts {
@@ -269,84 +250,74 @@ impl FieldCounts for Term@compiler/ir/tree {
 }
 
 fn count_before(self: List[Step@compiler/ir/tree], wanted: OrderedMap@std/collections/ordered_map[string, bool],
-  made: OrderedMap@std/collections/ordered_map[string, i64], counts: OrderedMap@std/collections/ordered_map[string, i64], result: Value@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, i64] {
-  match self {
-    Nil() => result.count(wanted, made, counts),
-    Cons(head, tail) => {
-      let after = head.count(wanted, made, counts);
-      tail.count_before(wanted, match head {
-        StLet(name, _, bound) => match bound.complete_make() {
+  made_before: OrderedMap@std/collections/ordered_map[string, i64], before: OrderedMap@std/collections/ordered_map[string, i64], result: Value@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, i64] {
+  let mut made = made_before;
+  let mut counts = before;
+  for step in self {
+    counts = step.count(wanted, made, counts);
+    match step {
+      StLet(name, _, bound) => {
+        made = match bound.complete_make() {
           Some(count) => made.with_entry(name, count),
           None() => made.without_bound(name)
-        },
-        StRun(_) => made,
-        StFields(names, _, _) => made.without_keys(names)
-      }, after, result)
+        };
+      },
+      StRun(_) => {},
+      StFields(names, _, _) => { made = made.without_keys(names); }
     }
   }
+  result.count(wanted, made, counts)
 }
 
 fn param_counts(self: List[IrFunc@compiler/ir/tree], wanted: OrderedMap@std/collections/ordered_map[string, bool],
   counts: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
-  match self {
-    Nil() => counts,
-    Cons(head, tail) => {
-      tail.param_counts(wanted, head.body.count(wanted, empty_ordered_map@std/collections/ordered_map(), counts))
-    }
-  }
+  self.fold(counts, |found, f| f.body.count(wanted, empty_ordered_map@std/collections/ordered_map(), found))
 }
 
-fn returning_params(self: List[Candidate], wanted: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  match self {
-    Nil() => wanted,
-    Cons(head, tail) => tail.returning_params(if head.params == [] { wanted } else { wanted.with_entry(head.func.name, true) })
-  }
+fn returning_params(self: List[Candidate], before: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  self.fold(before, |wanted, c| if c.params == [] { wanted } else { wanted.with_entry(c.func.name, true) })
 }
 
-fn judge_params(self: List[string], label: string, params: List[string], known: OrderedMap@std/collections/ordered_map[string, i64], j: Judged) -> Judged {
-  match self {
-    Nil() => j,
-    Cons(head, tail) => tail.judge_params(label, params, known,
-      match known.value_of(label.param_key(params.position_of(head, 0))) {
-        Some(count) => j.with_count(count),
-        None() => j
-      })
-  }
+fn judge_params(self: List[string], label: string, params: List[string], known: OrderedMap@std/collections/ordered_map[string, i64], before: Judged) -> Judged {
+  self.fold(before, |j, name| match known.value_of(label.param_key(params.position_of(name, 0))) {
+    Some(count) => j.with_count(count),
+    None() => j
+  })
 }
 
 record Judging { counts: OrderedMap@std/collections/ordered_map[string, i64], possible: OrderedMap@std/collections/ordered_map[string, bool], changed: bool, params: OrderedMap@std/collections/ordered_map[string, i64],
   cased: OrderedMap@std/collections/ordered_map[string, bool] }
 
-fn judge_funcs(self: List[Candidate], j: Judging) -> Judging {
-  match self {
-    Nil() => j,
-    Cons(head, tail) => if not j.possible.is_set@compiler/ir/tree(head.func.name) { tail.judge_funcs(j) } else {
-      let known = j.counts.value_of(head.func.name);
-      let verdict = head.params.judge_params(head.func.name, head.func.params, j.params,
-        head.leaves.judge_leaves(j.counts, j.possible, j.cased,
-          Judged(possible: true, count: known, cased: j.cased.is_set@compiler/ir/tree(head.func.name))));
-      let fits = verdict.possible and not (verdict.cased and head.params != []) and match verdict.count {
-        Some(count) => known == Some(value: count) or (count <= return_registers_count
-          and (head.params == [] or head.params.splittable(head.func.body.return_as_fields(head.params, head.func.ret_places)))),
-        None() => true
-      };
-      if not fits {
-        tail.judge_funcs({ let mut updated = j; updated.possible = j.possible.with_entry(head.func.name, false); updated.changed = true; updated })
-      } else {
-        match verdict.count {
-          Some(count) => if known == Some(value: count) { tail.judge_funcs(j) }
-            else { tail.judge_funcs({
-              let mut updated = j;
-              updated.counts = j.counts.with_entry(head.func.name, count);
-              updated.changed = true;
-              updated.cased = if verdict.cased { j.cased.with_entry(head.func.name, true) } else { j.cased };
-              updated
-            }) },
-          None() => tail.judge_funcs(j)
+fn judge_funcs(self: List[Candidate], before: Judging) -> Judging {
+  let mut j = before;
+  for c in self {
+    let name = c.func.name;
+    if not j.possible.is_set@compiler/ir/tree(name) { continue; }
+    let known = j.counts.value_of(name);
+    let verdict = c.params.judge_params(name, c.func.params, j.params,
+      c.leaves.judge_leaves(j.counts, j.possible, j.cased, Judged(possible: true, count: known, cased: j.cased.is_set@compiler/ir/tree(name))));
+    let fits = verdict.possible and not (verdict.cased and c.params != []) and match verdict.count {
+      Some(count) => known == Some(value: count) or (count <= return_registers_count
+        and (c.params == [] or c.params.splittable(c.func.body.return_as_fields(c.params, c.func.ret_places)))),
+      None() => true
+    };
+    if not fits {
+      j.possible = j.possible.with_entry(name, false);
+      j.changed = true;
+      continue;
+    }
+    match verdict.count {
+      Some(count) => {
+        if known != Some(value: count) {
+          j.counts = j.counts.with_entry(name, count);
+          j.changed = true;
+          if verdict.cased { j.cased = j.cased.with_entry(name, true); }
         }
-      }
+      },
+      None() => {}
     }
   }
+  j
 }
 
 fn settle(self: List[Candidate], j: Judging) -> (List[Candidate], Judging) {
@@ -356,50 +327,34 @@ fn settle(self: List[Candidate], j: Judging) -> (List[Candidate], Judging) {
 }
 
 fn still_possible(self: List[Candidate], possible: OrderedMap@std/collections/ordered_map[string, bool]) -> List[Candidate] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => if possible.is_set@compiler/ir/tree(head.func.name) { Cons(head: head, tail: tail.still_possible(possible)) }
-      else { tail.still_possible(possible) }
-  }
+  self.filter(|c| possible.is_set@compiler/ir/tree(c.func.name))
 }
 
 fn without_unknown(self: List[Candidate], j: Judging) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  match self {
-    Nil() => j.possible,
-    Cons(head, tail) => tail.without_unknown(if j.counts.contains(head.func.name) { j }
-      else { let mut updated = j; updated.possible = j.possible.with_entry(head.func.name, false); updated.changed = true; updated })
-  }
+  self.fold(j.possible, |possible, c| if j.counts.contains(c.func.name) { possible } else { possible.with_entry(c.func.name, false) })
 }
 
-fn possible_set(self: List[Candidate], set: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  match self {
-    Nil() => set,
-    Cons(head, tail) => tail.possible_set(set.with_entry(head.func.name, true))
-  }
+fn possible_set(self: List[Candidate], before: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  self.fold(before, |set, c| set.with_entry(c.func.name, true))
 }
 
 fn counts_within(self: OrderedMap@std/collections/ordered_map[string, i64], possible: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, i64] {
   self.entries().kept_counts(possible, empty_ordered_map@std/collections/ordered_map())
 }
 
-fn kept_counts(self: List[MapEntry[string, i64]], possible: OrderedMap@std/collections/ordered_map[string, bool], kept: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
-  match self {
-    Nil() => kept,
-    Cons(head, tail) => tail.kept_counts(possible, if possible.is_set@compiler/ir/tree(head.key) { kept.with_entry(head.key, head.value) } else { kept })
-  }
+fn kept_counts(self: List[MapEntry[string, i64]], possible: OrderedMap@std/collections/ordered_map[string, bool], before: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
+  self.fold(before, |kept, e| if possible.is_set@compiler/ir/tree(e.key) { kept.with_entry(e.key, e.value) } else { kept })
 }
 
-fn without_whole_results(self: List[Candidate], possible: OrderedMap@std/collections/ordered_map[string, bool], uses: ResultUses, cased: OrderedMap@std/collections/ordered_map[string, bool])
+fn without_whole_results(self: List[Candidate], before: OrderedMap@std/collections/ordered_map[string, bool], uses: ResultUses, cased: OrderedMap@std/collections/ordered_map[string, bool])
   -> OrderedMap@std/collections/ordered_map[string, bool] {
-  match self {
-    Nil() => possible,
-    Cons(head, tail) => tail.without_whole_results(
-      if possible.is_set@compiler/ir/tree(head.func.name) and uses.whole.is_set@compiler/ir/tree(head.func.name)
-        and (head.params != [] or (cased.is_set@compiler/ir/tree(head.func.name) and not uses.parts.is_set@compiler/ir/tree(head.func.name))) {
-        possible.with_entry(head.func.name, false)
-      } else { possible },
-      uses, cased)
+  let mut possible = before;
+  for c in self {
+    let name = c.func.name;
+    let only_whole = cased.is_set@compiler/ir/tree(name) and not uses.parts.is_set@compiler/ir/tree(name);
+    if possible.is_set@compiler/ir/tree(name) and uses.whole.is_set@compiler/ir/tree(name) and (c.params != [] or only_whole) { possible = possible.with_entry(name, false); }
   }
+  possible
 }
 
 fn join_vectors(self: List[bool], other: List[bool]) -> Option[List[bool]] {
@@ -451,20 +406,12 @@ fn kept_set(self: OrderedMap@std/collections/ordered_map[string, bool], possible
   self.entries().kept_entries(possible, empty_ordered_map@std/collections/ordered_map())
 }
 
-fn kept_entries(self: List[MapEntry[string, bool]], possible: OrderedMap@std/collections/ordered_map[string, bool], kept: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  match self {
-    Nil() => kept,
-    Cons(head, tail) => tail.kept_entries(possible,
-      if head.value and possible.is_set@compiler/ir/tree(head.key) { kept.with_entry(head.key, true) } else { kept })
-  }
+fn kept_entries(self: List[MapEntry[string, bool]], possible: OrderedMap@std/collections/ordered_map[string, bool], before: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  self.fold(before, |kept, e| if e.value and possible.is_set@compiler/ir/tree(e.key) { kept.with_entry(e.key, true) } else { kept })
 }
 
-fn force_params(self: List[Candidate], counts: OrderedMap@std/collections/ordered_map[string, i64], forced: OrderedMap@std/collections/ordered_map[string, List[string]]) -> OrderedMap@std/collections/ordered_map[string, List[string]] {
-  match self {
-    Nil() => forced,
-    Cons(head, tail) => tail.force_params(counts,
-      if counts.contains(head.func.name) and head.params != [] { forced.with_entry(head.func.name, head.params) } else { forced })
-  }
+fn force_params(self: List[Candidate], counts: OrderedMap@std/collections/ordered_map[string, i64], before: OrderedMap@std/collections/ordered_map[string, List[string]]) -> OrderedMap@std/collections/ordered_map[string, List[string]] {
+  self.fold(before, |forced, c| if counts.contains(c.func.name) and c.params != [] { forced.with_entry(c.func.name, c.params) } else { forced })
 }
 
 pub fn field_plan_of(self: List[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool]) -> FieldPlan {
@@ -480,41 +427,30 @@ pub fn field_plan_of(self: List[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/
 }
 
 fn with_shape(self: List[CaseShape], shape: CaseShape) -> List[CaseShape] {
-  match self {
-    Nil() => [shape],
-    Cons(head, tail) => if head.case_index == shape.case_index { self } else { Cons(head: head, tail: tail.with_shape(shape)) }
-  }
+  if self.any(|s| s.case_index == shape.case_index) { self } else { self ++ [shape] }
 }
 
-fn with_shapes(self: List[CaseShape], shapes: List[CaseShape]) -> List[CaseShape] {
-  match shapes {
-    Nil() => self,
-    Cons(head, tail) => self.with_shape(head).with_shapes(tail)
-  }
-}
+fn with_shapes(self: List[CaseShape], shapes: List[CaseShape]) -> List[CaseShape] { shapes.fold(self, |all, shape| all.with_shape(shape)) }
 
 fn leaf_shapes(self: List[LeafKind], known: OrderedMap@std/collections/ordered_map[string, List[CaseShape]], done: List[CaseShape]) -> List[CaseShape] {
-  match self {
-    Nil() => done,
-    Cons(head, tail) => tail.leaf_shapes(known, match head {
-      LCase(shape) => done.with_shape(shape),
-      LCall(label) => done.with_shapes(known.shapes_of(label)),
-      LMake(_) | LParam(_) | LOther() => done
-    })
-  }
+  self.fold(done, |shapes, leaf| match leaf {
+    LCase(shape) => shapes.with_shape(shape),
+    LCall(label) => shapes.with_shapes(known.shapes_of(label)),
+    LMake(_) | LParam(_) | LOther() => shapes
+  })
 }
 
 record Shaping { known: OrderedMap@std/collections/ordered_map[string, List[CaseShape]], changed: bool }
 
-fn shapes_round(self: List[Candidate], cased: OrderedMap@std/collections/ordered_map[string, bool], s: Shaping) -> Shaping {
-  match self {
-    Nil() => s,
-    Cons(head, tail) => tail.shapes_round(cased, if not cased.is_set@compiler/ir/tree(head.func.name) { s } else {
-      let before = s.known.shapes_of(head.func.name);
-      let after = head.leaves.leaf_shapes(s.known, before);
-      if after.len() == before.len() { s } else { Shaping(known: s.known.with_entry(head.func.name, after), changed: true) }
-    })
+fn shapes_round(self: List[Candidate], cased: OrderedMap@std/collections/ordered_map[string, bool], before: Shaping) -> Shaping {
+  let mut s = before;
+  for c in self {
+    if not cased.is_set@compiler/ir/tree(c.func.name) { continue; }
+    let known = s.known.shapes_of(c.func.name);
+    let found = c.leaves.leaf_shapes(s.known, known);
+    if found.len() != known.len() { s = Shaping(known: s.known.with_entry(c.func.name, found), changed: true); }
   }
+  s
 }
 
 fn settle_shapes(self: List[Candidate], cased: OrderedMap@std/collections/ordered_map[string, bool], known: OrderedMap@std/collections/ordered_map[string, List[CaseShape]])

@@ -150,7 +150,24 @@ Two costs stay until `B2`. A loop inside a loop is a call, which takes the outer
 1. **`while`,** with `break`, `continue` and `?`, through every stage, on Linux and Windows, in `const fn` and in macros. Built on 25 December 2026.
 2. **`for`** over ranges, `Vec` and `List`. Built on 25 December 2026.
 3. **The docs,** with `reasons.md`, the grammar, a page on loops and the error pages.
-4. **A trial.** One directory of `compiler/` and one of `grep` are rewritten and measured. A loop takes no more instructions than the recursion it replaces, and the compiler builds itself in the same time.
+4. **A trial.** One directory of `compiler/` and one of `grep` are rewritten and measured. A loop takes no more instructions than the recursion it replaces, and the compiler builds itself in the same time. Done on 26 December 2026, as below.
+
+### What the trial showed
+
+| | `compiler/ir/unbox/fields` | `search/` of `grep` |
+| --- | --- | --- |
+| Lines | 1,532 to 1,440 | 890 to 843 |
+| Functions with 8 or more parameters | 1 to 1 | 10 to none, and the most is 7 where it was 13 |
+| Result | The compiler makes the same bytes | The same output for 36 searches |
+| Cost | The same time and memory | From 2.6% less to 3.8% more instructions in 12 searches |
+
+It found three costs, and none was in the loops as written.
+
+- **What follows a loop asked again how the loop had ended.** A loop left early now takes the rest of its function along.
+- **A function ending in an `if` or a `match` that changes a `let mut` handed the change out,** though nothing read it. This was older than loops.
+- **One small step after a nested `break` was guarded by a mark.** It is now written on both paths.
+
+Before these, one search cost 9% more. What is left in `grep` comes from two searches that became one, from work moved into the functions that need it, and from short loops followed by a call.
 
 ## The options that were weighed
 

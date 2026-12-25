@@ -17,23 +17,17 @@ fn is_bound(self: OrderedMap@std/collections/ordered_map[string, i64], key: stri
 }
 
 pub fn return_fields_funcs(self: List[IrFunc@compiler/ir/tree], plan: FieldPlan) -> List[IrFunc@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: match plan.counts.value_of(head.name) {
-      Some(_) => {
-        let params: List[string] = match plan.forced.value_of(head.name) {
-          Some(names) => names,
-          None() => []
-        };
-        { let mut updated = head; updated.body = head.body.return_as_fields(params, head.ret_places); updated }
-      },
-      None() => head
-    }, tail: tail.return_fields_funcs(plan))
-  }
+  self.map(|f| if not plan.counts.contains(f.name) { f } else {
+    let mut updated = f;
+    updated.body = f.body.return_as_fields(plan.forced.value_of(f.name).unwrap_or([]), f.ret_places);
+    updated
+  })
 }
 
-fn result_names(self: string, slot: i64, count: i64) -> List[string] {
-  if slot == count { [] } else { Cons(head: self ++ result_field_mark ++ slot.to_text(), tail: self.result_names(slot + 1, count)) }
+fn result_names(self: string, from: i64, count: i64) -> List[string] {
+  let mut names: List[string] = [];
+  for slot in from..count { names = Cons(head: self ++ result_field_mark ++ slot.to_text(), tail: names); }
+  names.reverse()
 }
 
 fn rebuilt_record(self: Taking, label: string, name: string, at: Pos@compiler/source) -> Value@compiler/ir/tree {
@@ -304,15 +298,13 @@ fn taken_value(self: Taking, v: Value@compiler/ir/tree, bound: OrderedMap@std/co
   }
 }
 
-fn taken_arms(self: Taking, arms: List[IrArm@compiler/ir/tree], bound: OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool, done: List[IrArm@compiler/ir/tree])
-  -> List[IrArm@compiler/ir/tree] {
-  match arms {
-    Nil() => done.reverse(),
-    Cons(head, tail) => {
-      let b = self.taken_term(head.body, bound.without_keys(head.bound_names()), tail_of_fields);
-      self.taken_arms(tail, bound, tail_of_fields, Cons(head: IrArm@compiler/ir/tree(cases: head.cases, body: b), tail: done))
-    }
+fn taken_arms(self: Taking, arms: List[IrArm@compiler/ir/tree], bound: OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> List[IrArm@compiler/ir/tree] {
+  let mut done: List[IrArm@compiler/ir/tree] = [];
+  for arm in arms {
+    let body = self.taken_term(arm.body, bound.without_keys(arm.bound_names()), tail_of_fields);
+    done = Cons(head: IrArm@compiler/ir/tree(cases: arm.cases, body: body), tail: done);
   }
+  done.reverse()
 }
 
 fn as_value(self: Term@compiler/ir/tree, at: Pos@compiler/source) -> Value@compiler/ir/tree {
@@ -352,7 +344,7 @@ fn switch(self: Taking, at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tre
   match self.case_origin(scrutinee, bound) {
     Some(origin) => self.case_chain(origin, at, arms.arms_given(self.given.shapes_of(origin)), bound, tail_of_fields),
     None() => Term@compiler/ir/tree(steps: [], result: Value@compiler/ir/tree(at: at, kind: VSwitch@compiler/ir/tree(scrutinee: scrutinee,
-      arms: self.taken_arms(arms, bound, tail_of_fields, []))))
+      arms: self.taken_arms(arms, bound, tail_of_fields))))
   }
 }
 
@@ -385,12 +377,14 @@ fn case_test_of(self: Taking, origin: string, at: Pos@compiler/source, cases: Li
   }
 }
 
-fn case_words(self: string, at: Pos@compiler/source, slot: i64, places: List[FieldPlace@compiler/check/checked]) -> List[PlacedAtom@compiler/ir/tree] {
-  match places {
-    Nil() => [],
-    Cons(place, later) => Cons(head: PlacedAtom@compiler/ir/tree(slot: slot, place: place,
-      value: self.result_word(at, union_tag_words@compiler/check/checked + slot)), tail: self.case_words(at, slot + 1, later))
+fn case_words(self: string, at: Pos@compiler/source, from: i64, places: List[FieldPlace@compiler/check/checked]) -> List[PlacedAtom@compiler/ir/tree] {
+  let mut words: List[PlacedAtom@compiler/ir/tree] = [];
+  let mut slot = from;
+  for place in places {
+    words = Cons(head: PlacedAtom@compiler/ir/tree(slot: slot, place: place, value: self.result_word(at, union_tag_words@compiler/check/checked + slot)), tail: words);
+    slot = slot + 1;
   }
+  words.reverse()
 }
 
 fn rebuilt_union(self: Taking, origin: string, at: Pos@compiler/source, shapes: List[CaseShape]) -> Value@compiler/ir/tree {
@@ -417,12 +411,7 @@ fn binder_word(self: string, at: Pos@compiler/source, c: IrCase@compiler/ir/tree
   self.result_word(at, union_tag_words@compiler/check/checked + c.binders.position_of(name, 0))
 }
 
-fn same_word(self: List[IrCase@compiler/ir/tree], name: string, position: i64) -> bool {
-  match self {
-    Nil() => true,
-    Cons(head, tail) => head.binders.position_of(name, 0) == position and tail.same_word(name, position)
-  }
-}
+fn same_word(self: List[IrCase@compiler/ir/tree], name: string, position: i64) -> bool { self.all(|c| c.binders.position_of(name, 0) == position) }
 
 fn binder_value(self: Taking, origin: string, at: Pos@compiler/source, cases: List[IrCase@compiler/ir/tree], name: string) -> Value@compiler/ir/tree {
   match cases {
@@ -441,14 +430,9 @@ fn binder_value(self: Taking, origin: string, at: Pos@compiler/source, cases: Li
 }
 
 fn binder_steps(self: Taking, origin: string, at: Pos@compiler/source, cases: List[IrCase@compiler/ir/tree], names: List[string]) -> List[Step@compiler/ir/tree] {
-  match names {
-    Nil() => [],
-    Cons(head, tail) => {
-      let v = self.binder_value(origin, at, cases, head);
-      let rest = self.binder_steps(origin, at, cases, tail);
-      Cons(head: StLet@compiler/ir/tree(name: head, made: false, value: v), tail: rest)
-    }
-  }
+  let mut steps: List[Step@compiler/ir/tree] = [];
+  for name in names { steps = Cons(head: StLet@compiler/ir/tree(name: name, made: false, value: self.binder_value(origin, at, cases, name)), tail: steps); }
+  steps.reverse()
 }
 
 fn case_chain(self: Taking, origin: string, at: Pos@compiler/source, arms: List[IrArm@compiler/ir/tree], bound: OrderedMap@std/collections/ordered_map[string, i64],
@@ -511,14 +495,9 @@ fn taken_result(self: Taking, v: Value@compiler/ir/tree, bound: OrderedMap@std/c
 }
 
 fn unpack_loose_arms(self: Taking, arms: List[IrArm@compiler/ir/tree], loose: List[FieldPlace@compiler/check/checked]) -> List[IrArm@compiler/ir/tree] {
-  match arms {
-    Nil() => [],
-    Cons(head, tail) => {
-      let b = self.unpack_loose(head.body, loose);
-      let rest = self.unpack_loose_arms(tail, loose);
-      Cons(head: IrArm@compiler/ir/tree(cases: head.cases, body: b), tail: rest)
-    }
-  }
+  let mut done: List[IrArm@compiler/ir/tree] = [];
+  for arm in arms { done = Cons(head: IrArm@compiler/ir/tree(cases: arm.cases, body: self.unpack_loose(arm.body, loose)), tail: done); }
+  done.reverse()
 }
 
 fn unpack_loose_ptr(self: Taking, t: Term@compiler/ir/tree, loose: List[FieldPlace@compiler/check/checked]) -> Term@compiler/ir/tree {
@@ -530,13 +509,14 @@ fn unpack_loose_ptr(self: Taking, t: Term@compiler/ir/tree, loose: List[FieldPla
 }
 
 fn place_var_names(self: List[PlacedAtom@compiler/ir/tree]) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head.value.kind {
-      AVar(name) => Cons(head: name, tail: tail.place_var_names()),
-      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => tail.place_var_names()
+  let mut names: List[string] = [];
+  for field in self {
+    match field.value.kind {
+      AVar(name) => { names = Cons(head: name, tail: names); },
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => {}
     }
   }
+  names.reverse()
 }
 
 fn steps_read_name(self: List[Step@compiler/ir/tree], target: string) -> bool {
@@ -635,13 +615,12 @@ fn loose_branch_term(self: Taking, t: Term@compiler/ir/tree) -> List[FieldPlace@
 }
 
 fn loose_branch_arms(self: Taking, arms: List[IrArm@compiler/ir/tree]) -> List[FieldPlace@compiler/check/checked] {
-  match arms {
-    Nil() => [],
-    Cons(head, tail) => {
-      let c = self.loose_branch_term(head.body);
-      if c != [] { c } else { self.loose_branch_arms(tail) }
-    }
+  let mut places: List[FieldPlace@compiler/check/checked] = [];
+  for arm in arms {
+    places = self.loose_branch_term(arm.body);
+    if places != [] { break; }
   }
+  places
 }
 
 fn loose_branch_value(self: Taking, v: Value@compiler/ir/tree) -> List[FieldPlace@compiler/check/checked] {
