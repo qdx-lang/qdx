@@ -68,7 +68,7 @@ fn main() -> i64 {
 main.qdx:2:7: error: right operand must be an integer type but is bool
 ```
 
-- **The first line** is the `qdx` command to run, written as a person would type it, with words separated by single spaces.
+- **The first line** is the `qdx` command to run, written as a person would type it, with words separated by spaces. Single quotes keep spaces in a word, as in `'two words'`, and two single quotes inside them stand for one, as in `'don''t'`. A `"` and a `\` are ordinary characters. These are the rules of Go's test scripts, whose file format this is.
 - **The second line** is `exit` and the status the command must end with.
 - **A third line** may name shared libraries, as in `uses shapes`. Each is a case file in `tasks/cases/libraries/` holding only files, which are copied in before the case's own.
 - **The files** make up the case's workspace and may be in directories: `-- shapes/shapes.qdx --` makes a module the case addresses as `@shapes`.
