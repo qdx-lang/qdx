@@ -29,6 +29,7 @@ fn main() -> i64 {
 - **A seed decides everything.** The same seed gives the same inputs on every computer and OS. A failure prints its seed.
 - **Every choice is a number, and the numbers are kept.** A generator only ever asks for the next choice.
 - **Shrinking changes the choices and not the input.** It takes numbers out or makes them smaller, runs the generator again, and keeps the change when the check still fails. The input is always one the generator can make, so it is always valid. A generator puts its simplest option first, since 0 is the smallest choice.
+- **Whole pieces go first.** A generator says which choices belong together, such as those of one statement, and shrinking leaves the largest out first. Several inputs are tried at once.
 - **A stop counts as a failure.** A `panic`, a try that never ends and one that runs out of memory are found and shrunk like a wrong answer, so tries run in a process that another one watches.
 - **It works alone.** `qdx run` on a fuzz program does a small fixed number of tries from a fixed seed, so a check gives the same result each time.
 

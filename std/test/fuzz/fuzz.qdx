@@ -14,6 +14,8 @@ const longest_run_ms: i64 = 10_000
 
 const short_run_ms: i64 = 1_000
 
+const parts_at_once: i64 = 16
+
 const status_untrue: i64 = 3
 
 #[derive(Equal, Show, Report)]
@@ -47,11 +49,6 @@ test shown_says_how_a_try_ended {
 fn limit_to_narrow(self: Ending) -> i64 { if self == TooLong() { short_run_ms } else { longest_run_ms } }
 test limit_to_narrow_is_short_for_a_check_that_does_not_end {
   TooLong().limit_to_narrow() < Untrue().limit_to_narrow()
-}
-
-fn choices_text(self: Vec[u64]) -> string { self.map(|c| c.to_text()).to_list().join(",") }
-test choices_text_puts_commas_between_choices {
-  [3, 0, 12].to_vec().choices_text() == "3,0,12" and [].to_vec().choices_text() == ""
 }
 
 fn or_nothing_made(self: string) -> string { if self == "" { "''" } else { self } }
@@ -89,7 +86,7 @@ fn whole_number(self: string) -> i64 {
 test whole_number_reads_a_number { "42".whole_number() == 42 }
 test whole_number_refuses_other_text stops "a fuzzer needs a whole number but was given 'x'" { "x".whole_number() }
 
-fn run_self(arguments: List[string], input: string, errors: Stdio@std/os/exec, limit_ms: i64) -> Ending using (io) {
+fn start_self(arguments: List[string], input: string, errors: Stdio@std/os/exec, limit_ms: i64) -> Child@std/os/exec using (io) {
   let program = own_image@std/os/exec().unwrap();
   let command = {
     let mut updated = image_command@std/os/exec(program, arguments);
@@ -104,28 +101,71 @@ fn run_self(arguments: List[string], input: string, errors: Stdio@std/os/exec, l
   let child = command.spawn().unwrap();
   program.close().unwrap();
   let to_child = child.stdin.unwrap();
-  let written = to_child.write(input.to_bytes());
+  to_child.write(input.to_bytes());
   to_child.close().unwrap();
-  let ended = child.wait_and_watch().unwrap().ending_of();
-  if ended == Held() { written.unwrap(); }
-  ended
+  child
 }
 
-fn first_failure(name: string, seed: i64, from: i64, count: i64, limit_ms: i64) -> Option[Failure] using (io) {
-  let part = [part_argument, name, seed.to_text(), from.to_text(), count.to_text()];
-  let ended = run_self(part, "", Null@std/os/exec(), limit_ms);
-  if ended == Held() { None() }
-  else if count == 1 {
-    let confirmed = if ended == TooLong() and limit_ms < longest_run_ms { run_self(part, "", Null@std/os/exec(), longest_run_ms) } else { ended };
-    if confirmed == Held() { None() } else { Some(value: Failure(try_index: from, ending: confirmed)) }
-  } else {
-    let half = count / 2;
-    let part_limit_ms = ended.limit_to_narrow();
-    match first_failure(name, seed, from, half, part_limit_ms) {
-      Some(found) => Some(value: found),
-      None() => first_failure(name, seed, from + half, count - half, part_limit_ms)
+fn ending_of_child(child: Child@std/os/exec) -> Ending using (io) { child.wait_and_watch().unwrap().ending_of() }
+
+fn run_self(arguments: List[string], input: string, errors: Stdio@std/os/exec, limit_ms: i64) -> Ending using (io) {
+  ending_of_child(start_self(arguments, input, errors, limit_ms))
+}
+
+record Run { arguments: List[string], input: string }
+
+fn first_ending(runs: Vec[Run], together: i64, limit_ms: i64, wanted: fn(Ending) -> bool) -> Option[(i64, Ending)] using (io) {
+  let mut found = None();
+  let mut next = 0;
+  while found == None() and next < runs.len() {
+    let end = if next + together < runs.len() { next + together } else { runs.len() };
+    let mut children: List[Child@std/os/exec] = [];
+    for i in next..end { children = Cons(head: start_self(runs.at(i).arguments, runs.at(i).input, Null@std/os/exec(), limit_ms), tail: children); }
+    let mut place = next;
+    for child in children.reverse() {
+      if found != None() { child.kill(); }
+      let ended = ending_of_child(child);
+      if found == None() and wanted(ended) { found = Some(value: (place, ended)); }
+      place = place + 1;
+    }
+    next = end;
+  }
+  found
+}
+
+fn part_run(name: string, seed: i64, from: i64, count: i64) -> Run {
+  Run(arguments: [part_argument, name, seed.to_text(), from.to_text(), count.to_text()], input: "")
+}
+
+fn part_size(count: i64) -> i64 { (count + parts_at_once - 1) / parts_at_once }
+test part_size_splits_into_no_more_than_the_parts_at_once { part_size(40) == 3 and part_size(16) == 1 and part_size(5) == 1 }
+
+fn failure_within(name: string, seed: i64, from: i64, count: i64, limit_ms: i64, together: i64) -> Option[Failure] using (io) {
+  let size = part_size(count);
+  let mut parts: Vec[Run] = [].to_vec();
+  let mut at = 0;
+  while at < count {
+    parts = parts.push(part_run(name, seed, from + at, if at + size < count { size } else { count - at }));
+    at = at + size;
+  }
+  match first_ending(parts, together, limit_ms, |ended| ended != Held()) {
+    None() => None(),
+    Some(found) => {
+      let start = from + found.0 * size;
+      if size > 1 {
+        let left = count - found.0 * size;
+        failure_within(name, seed, start, if size < left { size } else { left }, found.1.limit_to_narrow(), together)
+      } else {
+        let confirmed = if found.1 == TooLong() { run_self(part_run(name, seed, start, 1).arguments, "", Null@std/os/exec(), longest_run_ms) } else { found.1 };
+        if confirmed == Held() { None() } else { Some(value: Failure(try_index: start, ending: confirmed)) }
+      }
     }
   }
+}
+
+fn first_failure(name: string, seed: i64, count: i64, together: i64) -> Option[Failure] using (io) {
+  let ended = run_self(part_run(name, seed, 0, count).arguments, "", Null@std/os/exec(), longest_run_ms);
+  if ended == Held() { None() } else { failure_within(name, seed, 0, count, ended.limit_to_narrow(), together) }
 }
 
 fn hold_in_part[T](seed: i64, from: i64, count: i64, make: fn(&mut Random) -> T, holds: fn(T) -> bool) -> bool {
@@ -163,18 +203,21 @@ fn check_again[T: Show](name: string, choices: Vec[u64], found_by: string, make:
 
 fn search[T: Show](name: string, seed: i64, tries: i64, make: fn(&mut Random) -> T) -> i64 using (io) {
   if tries < 1 { panic("a fuzzer needs at least one try") };
-  match first_failure(name, seed, 0, tries, longest_run_ms) {
+  let together = available_cpus@std/os();
+  match first_failure(name, seed, tries, together) {
     None() => { print("{} held for {} tries from seed {}", name, tries, seed); 0 },
     Some(failure) => {
       let mut random = random_of(seed, failure.try_index);
       make(&mut random);
       let limit_ms = failure.ending.limit_to_narrow();
       let first = random.choices_made();
-      let fails_with: fn(Vec[u64]) -> Option[Vec[u64]] = |tried| region {
-        let used = made_from(tried, make).1;
-        if run_self([check_argument, name], used.choices_text(), Null@std/os/exec(), limit_ms) == failure.ending { Some(value: used) } else { None() }
-      };
-      let simplest = simplest_failure(first, fails_with);
+      print_error("{} failed at try {} of seed {}, and its input is now made simpler", name, failure.try_index, seed);
+      let shrinking = Shrinking(used_by: |tried| made_from(tried, make).1,
+        pieces_of: |tried| { let mut again = replaying(tried); make(&mut again); again.pieces_made() },
+        first_failing: |all| region {
+          first_ending(all.map(|c| Run(arguments: [check_argument, name], input: c.choices_text())).to_vec(), together, limit_ms, |ended| ended == failure.ending).map(|f| f.0)
+        });
+      let simplest = simplest_failure(first, shrinking);
       let still_fails = limit_ms == longest_run_ms
         or run_self([check_argument, name], simplest.choices_text(), Null@std/os/exec(), longest_run_ms) == failure.ending;
       check_again(name, if still_fails { simplest } else { first },

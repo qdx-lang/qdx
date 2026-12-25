@@ -1,5 +1,11 @@
 const smallest_steady_part: i64 = 8
 
+const tried_together: i64 = 16
+
+pub record Shrinking { used_by: fn(Vec[u64]) -> Vec[u64], pieces_of: fn(Vec[u64]) -> Vec[Piece], first_failing: fn(List[Vec[u64]]) -> Option[i64] }
+
+record Shrunk { best: Vec[u64], tried: Map[string, bool] }
+
 fn is_simpler(self: Vec[u64], other: Vec[u64]) -> bool { self.len() < other.len() or (self.len() == other.len() and self < other) }
 test is_simpler_takes_fewer_choices_before_smaller_ones {
   [9].to_vec().is_simpler([0, 0].to_vec()) and [1, 2].to_vec().is_simpler([1, 3].to_vec())
@@ -8,10 +14,8 @@ test is_simpler_takes_fewer_choices_before_smaller_ones {
 
 fn without_part(self: Vec[u64], at: i64, size: i64) -> Vec[u64] {
   let mut kept: Vec[u64] = [].to_vec();
-  let mut i = 0;
-  while i < self.len() {
+  for i in 0..self.len() {
     if i < at or i >= at + size { kept = kept.push(self.at(i)); }
-    i = i + 1;
   }
   kept
 }
@@ -19,80 +23,166 @@ test without_part_leaves_out_the_choices_of_one_part {
   [1, 2, 3, 4].to_vec().without_part(1, 2) == [1, 4].to_vec() and [1, 2].to_vec().without_part(1, 9) == [1].to_vec()
 }
 
-fn simpler_failure(best: Vec[u64], tried: Vec[u64], fails_with: fn(Vec[u64]) -> Option[Vec[u64]]) -> Option[Vec[u64]] {
-  match fails_with(tried) {
-    Some(used) => if used.is_simpler(best) { Some(value: used) } else { None() },
+fn choices_text(self: Vec[u64]) -> string { self.map(|c| c.to_text()).to_list().join(",") }
+test choices_text_puts_commas_between_choices {
+  [3, 0, 12].to_vec().choices_text() == "3,0,12" and [].to_vec().choices_text() == ""
+}
+
+fn try_all(self: &mut Shrunk, shrinking: Shrinking, candidates: List[Vec[u64]]) -> Option[i64] {
+  let mut fresh: List[Vec[u64]] = [];
+  let mut places: List[i64] = [];
+  let mut place = 0;
+  for candidate in candidates {
+    let used = region { (shrinking.used_by)(candidate) };
+    let text = used.choices_text();
+    if used.is_simpler(self.best) and not self.tried.contains(text) {
+      self.tried = self.tried.with_entry(text, true);
+      fresh = Cons(head: used, tail: fresh);
+      places = Cons(head: place, tail: places);
+    }
+    place = place + 1;
+  }
+  let in_order = fresh.reverse();
+  let found = if in_order == [] { None() } else { (shrinking.first_failing)(in_order) };
+  match found {
+    Some(index) => {
+      self.best = in_order.to_vec().at(index);
+      Some(value: places.reverse().to_vec().at(index))
+    },
     None() => None()
   }
 }
-test simpler_failure_needs_a_failure_that_is_simpler {
-  let best: Vec[u64] = [5, 5].to_vec();
-  simpler_failure(best, [5].to_vec(), |tried| Some(value: tried)) == Some(value: [5].to_vec())
-    and simpler_failure(best, [5].to_vec(), |_| None()) == None()
-    and simpler_failure(best, [6, 5].to_vec(), |tried| Some(value: tried)) == None()
+test try_all_takes_the_first_simpler_failure_and_skips_what_was_tried {
+  let shrinking = Shrinking(used_by: |c| c, pieces_of: |_| [].to_vec(), first_failing: |all| all.index_where(|c| c.at(0) > 4));
+  let mut shrunk = Shrunk(best: [9].to_vec(), tried: empty_map());
+  let first = shrunk.try_all(shrinking, [[9].to_vec(), [3].to_vec(), [7].to_vec(), [5].to_vec()]);
+  let again = shrunk.try_all(shrinking, [[3].to_vec()]);
+  first == Some(value: 2) and again == None() and shrunk.best == [7].to_vec()
 }
 
-fn with_parts_left_out(first: Vec[u64], size: i64, fails_with: fn(Vec[u64]) -> Option[Vec[u64]]) -> Vec[u64] {
+fn index_where[T](self: List[T], holds: fn(T) -> bool) -> Option[i64] {
+  let mut index = 0;
+  let mut found = None();
+  for item in self {
+    if holds(item) { found = Some(value: index); break; }
+    index = index + 1;
+  }
+  found
+}
+test index_where_gives_the_first_place { [1, 5, 7].index_where(|n| n > 4) == Some(value: 1) and [1].index_where(|n| n > 4) == None() }
+
+fn leave_out_parts(self: Shrunk, shrinking: Shrinking, size: i64) -> Shrunk {
+  let mut shrunk = self;
   let step = if size > smallest_steady_part { size } else { 1 };
-  let mut best = first;
-  let mut at = best.len() - size;
+  let mut at = shrunk.best.len() - size;
   while at >= 0 {
-    match simpler_failure(best, best.without_part(at, size), fails_with) {
-      Some(simpler) => {
-        best = simpler;
-        if at > best.len() - size { at = best.len() - size; }
+    let mut candidates: List[Vec[u64]] = [];
+    let mut next = at;
+    for _ in 0..tried_together {
+      if next < 0 { break; }
+      candidates = Cons(head: shrunk.best.without_part(next, size), tail: candidates);
+      next = next - step;
+    }
+    match region { shrunk.try_all(shrinking, candidates.reverse()) } {
+      Some(place) => {
+        at = at - place * step;
+        if at > shrunk.best.len() - size { at = shrunk.best.len() - size; }
       },
-      None() => { at = at - step; }
+      None() => { at = next; }
     }
   }
-  best
+  shrunk
 }
-test with_parts_left_out_keeps_only_what_the_failure_needs {
-  let needs_seven: fn(Vec[u64]) -> Option[Vec[u64]] = |tried| if tried.any(|c| c == 7) { Some(value: tried) } else { None() };
-  with_parts_left_out([1, 7, 2, 3].to_vec(), 1, needs_seven) == [7].to_vec()
+test leave_out_parts_keeps_only_what_the_failure_needs {
+  let shrinking = Shrinking(used_by: |c| c, pieces_of: |_| [].to_vec(), first_failing: |all| all.index_where(|tried| tried.any(|c| c == 7)));
+  Shrunk(best: [1, 7, 2, 3].to_vec(), tried: empty_map()).leave_out_parts(shrinking, 1).best == [7].to_vec()
 }
 
-fn with_smaller_choices(first: Vec[u64], fails_with: fn(Vec[u64]) -> Option[Vec[u64]]) -> Vec[u64] {
-  let mut best = first;
+fn leave_out_pieces(self: Shrunk, shrinking: Shrinking) -> Shrunk {
+  let mut shrunk = self;
+  let mut from = 0;
+  let mut pieces = region { (shrinking.pieces_of)(shrunk.best).sort_by(|p| 0 - p.size) };
+  while from < pieces.len() {
+    let end = if from + tried_together < pieces.len() { from + tried_together } else { pieces.len() };
+    let best = shrunk.best;
+    let candidates = pieces.slice(from, end).map(|p| best.without_part(p.start, p.size)).to_list();
+    match region { shrunk.try_all(shrinking, candidates) } {
+      Some(place) => {
+        from = from + place;
+        pieces = region { (shrinking.pieces_of)(shrunk.best).sort_by(|p| 0 - p.size) };
+      },
+      None() => { from = end; }
+    }
+  }
+  shrunk
+}
+test leave_out_pieces_takes_whole_pieces_out {
+  let shrinking = Shrinking(used_by: |c| c, pieces_of: |c| if c.len() == 5 { [Piece(start: 0, size: 1), Piece(start: 1, size: 3)].to_vec() } else { [].to_vec() },
+    first_failing: |all| all.index_where(|tried| tried.any(|c| c == 9)));
+  Shrunk(best: [9, 1, 2, 3, 9].to_vec(), tried: empty_map()).leave_out_pieces(shrinking).best == [9, 9].to_vec()
+}
+
+fn values_between(low: u64, high: u64) -> List[u64] {
+  let count = u64(tried_together);
+  let mut values: List[u64] = [];
+  for i in 0..count {
+    let value = low + (high - low) / count * i + (high - low) % count * i / count;
+    if values.first_where(|_| true) != Some(value: value) { values = Cons(head: value, tail: values); }
+  }
+  values.reverse()
+}
+test values_between_spreads_over_the_range_and_starts_with_the_lowest {
+  values_between(3, 5) == [3, 4] and values_between(0, 1600).to_vec().at(1) == 100 and values_between(0, 1600).len() == 16
+}
+
+fn lower_choices(self: Shrunk, shrinking: Shrinking) -> Shrunk {
+  let mut shrunk = self;
   let mut i = 0;
-  while i < best.len() {
-    let mut holds_below: u64 = 0;
-    while i < best.len() and best.at(i) > holds_below {
-      let middle = holds_below + (best.at(i) - holds_below) / 2;
-      match simpler_failure(best, best.with_at(i, middle), fails_with) {
-        Some(simpler) => { best = simpler; },
-        None() => { holds_below = middle + 1; }
+  while i < shrunk.best.len() {
+    let mut low: u64 = 0;
+    while i < shrunk.best.len() and shrunk.best.at(i) > low {
+      let best = shrunk.best;
+      let place = i;
+      let values = values_between(low, best.at(i)).to_vec();
+      match region { shrunk.try_all(shrinking, values.map(|v| best.with_at(place, v)).to_list()) } {
+        Some(first) => { if first > 0 { low = values.at(first - 1) + 1; } },
+        None() => { low = values.at(values.len() - 1) + 1; }
       }
     }
     i = i + 1;
   }
-  best
+  shrunk
 }
-test with_smaller_choices_finds_the_smallest_that_fails {
-  let from_fifty: fn(Vec[u64]) -> Option[Vec[u64]] = |tried| if tried.at(1) >= 50 { Some(value: tried) } else { None() };
-  with_smaller_choices([8, 1_000_000].to_vec(), from_fifty) == [0, 50].to_vec()
+test lower_choices_finds_the_smallest_that_fails {
+  let shrinking = Shrinking(used_by: |c| c, pieces_of: |_| [].to_vec(), first_failing: |all| all.index_where(|tried| tried.at(1) >= 50));
+  Shrunk(best: [8, 1_000_000].to_vec(), tried: empty_map()).lower_choices(shrinking).best == [0, 50].to_vec()
 }
 
-pub fn simplest_failure(first: Vec[u64], fails_with: fn(Vec[u64]) -> Option[Vec[u64]]) -> Vec[u64] {
-  let mut best = first;
+fn next_size(size: i64) -> i64 { if size > smallest_steady_part * 2 { size / 2 } else if size > smallest_steady_part { smallest_steady_part } else { size - 1 } }
+test next_size_halves_large_parts_and_takes_every_small_size {
+  next_size(40) == 20 and next_size(20) == 10 and next_size(10) == 8 and next_size(8) == 7 and next_size(1) == 0
+}
+
+pub fn simplest_failure(first: Vec[u64], shrinking: Shrinking) -> Vec[u64] {
+  let mut shrunk = Shrunk(best: first, tried: empty_map());
   let mut changed = true;
   while changed {
-    let before = best;
-    let mut size = best.len();
+    let before = shrunk.best;
+    shrunk = shrunk.leave_out_pieces(shrinking);
+    let mut size = shrunk.best.len();
     while size > 0 {
-      best = with_parts_left_out(best, size, fails_with);
-      size = size / 2;
+      shrunk = shrunk.leave_out_parts(shrinking, size);
+      size = next_size(size);
     }
-    best = with_smaller_choices(best, fails_with);
-    changed = best != before;
+    shrunk = shrunk.lower_choices(shrinking);
+    changed = shrunk.best != before;
   }
-  best
+  shrunk.best
 }
 test simplest_failure_shrinks_a_list_to_the_one_item_that_fails {
   let numbers: fn(&mut Random) -> Vec[i64] = |r| r.vec_of(20, |s| s.number(0, 1000));
-  let fails_with: fn(Vec[u64]) -> Option[Vec[u64]] = |tried| {
-    let mut random = replaying(tried);
-    if numbers(&mut random).any(|n| n >= 50) { Some(value: random.choices_made()) } else { None() }
-  };
-  simplest_failure([3, 900, 2, 20, 9, 77, 1, 400, 0].to_vec(), fails_with) == [1, 50, 0].to_vec()
+  let shrinking = Shrinking(used_by: |tried| { let mut random = replaying(tried); numbers(&mut random); random.choices_made() },
+    pieces_of: |tried| { let mut random = replaying(tried); numbers(&mut random); random.pieces_made() },
+    first_failing: |all| all.index_where(|tried| { let mut random = replaying(tried); numbers(&mut random).any(|n| n >= 50) }));
+  simplest_failure([3, 900, 2, 20, 9, 77, 1, 400, 0].to_vec(), shrinking) == [1, 50, 0].to_vec()
 }

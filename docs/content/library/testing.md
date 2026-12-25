@@ -57,11 +57,13 @@ sort keeps every item held for 1000 tries from seed 1
 | `random.chance(part, whole)` | `bool` | `true` in `part` of `whole` cases. |
 | `random.one_of(items: Vec[T])` | `T` | One of the items. |
 | `random.vec_of(most, make)` | `Vec[T]` | At most `most` items, each from `make`. |
+| `random.place()` and `random.piece_from(start)` | `i64` and `()` | Say that the choices since `start` belong together, as one statement of a program does, so shrinking can leave them out at once. `vec_of` does this for each item. |
 | `random.choice(most: u64)` | `u64` | A number from 0 to `most`, which the functions above are built on. |
 
 A failure is shrunk to the simplest input that still fails, and is reported on standard error.
 
 ```text
+no number is above 900 failed at try 4 of seed 1, and its input is now made simpler
 no number is above 900
   input: Vec[901]
   the check is false, found by try 4 of seed 1
@@ -71,5 +73,6 @@ no number is above 900
 - **Seeds.** The same seed gives the same inputs on every computer and OS. A program uses seed 1 unless it is given another, as in `qdx run fuzz/sort -- --seed 7`. `--tries` changes how many inputs are made.
 - **What fails.** A check that is `false`, one that stops the program, and one that runs for more than 10 seconds. The tries run in a process of their own, so a check that stops does not end the fuzzer. That process writes nothing to standard output.
 - **Shrinking.** `Random` keeps every number it gave. Shrinking takes numbers out or makes them smaller, and calls `make` again with what is left, so an input is always one that `make` can give. A smaller number is simpler, so write the simplest option first in `one_of`. `number` counts away from the end of its range nearest to 0, and `chance` is simplest when `false`.
+- **Every core is used** once something has failed. The simplest input is the same however many there are, since the first failure in a fixed order is taken.
 - **`make` depends only on `random`.** An input that also depends on a clock or a file could not be made again.
 - **Several fuzzers** can stand in one `main`, whose result is then the sum of theirs. `--repeat <choices> <name>` repeats one of them.
