@@ -230,6 +230,12 @@ A copy of the compiler had the functions above and six of the walks in `compiler
 | Does the compiler still give the same result? | Yes. It built itself to the same bytes twice, and built the unconverted source to the same bytes as before |
 | Does the new form take longer to compile? | Not measurably, for six walks |
 | Does a walk that treats several types in its own way fit? | `names_bound` does, with a function for each of these types |
+| Can a macro look inside a closure? | Yes, in an `impl` for `Function`. Comparing, ordering, hashing, showing, saving and loading in `std/function` ran as macros and gave the same output as before |
+| What if a macro makes a new closure of the type it looks inside? | It works. The compiler sees the new closure after macros have run and goes round again |
+
+In an `impl` for `Function`, a function type has one case for each closure that can reach the call, with the values it holds as fields, and a last case for functions that hold nothing. The compiler already gathers these closures before macros run. The number of such a case is known only when the program is finished, so a macro gets it as code from `c.number()`.
+
+Comparing two lists of closures ran 4.7% more instructions than before, since the macro tests the case of the second value again after both numbers were found equal. That has to be gone before `std/function` moves.
 
 ## With ownership
 
@@ -620,7 +626,6 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 ## Open
 
 - **Pieces inside closures.** A closure in a `code` block cannot take in a piece that names a variable of the program, as `|x| x * $n` does with `code { n }`. The closure would have to hold the variable, whose type the evaluator does not know. Binding the piece first works, as in `let by = $n;` before the closure.
-- **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. A function type could have a case for each closure of the program, with the values it holds as fields. A macro that asks for them would wait until all closures are known, and one that then makes a new closure of the same type would be refused. This has to be tried before anything is converted.
 - **Tuples.** No `impl` can be written for tuples of every size, so they need a rule of their own. `format` depends on it, since the values of a template arrive as a tuple.
 - **Defaults an `impl` takes.** An `impl` that leaves out a function takes the default without saying so. A stricter rule would make it name each default it takes.
 - **Other traits in a default body.** The body of `display` calls `show`, which `derived needs Show` allows today. How a trait says this without `derived` is not decided.
@@ -640,7 +645,7 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (Built.) If one of them needs something this document does not have, the design is changed before the next.
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one. (Built.)
 7. **Removing `derived`,** in parts that each end as a step does.
-   1. A trial of macros that look inside closures, and answers to the open questions on tuples and default bodies.
+   1. Answers to the open questions on tuples and default bodies.
    2. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions.
    3. The 115 walks of `compiler/` as ordinary functions.
    4. Default bodies, and an `impl` for each type that uses a trait.
