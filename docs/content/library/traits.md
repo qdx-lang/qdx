@@ -128,11 +128,15 @@ fn main() -> i64 {
 [Some(value: Point(x: 1, y: -2)), None()] "tab\t"
 ```
 
-The trait `Display` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For a `string` and a `char` that is the text itself, and for every other type, `bytes` included, it is what `show` gives, unless the type has an `impl` of its own.
+The trait `Display` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For a `string` and a `char` that is the text itself, and for every other type, `bytes` included, it is what `show` gives, unless the type's `impl` says otherwise. It asks for `Show`, and every function has a default body.
 
 ```text
-pub trait Display {
-  fn display(self) -> string derived { ... }
+pub trait Display: Show {
+  fn display(self) -> string { self.show() }
+
+  const fn spelling() -> string { ... }
+
+  fn spell(self, how: i64, upper: bool) -> string { ... }
 }
 ```
 
@@ -150,7 +154,9 @@ fn main() -> i64 { print("{} {:?}", Version(major: 1, minor: 4), Version(major: 
 v1.4 Version(major: 1, minor: 4)
 ```
 
-The trait `Format` fills a template from the fields of a value, with `values.fill(template, ending)`. Every tuple whose items can fill a hole has it, which is how `print` takes any number of values. The trait `Spell` writes numbers for the options of a hole. `spelling[T]()` says whether `T` is a `"whole number"`, a `"float"` or `"text"`, and `spell` writes a whole number in a base or a float with a number of digits. A program's own types have it derived as text.
+The other two functions serve the options of a hole. `spelling[T]()` says whether `T` is a `"whole number"`, a `"float"` or `"text"`, and is `"text"` by default. `spell` writes a whole number in a base or a float with a number of digits, and only number types need it.
+
+`values.fill(template, ending)` fills a template from the fields of a value, each of which needs `Display`. `print` calls it on the tuple of its arguments, which is how it takes any number of values.
 
 ## Encoding
 

@@ -12,7 +12,7 @@ record Place { x: i64, y: i64 }
 #[derive(ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
 union Rank { Novice(), #[rename = "grand-master"] GrandMaster() }
 
-#[derive(ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
+#[derive(Display, ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
 record Player { name: string, best: f64, rank: Rank, team: Option[string], past: List[Place] }
 
 fn main() -> i64 {

@@ -23,6 +23,7 @@ Standard output is in `std/fmt/print.qdx`, and stopping a program in `std/runtim
 A template is text with a hole for each value. `{}` takes the next value after the template, and `{name}` the variable or constant of that name where the call is. A hole writes its value as a reader wants it, so text goes in as it is. `{:?}` and `{name:?}` write it with `show`, as it would be written in source. `{{` and `}}` write a brace.
 
 ```qdx
+#[derive(Display)]
 record Point { x: i64, y: i64 }
 
 fn main() -> i64 {
@@ -78,10 +79,10 @@ fn main() -> i64 { print("{} and {}", 1) }
 this template has 2 holes but the call gives 1 value
 ```
 
-Every type with `Show` can fill a hole. A type chooses what `{}` writes with an `impl` of [`Display`]({{< relref "/library/traits#showing" >}}). A function of a program's own takes a template with a [`template` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}), and fills it with `values.fill(text, "")`, as `format` does:
+Every type with [`Display`]({{< relref "/library/traits#showing" >}}) can fill a hole. A record or a union gets it from `#[derive(Show, Display)]`, and then `{}` writes what `show` gives. An `impl` of `Display` chooses another text. A function of a program's own takes a template with a [`template` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}), and fills it with `values.fill(text, "")`, as `format` does:
 
 ```qdx
-fn warn[T: Format](template text: string, ..values: T) -> i64 using (io) {
+fn warn[T](template text: string, ..values: T) -> i64 using (io) {
   print("warning: {}", values.fill(text, ""))
 }
 
