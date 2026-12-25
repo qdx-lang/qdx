@@ -424,7 +424,7 @@ fn main() -> i64 { print("{}", first_gap([4, -1, 7, 0, 9].to_vec())); 0 }
 - **Memory.** What a round makes stays until the function or the [`region`]({{< relref "/language/regions" >}}) around it ends. A `region` in the block gives it back each round.
 - **While compiling** a loop runs as well, in a `const fn` and in a macro.
 
-A loop takes as many instructions as a function that calls itself. Use a loop to repeat, and a function that calls itself to follow data that holds more of itself, such as a tree. `map`, `filter` and `fold` say more than either when they fit.
+A round of a loop takes as many instructions as a function that calls itself. Use a loop to repeat, and a function that calls itself to follow data that holds more of itself, such as a tree. `map`, `filter` and `fold` say more than either when they fit.
 
 ### Calls that repeat
 

@@ -193,7 +193,7 @@ fn try_into(self: Expr@compiler/check/checked, ret: Ty@compiler/source) -> Expr@
   }
 }
 
-fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, body: Block@compiler/check/checked, next: Block@compiler/check/checked, reads: List[NamedType@compiler/check/checked]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, body: Block@compiler/check/checked, next: Block@compiler/check/checked, reads: List[NamedType@compiler/check/checked], later: OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
   let number = loops_made;
   loops_made = number + 1;
   let name = self.name ++ loop_mark ++ number.to_text();
@@ -201,13 +201,14 @@ fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond:
   let whole = Expr@compiler/check/checked(at: at, kind: KBlock(body: Block@compiler/check/checked(stmts: [SRun(value: cond), SRun(value: Expr@compiler/check/checked(at: at, kind: KBlock(body: body, made: TTuple(items: []))))],
     result: Expr@compiler/check/checked(at: at, kind: KBlock(body: next, made: TTuple(items: [])))), made: TTuple(items: [])));
   let set = whole.names_assigned(empty_ordered_map@std/collections/ordered_map());
+  let handed_back = reads.filter(|v| set.contains(v.name) and later.contains(v.name)).map(|v| v.name);
   let nothing_type = TTuple@compiler/source(items: []);
   let shape = whole.first_try();
   let ret = match shape {
     None() => nothing_type,
     Some(found) => TUnion(name: found.ret_union, args: if found.has_error { [nothing_type, found.error_type] } else { [nothing_type] })
   };
-  let passed: fn(string, NamedType@compiler/check/checked) -> Expr@compiler/check/checked = |named, r| Expr@compiler/check/checked(at: at, kind: if set.contains(r.name) { KMutArg(name: named, is_ambient: false, type: r.type) } else { KVar(name: named) });
+  let passed: fn(string, NamedType@compiler/check/checked) -> Expr@compiler/check/checked = |named, r| Expr@compiler/check/checked(at: at, kind: if handed_back.contains(r.name) { KMutArg(name: named, is_ambient: false, type: r.type) } else { KVar(name: named) });
   let again = Expr@compiler/check/checked(at: at, kind: KCall(name: name, type_args: [], args: reads.map(|r| passed(fresh.name_inside(r.name), r))));
   let ended = match shape {
     None() => nothing(at),
@@ -217,7 +218,7 @@ fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond:
   let exits = Leaving(leave: ended, again: once_more, ret: ret);
   let round = Expr@compiler/check/checked(at: at, kind: KIf(cond: cond.rename_outside(fresh), then_block: body.rename_outside(fresh).go_through(exits, once_more), else_block: ended.only(), made: ret));
   let made = Func@compiler/check/checked(name: name, params: reads.map(|r| fresh.name_inside(r.name)), param_types: reads.map(|r| r.type),
-    modes: if set.entries() == [] { [] } else { reads.map(|r| if set.contains(r.name) { ModeMut() } else { ModeValue() }) }, ret: ret, bindings: self.bindings,
+    modes: if handed_back == [] { [] } else { reads.map(|r| if handed_back.contains(r.name) { ModeMut() } else { ModeValue() }) }, ret: ret, bindings: self.bindings,
     assigned_types: reads.fold(self.assigned_types, |all, r| all.with_entry(fresh.name_inside(r.name), r.type)).with_entry(left_mark, t_i64@compiler/source()),
     body: (if shape == None() { round } else { round.try_into(ret) }).only(), is_const: false);
   loop_funcs = Cons(head: made, tail: loop_funcs);
@@ -232,9 +233,19 @@ fn failing_case(self: TryShape@compiler/check/checked) -> i64 { self.err_index }
 
 fn as_stmts(self: Block@compiler/check/checked) -> List[Stmt@compiler/check/checked] { self.stmts ++ [SRun(value: self.result)] }
 
+fn names_used(self: Expr@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  match self.kind {
+    KVar(name) => found.with_entry(name, true),
+    KMutArg(name, is_ambient, _) => if is_ambient { found } else { found.with_entry(name, true) },
+    others => self.kind.fold_parts[Expr@compiler/check/checked](found, |so_far, e| e.names_used(so_far))
+  }
+}
+
+fn block_uses(self: Block@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] { self.fold_parts[Expr@compiler/check/checked](found, |so_far, e| e.names_used(so_far)) }
+
 trait LoopsReplaced {
-  fn replace_loops(self, f: Func@compiler/check/checked) -> self using (loop_funcs, loops_made) {
-    $(map_holding[Expr@compiler/check/checked](code { self }, fn[F: LoopsReplaced]|part| code { $part.replace_loops(f) }))
+  fn replace_loops(self, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> self using (loop_funcs, loops_made) {
+    $(map_holding[Expr@compiler/check/checked](code { self }, fn[F: LoopsReplaced]|part| code { $part.replace_loops(f, later) }))
   }
 }
 
@@ -250,17 +261,45 @@ impl LoopsReplaced for TryShape@compiler/check/checked {}
 
 impl LoopsReplaced for Arm@compiler/check/checked {}
 
-impl LoopsReplaced for Stmt@compiler/check/checked {}
-
-impl LoopsReplaced for Block@compiler/check/checked {}
-
 impl[T: LoopsReplaced] LoopsReplaced for List[T] {}
 
+impl LoopsReplaced for Block@compiler/check/checked {
+  fn replace_loops(self: Block@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
+    self.stmts.replace_in_stmts(f, later, [], self.result)
+  }
+}
+
+fn replace_in_stmt(self: Stmt@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Stmt@compiler/check/checked using (loop_funcs, loops_made) {
+  match self {
+    SBind(name, value) => SBind@compiler/check/checked(name: name, value: value.replace_loops(f, later)),
+    SRun(value) => SRun@compiler/check/checked(value: value.replace_loops(f, later))
+  }
+}
+
+fn replace_in_stmts(self: List[Stmt@compiler/check/checked], f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool], done: List[Stmt@compiler/check/checked], result: Expr@compiler/check/checked) -> Block@compiler/check/checked {
+  match self {
+    Nil() => Block@compiler/check/checked(stmts: done.reverse(), result: result.replace_loops(f, later)),
+    Cons(head, tail) => {
+      let after = Block@compiler/check/checked(stmts: tail, result: result).block_uses(later);
+      tail.replace_in_stmts(f, later, Cons(head: head.replace_in_stmt(f, after), tail: done), result)
+    }
+  }
+}
+
 impl LoopsReplaced for Expr@compiler/check/checked {
-  fn replace_loops(self: Expr@compiler/check/checked, f: Func@compiler/check/checked) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+  fn replace_loops(self: Expr@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
     match self.kind {
-      KLoop(cond, body, next, reads) => f.as_function(self.at, cond.replace_loops(f), body.replace_loops(f), next.replace_loops(f), reads),
-      others => self.with_kind(self.kind.replace_loops(f))
+      KLoop(cond, body, next, reads) => {
+        let again = self.names_used(later);
+        f.as_function(self.at, cond.replace_loops(f, again), body.replace_loops(f, again), next.replace_loops(f, again), reads, later)
+      },
+      KIf(cond, then_block, else_block, made) => self.with_kind(KIf(cond: cond.replace_loops(f, else_block.block_uses(then_block.block_uses(later))),
+        then_block: then_block.replace_loops(f, later), else_block: else_block.replace_loops(f, later), made: made)),
+      KSwitch(scrutinee, arms, of, made) => self.with_kind(KSwitch(scrutinee: scrutinee.replace_loops(f, self.names_used(later)),
+        arms: arms.replace_loops(f, later), of: of, made: made)),
+      KBlock(body, made) => self.with_kind(KBlock(body: body.replace_loops(f, later), made: made)),
+      KRegion(body, kept) => self.with_kind(KRegion(body: body.replace_loops(f, later), kept: kept)),
+      others => self.with_kind(self.kind.replace_loops(f, self.names_used(later)))
     }
   }
 }
@@ -272,9 +311,22 @@ fn holds_loop(self: Expr@compiler/check/checked) -> bool {
   }
 }
 
+fn names_handed_back(self: Func@compiler/check/checked, params: List[string], modes: List[ParamMode@compiler/source]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  match params {
+    Nil() => empty_ordered_map@std/collections/ordered_map(),
+    Cons(name, others) => match modes {
+      Nil() => empty_ordered_map@std/collections/ordered_map(),
+      Cons(mode, more) => {
+        let rest = self.names_handed_back(others, more);
+        if mode == ModeMut() { rest.with_entry(name, true) } else { rest }
+      }
+    }
+  }
+}
+
 fn with_loops_apart(self: Func@compiler/check/checked) -> List[Func@compiler/check/checked] {
   with mut loop_funcs = [], mut loops_made = 0 {
-    let body = self.body.replace_loops(self);
+    let body = self.body.replace_loops(self, self.names_handed_back(self.params, self.modes));
     let changed = { let mut updated = self; updated.body = body; updated };
     Cons(head: changed, tail: loop_funcs)
   }

@@ -1,0 +1,107 @@
+fn leaves_registers(self: Value@compiler/ir/tree) -> bool {
+  match self.kind {
+    VCall(..) | VCallIndirect(..) | VRegion(..) => true,
+    others => self.kind.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.leaves_registers())
+  }
+}
+
+fn value_in(self: Step@compiler/ir/tree) -> Value@compiler/ir/tree { match self { StLet(_, _, value) | StRun(value) | StFields(_, _, value) => value } }
+
+fn only_name(left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree) -> Option[string] {
+  match left.kind {
+    AVar(name) => match right.kind {
+      AInt(_) => Some(value: name),
+      ABool(_) | ABytes(_) | AVar(_) | AFn(_) => None()
+    },
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
+  }
+}
+
+fn stepped_name(self: Step@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Option[string] {
+  match self {
+    StLet(made, _, value) => match value.kind {
+      VBinary(op, _, left, right) => {
+        let name = only_name(left, right)?;
+        if (op == ArithAdd() or op == ArithSub()) and once.is_set@compiler/ir/tree(made) and once.is_set@compiler/ir/tree(name) { Some(value: name) } else { None() }
+      },
+      VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+        | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+    },
+    StRun(_) | StFields(..) => None()
+  }
+}
+
+fn steps_to_pass(self: List[Step@compiler/ir/tree], name: string, passed: i64, found: i64) -> i64 {
+  match self {
+    Nil() => found,
+    Cons(head, tail) => {
+      let now = if head.value_in().leaves_registers() { passed + 1 } else { found };
+      if head.names_bound@compiler/ir/tree([]).contains(name) { found }
+      else if head.value_in().mentions@compiler/ir/tree(name) { now }
+      else { tail.steps_to_pass(name, passed + 1, now) }
+    }
+  }
+}
+
+fn put_before(self: List[Step@compiler/ir/tree], step: Step@compiler/ir/tree, count: i64) -> List[Step@compiler/ir/tree] {
+  match self {
+    Nil() => [step],
+    Cons(head, tail) => if count == 0 { Cons(head: step, tail: self) } else { Cons(head: head, tail: tail.put_before(step, count - 1)) }
+  }
+}
+
+fn step_each_early(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], done: List[Step@compiler/ir/tree]) -> List[Step@compiler/ir/tree] {
+  match self {
+    Nil() => done.reverse(),
+    Cons(head, tail) => tail.step_each_early(result, once, match head.stepped_name(once) {
+      Some(name) => if tail.mentions_before@compiler/ir/tree(result, name) { Cons(head: head, tail: done) } else { done.put_before(head, done.steps_to_pass(name, 0, 0)) },
+      None() => Cons(head: head, tail: done)
+    })
+  }
+}
+test a_step_from_a_value_read_for_the_last_time_comes_before_the_call {
+  let once = empty_ordered_map@std/collections/ordered_map[string, bool]().with_entry("i", true).with_entry("n", true).with_entry("t", true);
+  sample_steps().step_each_early(sample_result("t"), once, []).fold([], |names, s| s.names_bound@compiler/ir/tree(names)).reverse() == ["n", "t"]
+    and sample_steps().step_each_early(sample_result("i"), once, []) == sample_steps()
+}
+
+const sample_at: Pos@compiler/source = Pos@compiler/source(file: "a.qdx", line: 1, col: 1)
+
+fn sample_name(name: string) -> Atom@compiler/ir/tree { Atom@compiler/ir/tree(at: sample_at, kind: AVar(name: name)) }
+
+fn sample_steps() -> List[Step@compiler/ir/tree] {
+  let bind: fn(string, ValueKind@compiler/ir/tree) -> Step@compiler/ir/tree = |name, kind| StLet(name: name, made: false, value: Value@compiler/ir/tree(at: sample_at, kind: kind));
+  [bind("t", VCall(name: "f", type_args: [], args: [sample_name("i")])),
+    bind("n", VBinary(op: ArithAdd(), kind: IkI64(), left: sample_name("i"), right: Atom@compiler/ir/tree(at: sample_at, kind: AInt(value: 1))))]
+}
+
+fn sample_result(last: string) -> Value@compiler/ir/tree { Value@compiler/ir/tree(at: sample_at, kind: VCall(name: "g", type_args: [], args: [sample_name("n"), sample_name(last)])) }
+
+trait StepsEarly {
+  fn step_early(self, once: OrderedMap@std/collections/ordered_map[string, bool]) -> self {
+    $(map_holding[Term@compiler/ir/tree](code { self }, fn[F: StepsEarly]|part| code { $part.step_early(once) }))
+  }
+}
+
+impl StepsEarly for Value@compiler/ir/tree {}
+
+impl StepsEarly for ValueKind@compiler/ir/tree {}
+
+impl StepsEarly for Step@compiler/ir/tree {}
+
+impl StepsEarly for IrArm@compiler/ir/tree {}
+
+impl[T: StepsEarly] StepsEarly for List[T] {}
+
+impl StepsEarly for Term@compiler/ir/tree {
+  fn step_early(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
+    let result = self.result.step_early(once);
+    Term@compiler/ir/tree(steps: self.steps.map(|s| s.step_early(once)).step_each_early(result, once, []), result: result)
+  }
+}
+
+pub fn with_steps_before_calls(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().map(|f| {
+    let mut updated = f; updated.body = f.body.step_early(f.names_bound_once()); updated
+  }))
+}
