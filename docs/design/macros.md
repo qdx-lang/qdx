@@ -231,6 +231,7 @@ impl Show for Point {}
 - **The body is ordinary code.** It has no keyword and can use a macro as any other code can.
 - **An `impl` that leaves a function out takes the default body**, as in Rust. A function the trait does not have is an error, so a misspelled name never takes a default by accident.
 - **A trait can ask for another**, as in `trait Display: Show`. Every type with `Display` then has `Show`, and a default body can call `show`. This replaces `needs`.
+- **A default body works with the trait's parameters at their defaults**, when all of them have one. `Equal[R = self]` can then compare two values of one type field by field, which it could not do for any `R`. An `impl` with other arguments, such as `impl Equal[i64] for Meters`, writes the function. This is the rule `derived` had.
 - **`equals`, `order` and `hash` are `const fn` in their traits**, and every `impl` follows. They depend only on the values they are given, and they run in the compiler for every type.
 - **Tuples have one `impl` in `std`**, as in `impl Show for Tuple {}`, which holds for tuples of every size. A tuple has the trait when all its items do. The compiler writes the `impl` out once for each size the program uses, as a generic `impl` over the items. A program can do the same for a trait of its own.
 - **A trait without an `impl` for the type is an error** where it is used.
