@@ -64,6 +64,7 @@ Start only after Stage 1 general-purpose opportunities are exhausted:
 5. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/mono/flow/flow.qdx`'s closed callee sets to lower 1 to 2 target `VCallIndirect` sites into direct `VCall` + inlining.
    - *Target:* `map`/`fold`/`sort_by` matching hand-written loops with no indirect-call overhead.
 6. **`P14`, unboxed and automatic SoA `Vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `Vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
+   - *Built on 25 December 2026, ahead of `B2`:* loops over whole numbers in a `Vec`, as the pass `compiler/ir/wide` on the present form. `vec/sum` takes 73% fewer instructions. Loops over floats, items of two sizes and loops that count down are still one item at a time.
     - *Target:* `vec/sum` from `~4` to `~1.5 insns/op` (~15 to 20 Gops/s, 3 to 4× faster than scalar C).
 7. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores with compile-time data-race freedom and freelists for each worker (designed in `parallelism.md`).
     - *Target:* `blake3` from `~2.0 GB/s` (1 core) to `10 to 15 GB/s` (multi-core RAM ceiling).

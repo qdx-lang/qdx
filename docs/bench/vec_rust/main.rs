@@ -28,13 +28,13 @@ fn main() {
     "records walk" => again(k, &|r| pwalk(bb(&pv), r)),
     "contains text" => again(k, &|r| if bb(&w).iter().any(|x| x == bb("nothing")) { 1 } else { r }),
     "copy and set all" => again(k, &|r| l(set_all(bb(&vec), r))),
-    "reverse" => again(k, &|_| l(bb(&vec).iter().rev().copied().collect::<Vec<i64>>())),
-    "slice half" => again(k, &|_| l(bb(&vec)[n as usize / 2..].to_vec())),
+    "reverse" => again(k, &|r| l(bb(&vec).iter().rev().copied().collect::<Vec<i64>>()) + r),
+    "slice half" => again(k, &|r| l(bb(&vec)[n as usize / 2..].to_vec()) + r),
     "contains number" => again(k, &|r| if bb(&vec).contains(&bb(-1 - (r & 1))) { 1 } else { r }),
     "equal" => again(k, &|r| if bb(&vec) == bb(&vec2) { r } else { 1 }),
     "bytes push" => again(k, &|_| l(push8(n))),
     "bytes walk" => again(k, &|r| walk8(bb(&v8), r)),
-    "sort" => again(k, &|_| { let mut m = bb(&mix).clone(); m.sort(); l(m) }),
+    "sort" => again(k, &|r| { let mut m = bb(&mix).clone(); m.sort(); l(m) + r }),
     _ => panic!("unknown") };
   println!("{o}");
 }
