@@ -213,7 +213,10 @@ impl Show for Point {}
 ```
 
 - **The body is ordinary code.** It has no keyword and can use a macro as any other code can.
-- **An `impl` that leaves the function out takes the default body.**
+- **An `impl` that leaves a function out takes the default body**, as in Rust. A function the trait does not have is an error, so a misspelled name never takes a default by accident.
+- **A trait can ask for another**, as in `trait Display: Show`. Every type with `Display` then has `Show`, and a default body can call `show`. This replaces `needs`.
+- **`equals`, `order` and `hash` are `const fn` in their traits**, and every `impl` follows. They depend only on the values they are given, and they run in the compiler for every type.
+- **Tuples have one `impl` in `std`**, as in `impl Show for Tuple {}`, which holds for tuples of every size. A tuple has the trait when all its items do. `Function` works the same way today.
 - **A trait without an `impl` for the type is an error** where it is used.
 - **A field without a trait the body needs is an error at the `impl`**, naming the field.
 - **`derived` goes away everywhere**, with `derived needs`, `const derived`, `others => derived` and derived functions outside traits. Functions that share a name for different types stay.
@@ -236,6 +239,17 @@ A copy of the compiler had the functions above and six of the walks in `compiler
 In an `impl` for `Function`, a function type has one case for each closure that can reach the call, with the values it holds as fields, and a last case for functions that hold nothing. The compiler already gathers these closures before macros run. The number of such a case is known only when the program is finished, so a macro gets it as code from `c.number()`.
 
 Comparing two lists of closures ran 4.7% more instructions than before, since the macro tests the case of the second value again after both numbers were found equal. That has to be gone before `std/function` moves.
+
+### The hash of a function
+
+Two functions are equal when their code has the same hash. The documentation says that this hash is the same in every build. On 25 December 2026 it was not. A function that compares closures, or that calls a stored generic one, got another hash when an unrelated closure was added to the program. The hash is taken after the compiler has written every closure of the program into such a function.
+
+- **The hash is taken before anything that depends on the whole program**, which is after macros have run and before closures are matched with their calls.
+- **A call of an `impl` for `Function` counts by the written body of that `impl`**, before its macros run, together with the functions this body calls. Counting it by its name is not enough. A change in the body would leave the hash of its callers the same, and `qdx test` would then keep an old result.
+- **A stored generic closure counts by its generic body**, so the name of the function around it does not matter.
+- **A macro can ask for the hash.** The compiler first finishes that function and every function it calls. One that needs its own hash is refused as "'itself' is needed to compile itself".
+
+This needs `std/function` written with macros, since the written body of an `impl` for `Function` has no closures in it only then. A trial compared 300 pairs of functions in macros and in the program and got the same answers. Hashing took no measurable time more, and the memory of a build grew by 7.5%, which is still to be lowered.
 
 ## With ownership
 
@@ -626,10 +640,6 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 ## Open
 
 - **Pieces inside closures.** A closure in a `code` block cannot take in a piece that names a variable of the program, as `|x| x * $n` does with `code { n }`. The closure would have to hold the variable, whose type the evaluator does not know. Binding the piece first works, as in `let by = $n;` before the closure.
-- **Tuples.** No `impl` can be written for tuples of every size, so they need a rule of their own. `format` depends on it, since the values of a template arrive as a tuple.
-- **Defaults an `impl` takes.** An `impl` that leaves out a function takes the default without saying so. A stricter rule would make it name each default it takes.
-- **Other traits in a default body.** The body of `display` calls `show`, which `derived needs Show` allows today. How a trait says this without `derived` is not decided.
-- **Default bodies in the compiler.** `equals` and `order` are `const derived`, so the evaluator can run them. How a default body says that is not decided.
 - **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
 - **Names.** `case`, `Field`, `Held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
 - **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
@@ -645,9 +655,9 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (Built.) If one of them needs something this document does not have, the design is changed before the next.
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one. (Built.)
 7. **Removing `derived`,** in parts that each end as a step does.
-   1. Answers to the open questions on tuples and default bodies.
-   2. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions.
-   3. The 115 walks of `compiler/` as ordinary functions.
+   1. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions.
+   2. The 115 walks of `compiler/` as ordinary functions.
+   3. `std/function` with macros, and the hash of a function as written above.
    4. Default bodies, and an `impl` for each type that uses a trait.
    5. Removing `derived`, the five forms and the built-ins they need.
 8. **Reading code,** when something needs it.
