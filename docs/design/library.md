@@ -110,13 +110,38 @@ Every bare collection name in the prelude is the **90%-case, cache-friendly defa
 
 | Bare default (in prelude) | Specialized variant (explicit `@std/collections/...`) |
 | --- | --- |
-| **`List[T]`** — contiguous growable array (what `Vec` is today) | **`linked_list[T]`** — algebraic `Nil()` / `Cons(head, tail)` |
+| **`Vec[T]`**, items side by side in one block that grows | **`LinkedList[T]`**, a chain of `Nil()` and `Cons(head, tail)` |
 | **`Map[K, V]`** — flat `IndexMap`-style hash map | **`OrderedMap[K, V]`** — persistent AVL tree |
 | **`set[K]`** *(future)* — hash set | **`ordered_set[K]`** *(future)* — persistent AVL tree set |
 
-#### Sequences: `List[T]` (contiguous) vs `linked_list[T]` (cons-list)
-- **Target model:** promote `Vec[T]` to `List[T]` (with `[1, 2, 3]` literals building it directly and `unique` optimizing in-place `.push()` / `.with_at()`), remove the redundant `Vec` name, and move the algebraic `Nil()`/`Cons(...)` union to `linked_list@std/collections/linked_list`.
-- **Sequencing:** unlike `Map` (which is already `opaque`), `compiler/` currently has hundreds of `match xs { Nil() => ..., Cons(h, t) => ... }` sites on `List[T]`. Promoting `Vec` → `List` is therefore sequenced as **Track 2** (paired with clean iteration over contiguous `List`, see `docs/design/loops.md`) so it does not block the immediate prelude + `unique` + hash `Map` wins in Track 1.
+#### Sequences: `Vec[T]` and `LinkedList[T]`
+
+Decided 25 December 2026. It replaces the plan to give the name `List` to what `Vec` is.
+
+- **`Vec[T]` is the everyday type,** and `[1, 2, 3]` makes one. The chain moves to `LinkedList@std/collections/linked_list`, for the few programs that need it. The name `List` goes away, so nobody takes the slow one by accident.
+- **Why `Vec`.** Ownership takes `Box`, `Rc`, `Arc` and `Send` from Rust, and people and agents who know those expect `Vec` beside them. The two types also exist side by side today, so code moves from one to the other a file at a time. A `List` that changed its meaning would change 5,300 places at once.
+- **Why before the representation of `O1`.** A record holds its fields inline, so one with a chain in it would hold the whole first item (`ownership.md`, The audit).
+
+A `Vec` is taken apart from the front with a pattern.
+
+```text
+fn sum(items: Vec[i64], total: i64) -> i64 {
+  match items {
+    [] => total,
+    [first, ..rest] => sum(rest, total + first)
+  }
+}
+```
+
+- **`rest` copies no item.** It is the same block, seen from one item later. Under `O1` it is a borrowed `&[T]`, and `items` is lent for as long as `rest` is used.
+- **Recursion stays the way to repeat,** so this does not wait for `loops.md`.
+- **Building** changes more than walking. Putting an item at the front of a `Vec` moves all the others, so code that collects at the front and reverses at the end becomes a `push` at the end.
+
+| In `compiler/`, `std/` and `tasks/` on 25 December 2026 | Places |
+| --- | --- |
+| Take a list apart with `Cons(first, rest) =>` | about 1,700 |
+| Make one from the front with `Cons(head: ...)` | about 1,100 |
+| Turn one around with `.reverse()` | about 220 |
 
 #### Maps (two-model strategy)
 
@@ -211,7 +236,9 @@ Checking the rest of the library for the same "specialized/slow type owning a ba
 6. **Reorganize `core/` and `std/` subdirectories**:
    - Move flat `core/*.qdx` and `std/*.qdx` files into structured subdirectories backed by the unified trigger-based prelude, and update `docs/content/library/`.
 
-### Track 2 — Unify `Vec` → `List` and move cons-list to `linked_list`
-7. **Promote contiguous `Vec[T]` to bare `List[T]`**:
-   - Move the existing cons-list (`Nil()`/`Cons(...)`) to `std/collections/linked_list` (`linked_list[T]`, explicitly addressed).
-   - Promote `Vec[T]` to `List[T]` with `[1, 2, 3]` literal lowering and clean iteration (paired with `docs/design/loops.md`), removing the redundant `Vec` name.
+### Track 2, `Vec` everywhere
+
+7. **A trial.** `[first, ..rest]` in a copy of the compiler, with walking, building and taking apart measured against `List` on short and long lists. How `rest` is held before `O1` is settled there.
+8. **The pattern** in the language, with `Vec` literals where a `Vec` is expected.
+9. **Moving the code,** a directory at a time, each step measured as Track 1 was.
+10. **The end.** `[1, 2, 3]` makes a `Vec` everywhere, the chain moves to `std/collections/linked_list`, and `List` is gone.
