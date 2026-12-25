@@ -290,23 +290,34 @@ fn reorder(self: List[Staged], result_reads: List[string], o: Ordering) -> List[
   }
 }
 
-fn put_in_order(self: Term@compiler/ir/tree, o: Ordering, f: Facts) -> Part[Term@compiler/ir/tree, Facts] {
-  let result = self.result.put_in_order(o, Facts(reads: [], quiet: true));
-  let result_reads = result.state.reads.reverse();
-  let steps = self.steps.stage_steps(o).reorder(result_reads, o);
-  Part(value: Term@compiler/ir/tree(steps: steps.map(|s| s.step), result: result.value),
-    state: Facts(reads: result.state.reads ++ steps.note(f.reads), quiet: f.quiet and result.state.quiet and steps.all(|s| s.quiet)))
+trait PutInOrder {
+  fn put_in_order(self, o: Ordering, f: Facts) -> Part[self, Facts] {
+    $(map_holding_with[Atom@compiler/ir/tree](code { self }, code { f }, fn[F: PutInOrder]|state, part| code { $part.put_in_order(o, $state) }))
+  }
 }
 
-fn put_in_order(self: Atom@compiler/ir/tree, o: Ordering, f: Facts) -> Part[Atom@compiler/ir/tree, Facts] {
-  Part(value: self, state: {
-    let mut updated = f;
-    updated.reads = match self.kind {
-    AVar(name) => Cons(head: name, tail: f.reads),
-    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => f.reads
-  };
-    updated
-  })
+impl PutInOrder for ValueKind@compiler/ir/tree {}
+
+impl PutInOrder for PlacedAtom@compiler/ir/tree {}
+
+impl PutInOrder for IrArm@compiler/ir/tree {}
+
+impl[T: PutInOrder] PutInOrder for List[T] {}
+
+impl PutInOrder for Term@compiler/ir/tree {
+  fn put_in_order(self: Term@compiler/ir/tree, o: Ordering, f: Facts) -> Part[Term@compiler/ir/tree, Facts] {
+    let result = self.result.put_in_order(o, Facts(reads: [], quiet: true));
+    let result_reads = result.state.reads.reverse();
+    let steps = self.steps.stage_steps(o).reorder(result_reads, o);
+    Part(value: Term@compiler/ir/tree(steps: steps.map(|s| s.step), result: result.value),
+      state: Facts(reads: result.state.reads ++ steps.note(f.reads), quiet: f.quiet and result.state.quiet and steps.all(|s| s.quiet)))
+  }
+}
+
+impl PutInOrder for Atom@compiler/ir/tree {
+  fn put_in_order(self: Atom@compiler/ir/tree, o: Ordering, f: Facts) -> Part[Atom@compiler/ir/tree, Facts] {
+    Part(value: self, state: Facts(reads: self.reads_in_order(f.reads), quiet: f.quiet))
+  }
 }
 
 fn holds_terms(self: Value@compiler/ir/tree) -> bool {
@@ -325,21 +336,15 @@ fn reads_in_order(self: Atom@compiler/ir/tree, reads: List[string]) -> List[stri
   }
 }
 
-fn put_in_order(self: Value@compiler/ir/tree, o: Ordering, f: Facts) -> Part[Value@compiler/ir/tree, Facts] {
-  if not self.holds_terms() {
-    Part(value: self, state: Facts(reads: self.fold_parts[Atom@compiler/ir/tree](f.reads, |found, a| a.reads_in_order(found)), quiet: f.quiet and self.quiet_kind(o.once, true)))
-  } else {
-    let walked: Part[Value@compiler/ir/tree, Facts] = match self.kind {
-      others => derived self.put_in_order(o, Facts(reads: f.reads, quiet: true))
-    };
-    Part(value: walked.value, state: Facts(reads: walked.state.reads, quiet: f.quiet and self.quiet_kind(o.once, walked.state.quiet)))
+impl PutInOrder for Value@compiler/ir/tree {
+  fn put_in_order(self: Value@compiler/ir/tree, o: Ordering, f: Facts) -> Part[Value@compiler/ir/tree, Facts] {
+    if not self.holds_terms() {
+      Part(value: self, state: Facts(reads: self.fold_parts[Atom@compiler/ir/tree](f.reads, |found, a| a.reads_in_order(found)), quiet: f.quiet and self.quiet_kind(o.once, true)))
+    } else {
+      let walked = self.kind.put_in_order(o, Facts(reads: f.reads, quiet: true));
+      Part(value: self.with_kind(walked.value), state: Facts(reads: walked.state.reads, quiet: f.quiet and self.quiet_kind(o.once, walked.state.quiet)))
+    }
   }
-}
-
-fn put_in_order(self, o: Ordering, f: Facts) -> Part[self, Facts] derived {
-  self.map_fields_with(f, |state, field| {
-    if type_holds[field.type, Atom@compiler/ir/tree]() { field.value.put_in_order(o, state) } else { Part(value: field.value, state: state) }
-  })
 }
 
 fn pair(self: List[Atom@compiler/ir/tree], params: List[string], passed: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {

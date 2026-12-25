@@ -177,53 +177,76 @@ fn stop_after(callee: Expr@compiler/check/checked, made: Ty@compiler/source) -> 
     result: Expr@compiler/check/checked(at: callee.at, kind: KBuiltin(which: MStop@compiler/check/builtins(), args: [message]))), made: made)
 }
 
-fn poly_expr_rewritten(self, unions: Map[string, PolyUnion]) -> self derived {
-  self.map_fields(|field| if type_holds[field.type, Expr@compiler/check/checked]() { field.value.poly_expr_rewritten(unions) }
-      else if type_holds[field.type, Ty@compiler/source]() { field.value.poly_expr_rewritten(unions) }
-      else { field.value })
+trait PolyRewritten {
+  fn poly_expr_rewritten(self, unions: Map[string, PolyUnion]) -> self {
+    $(map_holding[Ty@compiler/source](code { self }, fn[F: PolyRewritten]|part| code { $part.poly_expr_rewritten(unions) }))
+  }
 }
 
-fn poly_expr_rewritten(self: Ty@compiler/source, unions: Map[string, PolyUnion]) -> Ty@compiler/source {
-  self.replace_poly_ty(unions)
+impl PolyRewritten for ExprKind@compiler/check/checked {}
+
+impl PolyRewritten for Block@compiler/check/checked {}
+
+impl PolyRewritten for Stmt@compiler/check/checked {}
+
+impl PolyRewritten for Arm@compiler/check/checked {}
+
+impl PolyRewritten for Captured@compiler/check/checked {}
+
+impl PolyRewritten for Placed@compiler/check/checked {}
+
+impl PolyRewritten for AmbientBind@compiler/check/checked {}
+
+impl PolyRewritten for TryShape@compiler/check/checked {}
+
+impl PolyRewritten for MachineOp@compiler/check/builtins {}
+
+impl PolyRewritten for LibraryCall@compiler/check/builtins {}
+
+impl PolyRewritten for RawOp@compiler/check/builtins {}
+
+impl PolyRewritten for VecOp@compiler/check/builtins {}
+
+impl[T: PolyRewritten] PolyRewritten for List[T] {}
+
+impl PolyRewritten for Ty@compiler/source {
+  fn poly_expr_rewritten(self: Ty@compiler/source, unions: Map[string, PolyUnion]) -> Ty@compiler/source { self.replace_poly_ty(unions) }
 }
 
-fn poly_expr_rewritten(self: Expr@compiler/check/checked, unions: Map[string, PolyUnion]) -> Expr@compiler/check/checked {
-  match self.kind {
-    KFn(name, type_args, fn_type, captures) =>
-      if fn_type.is_poly_fn() {
+impl PolyRewritten for Expr@compiler/check/checked {
+  fn poly_expr_rewritten(self: Expr@compiler/check/checked, unions: Map[string, PolyUnion]) -> Expr@compiler/check/checked {
+    match self.kind {
+      KFn(name, type_args, fn_type, captures) =>
+        if fn_type.is_poly_fn() {
+          match unions.value_of(fn_type.poly_fn_key()) {
+            Some(info) => {
+              let label = name.instance_label@compiler/source(type_args);
+              let idx = match info.index_by_label.value_of(label) {
+                Some(found) => found,
+                None() => panic("missing polymorphic closure site: {}", label)
+              };
+              self.with_kind(KMake(of: info.union_ty, case_index: idx, fields: captures.place_captures_as(0, unions)))
+            },
+            None() => self
+          }
+        } else {
+          self.with_kind(KFn(name: name, type_args: type_args.poly_expr_rewritten(unions), fn_type: fn_type.replace_poly_ty(unions),
+            captures: captures.poly_expr_rewritten(unions)))
+        },
+      KCallPoly(callee, fn_type, call_type_args, args, ret) =>
         match unions.value_of(fn_type.poly_fn_key()) {
           Some(info) => {
-            let label = name.instance_label@compiler/source(type_args);
-            let idx = match info.index_by_label.value_of(label) {
-              Some(found) => found,
-              None() => panic("missing polymorphic closure site: {}", label)
-            };
-            { let mut updated = self; updated.kind = KMake(of: info.union_ty, case_index: idx, fields: captures.place_captures_as(0, unions)); updated }
+            let rw_callee = callee.poly_expr_rewritten(unions);
+            let rw_args = args.poly_expr_rewritten(unions);
+            let rw_type_args = call_type_args.poly_expr_rewritten(unions);
+            let arms = poly_switch_arms(info.sites, 0, self.at, rw_type_args, rw_args);
+            let made = ret.replace_poly_ty(unions);
+            self.with_kind(if arms == [] { stop_after(rw_callee, made) } else { KSwitch(scrutinee: rw_callee, arms: arms, of: info.union_ty, made: made) })
           },
-          None() => self
-        }
-      } else {
-        let mut changed = self;
-        changed.kind = KFn(name: name, type_args: type_args.map(|t| t.replace_poly_ty(unions)),
-        fn_type: fn_type.replace_poly_ty(unions),
-        captures: captures.map(|c| { let mut updated = c; updated.type = c.type.replace_poly_ty(unions); updated.value = c.value.poly_expr_rewritten(unions); updated }));
-        changed
-      },
-    KCallPoly(callee, fn_type, call_type_args, args, ret) =>
-      match unions.value_of(fn_type.poly_fn_key()) {
-        Some(info) => {
-          let rw_callee = callee.poly_expr_rewritten(unions);
-          let rw_args = args.map(|a| a.poly_expr_rewritten(unions));
-          let rw_type_args = call_type_args.map(|t| t.replace_poly_ty(unions));
-          let arms = poly_switch_arms(info.sites, 0, self.at, rw_type_args, rw_args);
-          let made = ret.replace_poly_ty(unions);
-          let mut updated = self;
-          updated.kind = if arms == [] { stop_after(rw_callee, made) } else { KSwitch(scrutinee: rw_callee, arms: arms, of: info.union_ty, made: made) };
-          updated
+          None() => panic("no polymorphic closure flows to this call")
         },
-        None() => panic("no polymorphic closure flows to this call")
-      },
-    others => derived self.poly_expr_rewritten(unions)
+      others => self.with_kind(self.kind.poly_expr_rewritten(unions))
+    }
   }
 }
 

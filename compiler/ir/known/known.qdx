@@ -43,35 +43,53 @@ fn passes_of(self: List[Atom@compiler/ir/tree], params: List[string], label: str
   }
 }
 
-fn facts_in(self, params: List[string], facts: ParamFacts) -> ParamFacts derived {
-  self.fold_fields(facts, |s, field| { if type_holds[field.type, Atom@compiler/ir/tree]() { field.value.facts_in(params, s) } else { s } })
-}
-
-fn facts_in(self: Atom@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
-  match self.kind {
-    AVar(name) => {
-      let idx = params.index_in(name, 0);
-      if idx < 0 or facts.escaped.contains(idx) { facts } else { let mut updated = facts; updated.escaped = Cons(head: idx, tail: facts.escaped); updated }
-    },
-    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => facts
+trait FactsIn {
+  fn facts_in(self, params: List[string], facts: ParamFacts) -> ParamFacts {
+    $(fold_holding[Atom@compiler/ir/tree](code { self }, code { facts }, fn[F: FactsIn]|found, part| code { $part.facts_in(params, $found) }))
   }
 }
 
-fn facts_in(self: Value@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
-  match self.kind {
-    VCall(name, type_args, args) =>
-      { let mut updated = facts; updated.passes = args.passes_of(params, name.call_label@compiler/ir/tree(type_args), 0, facts.passes); updated },
-    VCallIndirect(callee, args, _) => {
-      let with_args = args.facts_in(params, facts);
-      match callee.kind {
-        AVar(name) => {
-          let index = params.index_in(name, 0);
-          if index < 0 { with_args } else { let mut updated = with_args; updated.called = Cons(head: index, tail: with_args.called); updated }
-        },
-        AInt(_) | ABool(_) | ABytes(_) | AFn(_) => with_args
-      }
-    },
-    others => derived self.facts_in(params, facts)
+impl FactsIn for ValueKind@compiler/ir/tree {}
+
+impl FactsIn for PlacedAtom@compiler/ir/tree {}
+
+impl FactsIn for Term@compiler/ir/tree {}
+
+impl FactsIn for Step@compiler/ir/tree {}
+
+impl FactsIn for IrArm@compiler/ir/tree {}
+
+impl[T: FactsIn] FactsIn for List[T] {}
+
+impl FactsIn for Atom@compiler/ir/tree {
+  fn facts_in(self: Atom@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
+    match self.kind {
+      AVar(name) => {
+        let idx = params.index_in(name, 0);
+        if idx < 0 or facts.escaped.contains(idx) { facts } else { let mut updated = facts; updated.escaped = Cons(head: idx, tail: facts.escaped); updated }
+      },
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => facts
+    }
+  }
+}
+
+impl FactsIn for Value@compiler/ir/tree {
+  fn facts_in(self: Value@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
+    match self.kind {
+      VCall(name, type_args, args) =>
+        { let mut updated = facts; updated.passes = args.passes_of(params, name.call_label@compiler/ir/tree(type_args), 0, facts.passes); updated },
+      VCallIndirect(callee, args, _) => {
+        let with_args = args.facts_in(params, facts);
+        match callee.kind {
+          AVar(name) => {
+            let index = params.index_in(name, 0);
+            if index < 0 { with_args } else { let mut updated = with_args; updated.called = Cons(head: index, tail: with_args.called); updated }
+          },
+          AInt(_) | ABool(_) | ABytes(_) | AFn(_) => with_args
+        }
+      },
+      others => self.kind.facts_in(params, facts)
+    }
   }
 }
 
@@ -422,14 +440,43 @@ fn request_of(self: Value@compiler/ir/tree, rules: KnownRules, closures: Ordered
   }
 }
 
-fn requests(self, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
-  -> List[CopyRequest] derived {
-  self.fold_fields(acc, |s, field| { if type_holds[field.type, Value@compiler/ir/tree]() { field.value.requests(rules, closures, s) } else { s } })
+trait Requests {
+  fn requests(self, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest]) -> List[CopyRequest] {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { acc }, fn[F: Requests]|found, part| code { $part.requests(rules, closures, $found) }))
+  }
 }
 
-fn requests(self: Term@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
-  -> List[CopyRequest] {
-  self.steps.requests_before(self.result, rules, closures, acc)
+impl Requests for ValueKind@compiler/ir/tree {}
+
+impl Requests for Step@compiler/ir/tree {}
+
+impl[T: Requests] Requests for List[T] {}
+
+impl Requests for Term@compiler/ir/tree {
+  fn requests(self: Term@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+    -> List[CopyRequest] {
+    self.steps.requests_before(self.result, rules, closures, acc)
+  }
+}
+
+impl Requests for IrArm@compiler/ir/tree {
+  fn requests(self: IrArm@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+    -> List[CopyRequest] {
+    self.body.requests(rules, closures.without_bound_names(self.bound_names()), acc)
+  }
+}
+
+impl Requests for Value@compiler/ir/tree {
+  fn requests(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+    -> List[CopyRequest] {
+    match self.kind {
+      VCall(..) => match self.request_of(rules, closures) {
+        Some(request) => Cons(head: request, tail: acc),
+        None() => acc
+      },
+      others => self.kind.requests(rules, closures, acc)
+    }
+  }
 }
 
 fn requests_before(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure],
@@ -438,22 +485,6 @@ fn requests_before(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/
     Nil() => result.requests(rules, closures, acc),
     Cons(head, tail) =>
       tail.requests_before(result, rules, closures.closures_after_step(head), head.requests(rules, closures, acc))
-  }
-}
-
-fn requests(self: IrArm@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
-  -> List[CopyRequest] {
-  self.body.requests(rules, closures.without_bound_names(self.bound_names()), acc)
-}
-
-fn requests(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
-  -> List[CopyRequest] {
-  match self.kind {
-    VCall(..) => match self.request_of(rules, closures) {
-      Some(request) => Cons(head: request, tail: acc),
-      None() => acc
-    },
-    others => derived self.requests(rules, closures, acc)
   }
 }
 
@@ -472,16 +503,39 @@ fn is_closure_value(self: Value@compiler/ir/tree) -> bool {
   }
 }
 
-fn redirect_calls(self, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self derived {
-  let rebuilt = self.map_fields_with(closures, |state, field| {
-    Part(value: if type_holds[field.type, Term@compiler/ir/tree]() { field.value.redirect_calls(rules, state) } else { field.value },
-      state: state)
-  });
-  rebuilt.value
+trait Redirected {
+  fn redirect_calls(self, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self {
+    $(map_holding[Term@compiler/ir/tree](code { self }, fn[F: Redirected]|part| code { $part.redirect_calls(rules, closures) }))
+  }
 }
 
-fn redirect_calls(self: Term@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Term@compiler/ir/tree {
-  self.steps.redirect_calls_steps(self.result, rules, closures)
+impl Redirected for ValueKind@compiler/ir/tree {}
+
+impl[T: Redirected] Redirected for List[T] {}
+
+impl Redirected for Term@compiler/ir/tree {
+  fn redirect_calls(self: Term@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Term@compiler/ir/tree {
+    self.steps.redirect_calls_steps(self.result, rules, closures)
+  }
+}
+
+impl Redirected for IrArm@compiler/ir/tree {
+  fn redirect_calls(self: IrArm@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> IrArm@compiler/ir/tree {
+    let mut updated = self; updated.body = self.body.redirect_calls(rules, closures.without_bound_names(self.bound_names())); updated
+  }
+}
+
+impl Redirected for Value@compiler/ir/tree {
+  fn redirect_calls(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Value@compiler/ir/tree {
+    match self.kind {
+      VCall(_, _, args) => match self.request_of(rules, closures) {
+        Some(request) => self.with_kind(VCall@compiler/ir/tree(name: request.key, type_args: [],
+          args: args.without_with_known_fns(request.known, 0) ++ request.known.extra_closure_args(args, closures))),
+        None() => self
+      },
+      others => self.with_kind(self.kind.redirect_calls(rules, closures))
+    }
+  }
 }
 
 fn redirect_calls_steps(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree, rules: KnownRules,
@@ -514,25 +568,6 @@ fn redirect_calls_steps(self: List[Step@compiler/ir/tree], result: Value@compile
   }
 }
 
-fn redirect_calls(self: IrArm@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> IrArm@compiler/ir/tree {
-  let mut updated = self; updated.body = self.body.redirect_calls(rules, closures.without_bound_names(self.bound_names())); updated
-}
-
-fn redirect_calls(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Value@compiler/ir/tree {
-  match self.kind {
-    VCall(_, _, args) => match self.request_of(rules, closures) {
-      Some(request) => {
-        let mut updated = self;
-        updated.kind = VCall@compiler/ir/tree(name: request.key, type_args: [],
-        args: args.without_with_known_fns(request.known, 0) ++ request.known.extra_closure_args(args, closures));
-        updated
-      },
-      None() => self
-    },
-    others => derived self.redirect_calls(rules, closures)
-  }
-}
-
 fn known_atom(self: Atom@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string]) -> Atom@compiler/ir/tree {
   match self.kind {
     AVar(name) => match known.value_of(name) {
@@ -543,34 +578,48 @@ fn known_atom(self: Atom@compiler/ir/tree, known: OrderedMap@std/collections/ord
   }
 }
 
-fn fns_known(self, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self derived {
-  let rebuilt = self.map_fields_with(known, |state, field| {
-    Part(value: if type_holds[field.type, Atom@compiler/ir/tree]() { field.value.fns_known(state, closures) } else { field.value },
-      state: state)
-  });
-  rebuilt.value
+trait FnsKnown {
+  fn fns_known(self, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self {
+    $(map_holding[Atom@compiler/ir/tree](code { self }, fn[F: FnsKnown]|part| code { $part.fns_known(known, closures) }))
+  }
 }
 
-fn fns_known(self: Atom@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Atom@compiler/ir/tree { self.known_atom(known) }
+impl FnsKnown for ValueKind@compiler/ir/tree {}
 
-fn fns_known(self: Value@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Value@compiler/ir/tree {
-  match self.kind {
-    VCallIndirect(callee, args, ret_ymm) => {
-      let replaced_args = args.fns_known(known, closures);
-      {
-        let mut updated = self;
-        updated.kind = match callee.known_atom(known).kind {
-        AFn(target) => VCall@compiler/ir/tree(name: target, type_args: [], args: replaced_args),
-        AVar(name) => match closures.value_of(name) {
-          Some(lc) => VCall@compiler/ir/tree(name: lc.target, type_args: [], args: replaced_args ++ lc.caps),
-          None() => VCallIndirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
-        },
-        AInt(_) | ABool(_) | ABytes(_) => VCallIndirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
-      };
-        updated
-      }
-    },
-    others => derived self.fns_known(known, closures)
+impl FnsKnown for PlacedAtom@compiler/ir/tree {}
+
+impl FnsKnown for Term@compiler/ir/tree {}
+
+impl FnsKnown for Step@compiler/ir/tree {}
+
+impl FnsKnown for IrArm@compiler/ir/tree {}
+
+impl[T: FnsKnown] FnsKnown for List[T] {}
+
+impl FnsKnown for Atom@compiler/ir/tree {
+  fn fns_known(self: Atom@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure])
+    -> Atom@compiler/ir/tree {
+    self.known_atom(known)
+  }
+}
+
+impl FnsKnown for Value@compiler/ir/tree {
+  fn fns_known(self: Value@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure])
+    -> Value@compiler/ir/tree {
+    self.with_kind(match self.kind {
+      VCallIndirect(callee, args, ret_ymm) => {
+        let replaced_args = args.fns_known(known, closures);
+        match callee.known_atom(known).kind {
+          AFn(target) => VCall@compiler/ir/tree(name: target, type_args: [], args: replaced_args),
+          AVar(name) => match closures.value_of(name) {
+            Some(lc) => VCall@compiler/ir/tree(name: lc.target, type_args: [], args: replaced_args ++ lc.caps),
+            None() => VCallIndirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
+          },
+          AInt(_) | ABool(_) | ABytes(_) => VCallIndirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
+        }
+      },
+      others => self.kind.fns_known(known, closures)
+    })
   }
 }
 

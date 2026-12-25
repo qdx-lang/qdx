@@ -41,32 +41,42 @@ fn with_free_use(self: Walk, bound: List[string], name: string, at: Pos@compiler
   if bound.contains(name) { self } else { self.with_use(name, at) }
 }
 
-fn uses_in(self, bound: List[string], w: Walk) -> Walk derived {
-  self.fold_fields(w, |found, field| {
-    if type_holds[field.type, Expr@compiler/source]() { field.value.uses_in(bound, found) } else { found }
-  })
-}
-
-fn uses_in(self: Expr@compiler/source, bound: List[string], w: Walk) -> Walk {
-  match self.kind {
-    EVar(name) | EMut(name) => w.with_free_use(bound, name, self.at),
-    EFnRef(name, type_args) => w.with_free_use(bound, name, self.at).uses_in_types(self.at, type_args),
-    ECall(name, type_args, args, dotted, lookup) => args.uses_in(bound,
-      (if lookup.calls_local(dotted, name, bound) or (lookup == ByType() and w.r.is_builtin(name)) { w } else { w.with_use(name, self.at) }).uses_in_types(self.at, type_args)),
-    EClosure(types, params, body, _) => body.uses_in(params ++ bound, w.uses_of_constraints(self.at, types.constraints)),
-    EMake(name, type_args, inits) => inits.uses_in(bound, w.with_use(name, self.at).uses_in_types(self.at, type_args)),
-    EList(items, empty, item) => items.uses_in(bound, w.with_use(empty, self.at).with_use(item, self.at)),
-    EAssign(name, _, value) => value.uses_in(bound, w.with_free_use(bound, name, self.at)),
-    others => derived self.uses_in(bound, w)
+trait Uses {
+  fn uses_in(self, bound: List[string], w: Walk) -> Walk {
+    $(fold_holding[Expr@compiler/source](code { self }, code { w }, fn[F: Uses]|found, part| code { $part.uses_in(bound, $found) }))
   }
 }
 
-fn uses_in(self: AmbientBind@compiler/source, bound: List[string], w: Walk) -> Walk {
-  self.value.uses_in(bound, w.with_use(self.name, self.at))
+impl Uses for ExprKind@compiler/source {}
+
+impl Uses for Init@compiler/source {}
+
+impl[T: Uses] Uses for List[T] {}
+
+impl Uses for Expr@compiler/source {
+  fn uses_in(self: Expr@compiler/source, bound: List[string], w: Walk) -> Walk {
+    match self.kind {
+      EVar(name) | EMut(name) => w.with_free_use(bound, name, self.at),
+      EFnRef(name, type_args) => w.with_free_use(bound, name, self.at).uses_in_types(self.at, type_args),
+      ECall(name, type_args, args, dotted, lookup) => args.uses_in(bound,
+        (if lookup.calls_local(dotted, name, bound) or (lookup == ByType() and w.r.is_builtin(name)) { w } else { w.with_use(name, self.at) }).uses_in_types(self.at, type_args)),
+      EClosure(types, params, body, _) => body.uses_in(params ++ bound, w.uses_of_constraints(self.at, types.constraints)),
+      EMake(name, type_args, inits) => inits.uses_in(bound, w.with_use(name, self.at).uses_in_types(self.at, type_args)),
+      EList(items, empty, item) => items.uses_in(bound, w.with_use(empty, self.at).with_use(item, self.at)),
+      EAssign(name, _, value) => value.uses_in(bound, w.with_free_use(bound, name, self.at)),
+      others => self.kind.uses_in(bound, w)
+    }
+  }
 }
 
-fn uses_in(self: Arm@compiler/source, bound: List[string], w: Walk) -> Walk {
-  self.body.uses_in(self.arm_binders() ++ bound, w)
+impl Uses for AmbientBind@compiler/source {
+  fn uses_in(self: AmbientBind@compiler/source, bound: List[string], w: Walk) -> Walk {
+    self.value.uses_in(bound, w.with_use(self.name, self.at))
+  }
+}
+
+impl Uses for Arm@compiler/source {
+  fn uses_in(self: Arm@compiler/source, bound: List[string], w: Walk) -> Walk { self.body.uses_in(self.arm_binders() ++ bound, w) }
 }
 
 fn uses_in_annotation(self: Walk, at: Pos@compiler/source, annotation: Option[Ty@compiler/source])
@@ -77,15 +87,20 @@ fn uses_in_annotation(self: Walk, at: Pos@compiler/source, annotation: Option[Ty
   }
 }
 
-fn uses_in(self: Block@compiler/source, bound: List[string], w: Walk) -> Walk {
-  match self.stmts {
-    Nil() => self.result.uses_in(bound, w),
-    Cons(head, tail) => match head {
-      SLet(at, name, annotation, value) | SLetMut(at, name, annotation, value) =>
-        ({ let mut updated = self; updated.stmts = tail; updated }).uses_in(Cons(head: name, tail: bound), value.uses_in(bound, w.uses_in_annotation(at, annotation))),
-      SLetTuple(at, pat, annotation, value) =>
-        ({ let mut updated = self; updated.stmts = tail; updated }).uses_in(pat.let_pattern_names() ++ bound, value.uses_in(bound, w.uses_in_annotation(at, annotation))),
-      SExpr(value) | SBlock(value) => ({ let mut updated = self; updated.stmts = tail; updated }).uses_in(bound, value.uses_in(bound, w))
+impl Uses for Block@compiler/source {
+  fn uses_in(self: Block@compiler/source, bound: List[string], w: Walk) -> Walk {
+    match self.stmts {
+      Nil() => self.result.uses_in(bound, w),
+      Cons(head, tail) => {
+        let rest = { let mut updated = self; updated.stmts = tail; updated };
+        match head {
+          SLet(at, name, annotation, value) | SLetMut(at, name, annotation, value) =>
+            rest.uses_in(Cons(head: name, tail: bound), value.uses_in(bound, w.uses_in_annotation(at, annotation))),
+          SLetTuple(at, pat, annotation, value) =>
+            rest.uses_in(pat.let_pattern_names() ++ bound, value.uses_in(bound, w.uses_in_annotation(at, annotation))),
+          SExpr(value) | SBlock(value) => rest.uses_in(bound, value.uses_in(bound, w))
+        }
+      }
     }
   }
 }

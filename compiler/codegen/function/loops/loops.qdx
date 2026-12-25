@@ -31,14 +31,20 @@ pub fn arith_operands(self: Value@compiler/ir/tree) -> Option[List[Atom@compiler
   }
 }
 
-pub fn loop_facts_in(self, own: string, facts: LoopFacts) -> LoopFacts derived {
-  self.fold_fields(facts, |s, field| {
-    if type_holds[field.type, Value@compiler/ir/tree]() { field.value.loop_facts_in(own, s) } else { s }
-  })
+trait LoopFactsIn {
+  fn loop_facts_in(self, own: string, facts: LoopFacts) -> LoopFacts {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { facts }, fn[F: LoopFactsIn]|found, part| code { $part.loop_facts_in(own, $found) }))
+  }
 }
 
-pub fn loop_facts_in(self: Term@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
-  self.result.loop_facts_in(own, self.steps.loop_facts_steps(own, facts))
+impl LoopFactsIn for ValueKind@compiler/ir/tree {}
+
+impl[T: LoopFactsIn] LoopFactsIn for List[T] {}
+
+impl LoopFactsIn for Term@compiler/ir/tree {
+  fn loop_facts_in(self: Term@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
+    self.result.loop_facts_in(own, self.steps.loop_facts_steps(own, facts))
+  }
 }
 
 pub fn loop_facts_steps(self: List[Step@compiler/ir/tree], own: string, facts: LoopFacts) -> LoopFacts {
@@ -58,17 +64,21 @@ pub fn loop_facts_steps(self: List[Step@compiler/ir/tree], own: string, facts: L
   }
 }
 
-pub fn loop_facts_in(self: IrArm@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
-  self.body.loop_facts_in(own, facts.all_bound_by(self.bound_names()))
+impl LoopFactsIn for IrArm@compiler/ir/tree {
+  fn loop_facts_in(self: IrArm@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
+    self.body.loop_facts_in(own, facts.all_bound_by(self.bound_names()))
+  }
 }
 
-pub fn loop_facts_in(self: Value@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
-  match self.kind {
-    VCall(name, type_args, args) => if name.instance_label@compiler/source(type_args) != own { facts } else {
-      let mut updated = facts; updated.self_args = Cons(head: args, tail: facts.self_args); updated
-    },
-    VRegion(body, _, _) => { let mut updated = body.loop_facts_in(own, facts); updated.regions = true; updated },
-    others => derived self.loop_facts_in(own, facts)
+impl LoopFactsIn for Value@compiler/ir/tree {
+  fn loop_facts_in(self: Value@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
+    match self.kind {
+      VCall(name, type_args, args) => if name.instance_label@compiler/source(type_args) != own { facts } else {
+        let mut updated = facts; updated.self_args = Cons(head: args, tail: facts.self_args); updated
+      },
+      VRegion(body, _, _) => { let mut updated = body.loop_facts_in(own, facts); updated.regions = true; updated },
+      others => self.kind.loop_facts_in(own, facts)
+    }
   }
 }
 
@@ -129,25 +139,19 @@ pub fn both(self: LoopShape, other: LoopShape) -> LoopShape {
   LoopShape(has_region: self.has_region or other.has_region, calls_itself: self.calls_itself or other.calls_itself)
 }
 
-pub fn loop_shape_of(self, own: string) -> LoopShape derived {
-  self.fold_fields(LoopShape(has_region: false, calls_itself: false), |s, field| {
-    if type_holds[field.type, Value@compiler/ir/tree]() {
-      let inner = field.value.loop_shape_of(own);
-      LoopShape(has_region: s.has_region or inner.has_region, calls_itself: s.calls_itself or inner.calls_itself)
-    } else { s }
-  })
-}
-
-pub fn loop_shape_of(self: Value@compiler/ir/tree, own: string) -> LoopShape {
-  match self.kind {
-    VCall(name, type_args, _) => LoopShape(has_region: false, calls_itself: name.instance_label@compiler/source(type_args) == own),
-    VRegion(body, _, _) => LoopShape(has_region: true, calls_itself: false).both(body.loop_shape_of(own)),
-    others => derived self.loop_shape_of(own)
+fn with_shape_of(self: LoopShape, v: Value@compiler/ir/tree, own: string) -> LoopShape {
+  match v.kind {
+    VCall(name, type_args, _) => self.both(LoopShape(has_region: false, calls_itself: name.instance_label@compiler/source(type_args) == own)),
+    VRegion(body, _, _) => {
+      let inside = LoopShape(has_region: true, calls_itself: self.calls_itself);
+      body.fold_parts[Value@compiler/ir/tree](inside, |s, part| s.with_shape_of(part, own))
+    },
+    others => v.kind.fold_parts[Value@compiler/ir/tree](self, |s, part| s.with_shape_of(part, own))
   }
 }
 
 pub fn loop_regions_of(self: IrFunc@compiler/ir/tree) -> Option[LoopFacts] {
-  let shape = self.body.loop_shape_of(self.name);
+  let shape = self.body.fold_parts[Value@compiler/ir/tree](LoopShape(has_region: false, calls_itself: false), |s, v| s.with_shape_of(v, self.name));
   if not (shape.has_region and shape.calls_itself) { None() } else { self.walk_loop_regions() }
 }
 

@@ -198,14 +198,18 @@ fn deps(self: Expr, acc: List[string]) -> List[string] {
 **`fold_parts` is for a walk where one type matters.** It goes straight through every other type, so a walk that also treats an `Arm` in its own way would never call its function for `Arm`, and nothing would say so. A walk where several types matter is a trait. Its default body opens the fields that can hold the type the walk is about, and each type on the way has an `impl`, which is empty where the type needs nothing of its own.
 
 ```qdx
-trait Free { fn free(self, bound: List[string], found: List[string]) -> List[string] { $(free_code(code { self }, code { bound }, code { found })) } }
+trait Free {
+  fn free(self, bound: List[string], found: List[string]) -> List[string] {
+    $(fold_holding[Expr](code { self }, code { found }, fn[F: Free]|so_far, part| code { $part.free(bound, $so_far) }))
+  }
+}
 
 impl Free for Kind {}
 
 impl[T: Free] Free for List[T] {}
 ```
 
-A type on the way without an `impl` is an error, so a type added to the tree later stops the build until every such walk says what it means there.
+A type on the way without an `impl` is an error, so a type added to the tree later stops the build until every such walk says what it means there. `map_holding` does the same for a walk that builds the value again, and `map_holding_with` for one where each part also gets the state the one before left.
 
 - **A call writes the type arguments marked `explicit`**, and the others are worked out.
 - **`others` is allowed only when its arm hands the whole value on to a function.** A plain catch-all would silently take in every case added later.
@@ -668,9 +672,9 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one. (Built.)
 7. **Removing `derived`,** in parts that each end as a step does.
    1. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions. (Built.)
-   2. The walks of `compiler/` where one type matters, as ordinary functions. (Built for 60 of them.)
+   2. The walks of `compiler/` where one type matters, as ordinary functions. (Built.)
    3. Default bodies, and traits that ask for others. (Built.)
-   4. The walks where several types matter, as traits.
+   4. The walks where several types matter, as traits. (Built. The walk that writes out derived bodies stays until part 7 removes it with them.)
    5. `std/function` with macros, and the hash of a function as written above.
    6. One `impl` for tuples, and an `impl` for each type that uses a trait of `std`.
    7. Removing `derived`, the five forms and the built-ins they need.

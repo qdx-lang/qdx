@@ -133,33 +133,45 @@ fn is_built(self: Value@compiler/ir/tree, built: OrderedMap@std/collections/orde
   }
 }
 
-fn calls(self, seen: CallsSeen) -> CallsSeen derived {
-  self.fold_fields(seen, |s, field| { if type_holds[field.type, Value@compiler/ir/tree]() { field.value.calls(s) } else { s } })
-}
-
-fn calls(self: Step@compiler/ir/tree, seen: CallsSeen) -> CallsSeen {
-  match self {
-    StLet(name, _, bound) => {
-      let after = bound.calls(seen);
-      {
-        let mut updated = after;
-        updated.built = if bound.is_built(after.built) { after.built.with_entry(name, true) } else { after.built };
-        updated.shaped = if bound.is_shaped(after.shaped) { after.shaped.with_entry(name, true) } else { after.shaped };
-        updated
-      }
-    },
-    others => derived self.calls(seen)
+trait Calls {
+  fn calls(self, seen: CallsSeen) -> CallsSeen {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { seen }, fn[F: Calls]|found, part| code { $part.calls($found) }))
   }
 }
 
-fn calls(self: Value@compiler/ir/tree, seen: CallsSeen) -> CallsSeen {
-  match self.kind {
-    VCall(name, type_args, args) => {
-      let mut updated = seen;
-      updated.sites = Cons(head: CallSite(label: name.call_label@compiler/ir/tree(type_args), args: args), tail: seen.sites);
-      updated
-    },
-    others => derived self.calls(seen)
+impl Calls for ValueKind@compiler/ir/tree {}
+
+impl Calls for Term@compiler/ir/tree {}
+
+impl Calls for IrArm@compiler/ir/tree {}
+
+impl[T: Calls] Calls for List[T] {}
+
+impl Calls for Step@compiler/ir/tree {
+  fn calls(self: Step@compiler/ir/tree, seen: CallsSeen) -> CallsSeen {
+    match self {
+      StLet(name, _, bound) => {
+        let mut after = bound.calls(seen);
+        after.built = if bound.is_built(after.built) { after.built.with_entry(name, true) } else { after.built };
+        after.shaped = if bound.is_shaped(after.shaped) { after.shaped.with_entry(name, true) } else { after.shaped };
+        after
+      },
+      StRun(ran) => ran.calls(seen),
+      StFields(_, _, bound) => bound.calls(seen)
+    }
+  }
+}
+
+impl Calls for Value@compiler/ir/tree {
+  fn calls(self: Value@compiler/ir/tree, seen: CallsSeen) -> CallsSeen {
+    match self.kind {
+      VCall(name, type_args, args) => {
+        let mut updated = seen;
+        updated.sites = Cons(head: CallSite(label: name.call_label@compiler/ir/tree(type_args), args: args), tail: seen.sites);
+        updated
+      },
+      others => self.kind.calls(seen)
+    }
   }
 }
 
@@ -471,13 +483,41 @@ fn sites_at_call(self: OrderedMap@std/collections/ordered_map[string, List[Passe
   }
 }
 
-fn sites(self, walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]]) -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]]
-  derived {
-  self.fold_fields(seen, |s, field| { if type_holds[field.type, Value@compiler/ir/tree]() { field.value.sites(walk, sc, s) } else { s } })
+trait Sites {
+  fn sites(self, walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]])
+    -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { seen }, fn[F: Sites]|found, part| code { $part.sites(walk, sc, $found) }))
+  }
 }
 
-fn sites(self: Term@compiler/ir/tree, walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]]) -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
-  self.steps.sites_before(walk, sc, seen, self.result)
+impl Sites for ValueKind@compiler/ir/tree {}
+
+impl Sites for Step@compiler/ir/tree {}
+
+impl[T: Sites] Sites for List[T] {}
+
+impl Sites for Term@compiler/ir/tree {
+  fn sites(self: Term@compiler/ir/tree, walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]])
+    -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
+    self.steps.sites_before(walk, sc, seen, self.result)
+  }
+}
+
+impl Sites for IrArm@compiler/ir/tree {
+  fn sites(self: IrArm@compiler/ir/tree, walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]])
+    -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
+    self.body.sites(walk, sc.enter_arm(self), seen)
+  }
+}
+
+impl Sites for Value@compiler/ir/tree {
+  fn sites(self: Value@compiler/ir/tree, walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]])
+    -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
+    match self.kind {
+      VCall(name, type_args, args) => seen.sites_at_call(walk, sc.env, name.call_label@compiler/ir/tree(type_args), args),
+      others => self.kind.sites(walk, sc, seen)
+    }
+  }
 }
 
 fn sites_before(self: List[Step@compiler/ir/tree], walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]], result: Value@compiler/ir/tree)
@@ -485,18 +525,6 @@ fn sites_before(self: List[Step@compiler/ir/tree], walk: SiteWalk, sc: Scope, se
   match self {
     Nil() => result.sites(walk, sc, seen),
     Cons(head, tail) => tail.sites_before(walk, sc.enter(head), head.sites(walk, sc, seen), result)
-  }
-}
-
-fn sites(self: IrArm@compiler/ir/tree, walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]])
-  -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
-  self.body.sites(walk, sc.enter_arm(self), seen)
-}
-
-fn sites(self: Value@compiler/ir/tree, walk: SiteWalk, sc: Scope, seen: OrderedMap@std/collections/ordered_map[string, List[PassedValue]]) -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
-  match self.kind {
-    VCall(name, type_args, args) => seen.sites_at_call(walk, sc.env, name.call_label@compiler/ir/tree(type_args), args),
-    others => derived self.sites(walk, sc, seen)
   }
 }
 

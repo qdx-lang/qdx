@@ -83,91 +83,107 @@ fn write_open(self: OpenClosure, call: ClosureCall@compiler/check/mono) -> List[
   }
 }
 
-fn write(self, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> self
-  using (names_written, types_written, closures_written, copied, locals, returned, given_back, ambients_bound, saved_call, call_depth, next_saved_depth,
-    gave_up, calls_left, constants_open) derived {
-  self.map_fields(|field| if type_holds[field.type, Expr@compiler/check/checked]() { field.value.write(run, env) } else { field.value })
-}
-
-fn write(self: Expr@compiler/check/checked, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> Expr@compiler/check/checked {
-  match self.kind {
-    KVar(name) => { let mut updated = self; updated.kind = KVar(name: run.name_here(name)); updated },
-    KSet(name, is_ambient, value) => {
-      let mut updated = self;
-      updated.kind = KSet(name: if is_ambient { name } else { run.name_here(name) }, is_ambient: is_ambient, value: value.write(run, env));
-      updated
-    },
-    KMutArg(name, is_ambient, type) => {
-      let mut updated = self;
-      updated.kind = KMutArg(name: if is_ambient { name } else { run.name_here(name) }, is_ambient: is_ambient, type: type);
-      updated
-    },
-    KCall(name, type_args, args) => if run.constants.contains(name) { run.put_constant(self.at, name) } else {
-      run.copy_func(self.at, name, type_args);
-      let mut updated = self;
-      updated.kind = KCall(name: name, type_args: type_args, args: args.write(run, env));
-      updated
-    },
-    KFn(name, type_args, fn_type, captures) => {
-      let held = captures.write(run, env);
-      let mut updated = self;
-      let plain: ExprKind@compiler/check/checked = KFn(name: name, type_args: type_args, fn_type: fn_type, captures: held);
-      updated.kind = if fn_type.is_poly_fn() {
-        if copied.growth.find_written(name).map(|f| f.body.has_put()).unwrap_or(false) {
-          KFn(name: run.open_closure(env, name, type_args), type_args: [], fn_type: fn_type, captures: held)
-        } else { plain }
-      } else {
-        match run.find_func(run.copy_func(self.at, name, type_args)) {
-          Some(called) =>
-            if called.body.has_put() { KFn(name: run.write_closure(env, called), type_args: [], fn_type: fn_type, captures: held) }
-            else { plain },
-          None() => plain
-        }
-      };
-      updated
-    },
-    KBinary(op, kind, left, right) => {
-      let l = left.write(run, env);
-      let r = right.write(run, env);
-      if op == ArithAppend@compiler/check/checked() { join_at(self.at, l, r) }
-      else { let mut updated = self; updated.kind = KBinary(op: op, kind: kind, left: l, right: r); updated }
-    },
-    KPut(value, made) => run.put_in(self.at, run.evaluate(env, value), made),
-    others => derived self.write(run, env)
+trait Written {
+  fn write(self, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> self
+    using (names_written, types_written, closures_written, copied, locals, returned, given_back, ambients_bound, saved_call, call_depth, next_saved_depth,
+      gave_up, calls_left, constants_open) {
+    $(map_holding[Expr@compiler/check/checked](code { self }, fn[F: Written]|part| code { $part.write(run, env) }))
   }
 }
 
-fn write(self: Block@compiler/check/checked, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> Block@compiler/check/checked {
-  match self.stmts {
-    Nil() => { let mut updated = self; updated.result = self.result.write(run, env); updated },
-    Cons(head, tail) => {
-      let rest = { let mut updated = self; updated.stmts = tail; updated };
-      match head {
-        SBind(name, value) => {
-          let bound = value.write(run, env);
-          let inside = run.new_name(name);
-          let more = rest.write(inside, env);
-          { let mut updated = more; updated.stmts = Cons(head: SBind@compiler/check/checked(name: inside.name_here(name), value: bound), tail: more.stmts); updated }
-        },
-        SRun(value) => {
-          let ran = value.write(run, env);
-          let more = rest.write(run, env);
-          { let mut updated = more; updated.stmts = Cons(head: SRun@compiler/check/checked(value: ran), tail: more.stmts); updated }
+impl Written for ExprKind@compiler/check/checked {}
+
+impl Written for Captured@compiler/check/checked {}
+
+impl Written for Placed@compiler/check/checked {}
+
+impl Written for AmbientBind@compiler/check/checked {}
+
+impl Written for TryShape@compiler/check/checked {}
+
+impl[T: Written] Written for List[T] {}
+
+impl Written for Expr@compiler/check/checked {
+  fn write(self: Expr@compiler/check/checked, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> Expr@compiler/check/checked
+    using (names_written, types_written, closures_written, copied, locals, returned, given_back, ambients_bound, saved_call, call_depth, next_saved_depth,
+      gave_up, calls_left, constants_open) {
+    match self.kind {
+      KVar(name) => self.with_kind(KVar(name: run.name_here(name))),
+      KSet(name, is_ambient, value) =>
+        self.with_kind(KSet(name: if is_ambient { name } else { run.name_here(name) }, is_ambient: is_ambient, value: value.write(run, env))),
+      KMutArg(name, is_ambient, type) =>
+        self.with_kind(KMutArg(name: if is_ambient { name } else { run.name_here(name) }, is_ambient: is_ambient, type: type)),
+      KCall(name, type_args, args) => if run.constants.contains(name) { run.put_constant(self.at, name) } else {
+        run.copy_func(self.at, name, type_args);
+        self.with_kind(KCall(name: name, type_args: type_args, args: args.write(run, env)))
+      },
+      KFn(name, type_args, fn_type, captures) => {
+        let held = captures.write(run, env);
+        let plain: ExprKind@compiler/check/checked = KFn(name: name, type_args: type_args, fn_type: fn_type, captures: held);
+        self.with_kind(if fn_type.is_poly_fn() {
+          if copied.growth.find_written(name).map(|f| f.body.has_put()).unwrap_or(false) {
+            KFn(name: run.open_closure(env, name, type_args), type_args: [], fn_type: fn_type, captures: held)
+          } else { plain }
+        } else {
+          match run.find_func(run.copy_func(self.at, name, type_args)) {
+            Some(called) =>
+              if called.body.has_put() { KFn(name: run.write_closure(env, called), type_args: [], fn_type: fn_type, captures: held) }
+              else { plain },
+            None() => plain
+          }
+        })
+      },
+      KBinary(op, kind, left, right) => {
+        let l = left.write(run, env);
+        let r = right.write(run, env);
+        if op == ArithAppend@compiler/check/checked() { join_at(self.at, l, r) }
+        else { self.with_kind(KBinary(op: op, kind: kind, left: l, right: r)) }
+      },
+      KPut(value, made) => run.put_in(self.at, run.evaluate(env, value), made),
+      others => self.with_kind(self.kind.write(run, env))
+    }
+  }
+}
+
+impl Written for Block@compiler/check/checked {
+  fn write(self: Block@compiler/check/checked, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> Block@compiler/check/checked
+    using (names_written, types_written, closures_written, copied, locals, returned, given_back, ambients_bound, saved_call, call_depth, next_saved_depth,
+      gave_up, calls_left, constants_open) {
+    match self.stmts {
+      Nil() => { let mut updated = self; updated.result = self.result.write(run, env); updated },
+      Cons(head, tail) => {
+        let rest = { let mut updated = self; updated.stmts = tail; updated };
+        match head {
+          SBind(name, value) => {
+            let bound = value.write(run, env);
+            let inside = run.new_name(name);
+            let more = rest.write(inside, env);
+            { let mut updated = more; updated.stmts = Cons(head: SBind@compiler/check/checked(name: inside.name_here(name), value: bound), tail: more.stmts); updated }
+          },
+          SRun(value) => {
+            let ran = value.write(run, env);
+            let more = rest.write(run, env);
+            { let mut updated = more; updated.stmts = Cons(head: SRun@compiler/check/checked(value: ran), tail: more.stmts); updated }
+          }
         }
       }
     }
   }
 }
 
-fn write(self: Arm@compiler/check/checked, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> Arm@compiler/check/checked {
-  let bound = match self.cases {
-    Nil() => [],
-    Cons(first, _) => first.binders
-  };
-  let inside = run.new_names(bound);
-  Arm@compiler/check/checked(
-    cases: self.cases.map(|c| { let mut updated = c; updated.binders = c.binders.map(|b| inside.name_here(b)); updated }),
-    body: self.body.write(inside, env))
+impl Written for Arm@compiler/check/checked {
+  fn write(self: Arm@compiler/check/checked, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> Arm@compiler/check/checked
+    using (names_written, types_written, closures_written, copied, locals, returned, given_back, ambients_bound, saved_call, call_depth, next_saved_depth,
+      gave_up, calls_left, constants_open) {
+    let bound = match self.cases {
+      Nil() => [],
+      Cons(first, _) => first.binders
+    };
+    let inside = run.new_names(bound);
+    Arm@compiler/check/checked(
+      cases: self.cases.map(|c| { let mut updated = c; updated.binders = c.binders.map(|b| inside.name_here(b)); updated }),
+      body: self.body.write(inside, env))
+  }
 }
 
 fn field_types(self: Running, of: Ty@compiler/source, case_index: i64) -> List[Ty@compiler/source] {

@@ -254,31 +254,40 @@ fn with_known(self: Value@compiler/ir/tree, known: Known) -> Value@compiler/ir/t
   }
 }
 
-fn store_in(self, w: Seen) -> self using (stored_blocks) derived {
-  self.map_fields(|field| if type_holds[field.type, Value@compiler/ir/tree]() { field.value.store_in(w) } else { field.value })
+trait StoredIn {
+  fn store_in(self, w: Seen) -> self using (stored_blocks) {
+    $(map_holding[Value@compiler/ir/tree](code { self }, fn[F: StoredIn]|part| code { $part.store_in(w) }))
+  }
 }
 
-fn store_in(self: Value@compiler/ir/tree, w: Seen) -> Value@compiler/ir/tree {
-  match self.kind {
-    VMake(..) | VAtom(_) => if w.gives_fields { self } else { self.store_whole(w) },
-    VRegion(body, kept, loose) => {
-      let mut stored = self;
-      stored.kind = VRegion@compiler/ir/tree(body: body.store_in(w.giving_fields(w.gives_fields and loose != [])), kept: kept, loose: loose);
-      stored
-    },
-    VBuiltin(..) => self.store_whole(w),
-    others => derived self.store_in(w)
+impl StoredIn for ValueKind@compiler/ir/tree {}
+
+impl[T: StoredIn] StoredIn for List[T] {}
+
+impl StoredIn for Value@compiler/ir/tree {
+  fn store_in(self: Value@compiler/ir/tree, w: Seen) -> Value@compiler/ir/tree using (stored_blocks) {
+    match self.kind {
+      VMake(..) | VAtom(_) => if w.gives_fields { self } else { self.store_whole(w) },
+      VRegion(body, kept, loose) =>
+        self.with_kind(VRegion@compiler/ir/tree(body: body.store_in(w.giving_fields(w.gives_fields and loose != [])), kept: kept, loose: loose)),
+      VBuiltin(..) => self.store_whole(w),
+      others => self.with_kind(self.kind.store_in(w))
+    }
   }
 }
 
 fn store_whole(self: Value@compiler/ir/tree, w: Seen) -> Value@compiler/ir/tree { w.know_value(self).map(|known| self.with_known(known)).unwrap_or(self) }
 
-fn store_in(self: Term@compiler/ir/tree, w: Seen) -> Term@compiler/ir/tree { self.steps.store_steps(w, [], self.result) }
+impl StoredIn for Term@compiler/ir/tree {
+  fn store_in(self: Term@compiler/ir/tree, w: Seen) -> Term@compiler/ir/tree using (stored_blocks) { self.steps.store_steps(w, [], self.result) }
+}
 
-fn store_in(self: IrArm@compiler/ir/tree, w: Seen) -> IrArm@compiler/ir/tree {
-  let mut stored = self;
-  stored.body = self.body.store_in(w.forget(self.bound_names()));
-  stored
+impl StoredIn for IrArm@compiler/ir/tree {
+  fn store_in(self: IrArm@compiler/ir/tree, w: Seen) -> IrArm@compiler/ir/tree using (stored_blocks) {
+    let mut stored = self;
+    stored.body = self.body.store_in(w.forget(self.bound_names()));
+    stored
+  }
 }
 
 fn giving_fields(self: Seen, gives: bool) -> Seen {
@@ -328,10 +337,6 @@ fn store_steps(self: List[Step@compiler/ir/tree], w: Seen, done: List[Step@compi
   }
 }
 
-fn names_written(self, found: Map[string, bool]) -> Map[string, bool] derived {
-  self.fold_fields(found, |seen, field| if type_holds[field.type, Value@compiler/ir/tree]() { field.value.names_written(seen) } else { seen })
-}
-
 fn writes_through(self: MachineOp@compiler/check/builtins) -> bool {
   self == MRaw@compiler/check/builtins(op: RoStore()) or self == MRaw@compiler/check/builtins(op: RoPoke())
 }
@@ -340,7 +345,7 @@ fn names_written(self: Value@compiler/ir/tree, found: Map[string, bool]) -> Map[
   match self.kind {
     VBinary(_, _, left, right) => found.with_name(left).with_name(right),
     VBuiltin(which, args) => if which.writes_through() { args.fold(found, |seen, a| seen.with_name(a)) } else { found },
-    others => derived self.names_written(found)
+    others => self.kind.fold_parts[Value@compiler/ir/tree](found, |seen, v| v.names_written(seen))
   }
 }
 
@@ -373,7 +378,7 @@ fn may_store(self: Value@compiler/ir/tree) -> bool {
 fn store_func(self: IrFunc@compiler/ir/tree, gives_fields: bool) -> IrFunc@compiler/ir/tree {
   if not self.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.may_store()) { self }
   else {
-    let seen = Seen(known: empty_ordered_map@std/collections/ordered_map(), written: self.body.names_written(empty_map()), gives_fields: gives_fields);
+    let seen = Seen(known: empty_ordered_map@std/collections/ordered_map(), written: self.body.fold_parts[Value@compiler/ir/tree](empty_map(), |seen, v| v.names_written(seen)), gives_fields: gives_fields);
     let mut kept = self;
     kept.body = self.body.store_in(seen);
     kept

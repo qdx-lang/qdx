@@ -80,8 +80,24 @@ fn ends_in_record(self: Term@compiler/ir/tree) -> bool {
   }
 }
 
-fn flatten(self) -> self using (unbox_next) derived {
-  self.map_fields(|field| if type_holds[field.type, Term@compiler/ir/tree]() { field.value.flatten() } else { field.value })
+trait Flattened {
+  fn flatten(self) -> self using (unbox_next) {
+    $(map_holding[Term@compiler/ir/tree](code { self }, fn[F: Flattened]|part| code { $part.flatten() }))
+  }
+}
+
+impl Flattened for Value@compiler/ir/tree {}
+
+impl Flattened for ValueKind@compiler/ir/tree {}
+
+impl Flattened for IrArm@compiler/ir/tree {}
+
+impl[T: Flattened] Flattened for List[T] {}
+
+impl Flattened for Term@compiler/ir/tree {
+  fn flatten(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree using (unbox_next) {
+    self.steps.flatten_steps([], self.result).splice_record_block()
+  }
 }
 
 fn flatten_steps(self: List[Step@compiler/ir/tree], done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Term@compiler/ir/tree {
@@ -109,10 +125,6 @@ fn flatten_steps(self: List[Step@compiler/ir/tree], done: List[Step@compiler/ir/
         tail.flatten_steps(Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.flatten()), tail: done), result)
     }
   }
-}
-
-fn flatten(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree using (unbox_next) {
-  self.steps.flatten_steps([], self.result).splice_record_block()
 }
 
 fn splice_record_block(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree using (unbox_next) {
@@ -280,25 +292,37 @@ fn with_call(self: Scan, label: string, args: List[Atom@compiler/ir/tree], env: 
   }
 }
 
-fn unbox_sites(self, env: List[Known], s: Scan) -> Scan derived {
-  self.fold_fields(s, |found, field| {
-    if type_holds[field.type, Value@compiler/ir/tree]() { field.value.unbox_sites(env, found) } else { found }
-  })
-}
-
-fn unbox_sites(self: IrArm@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
-  self.body.unbox_sites(env.without_names_known(self.bound_names()), s)
-}
-
-fn unbox_sites(self: Value@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
-  match self.kind {
-    VCall(name, type_args, args) => s.with_call(name.call_label@compiler/ir/tree(type_args), args, env),
-    VGet(target, index, _) => match env.known_field(target, index) {
-      Some(_) => Scan(sites: s.sites, forwards: true),
-      None() => s
-    },
-    others => derived self.unbox_sites(env, s)
+trait UnboxSites {
+  fn unbox_sites(self, env: List[Known], s: Scan) -> Scan {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { s }, fn[F: UnboxSites]|found, part| code { $part.unbox_sites(env, $found) }))
   }
+}
+
+impl UnboxSites for ValueKind@compiler/ir/tree {}
+
+impl[T: UnboxSites] UnboxSites for List[T] {}
+
+impl UnboxSites for IrArm@compiler/ir/tree {
+  fn unbox_sites(self: IrArm@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
+    self.body.unbox_sites(env.without_names_known(self.bound_names()), s)
+  }
+}
+
+impl UnboxSites for Value@compiler/ir/tree {
+  fn unbox_sites(self: Value@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
+    match self.kind {
+      VCall(name, type_args, args) => s.with_call(name.call_label@compiler/ir/tree(type_args), args, env),
+      VGet(target, index, _) => match env.known_field(target, index) {
+        Some(_) => Scan(sites: s.sites, forwards: true),
+        None() => s
+      },
+      others => self.kind.unbox_sites(env, s)
+    }
+  }
+}
+
+impl UnboxSites for Term@compiler/ir/tree {
+  fn unbox_sites(self: Term@compiler/ir/tree, env: List[Known], s: Scan) -> Scan { self.steps.steps_sites(env, s, self.result) }
 }
 
 fn steps_sites(self: List[Step@compiler/ir/tree], env: List[Known], s: Scan, result: Value@compiler/ir/tree) -> Scan {
@@ -311,8 +335,6 @@ fn steps_sites(self: List[Step@compiler/ir/tree], env: List[Known], s: Scan, res
     }
   }
 }
-
-fn unbox_sites(self: Term@compiler/ir/tree, env: List[Known], s: Scan) -> Scan { self.steps.steps_sites(env, s, self.result) }
 
 record Scanned { sites: OrderedMap@std/collections/ordered_map[string, List[bool]], forwarding: OrderedMap@std/collections/ordered_map[string, bool] }
 
@@ -628,43 +650,48 @@ fn has_record_block(self: Step@compiler/ir/tree) -> bool {
 
 record Pruning { used: OrderedMap@std/collections/ordered_map[string, bool], pinned: OrderedMap@std/collections/ordered_map[string, bool] }
 
-fn prune(self, p: Pruning) -> self derived {
-  let rebuilt = self.map_fields_with(p, |state, field| {
-    Part(value: if type_holds[field.type, Step@compiler/ir/tree]() { field.value.prune(state) } else { field.value }, state: state)
-  });
-  rebuilt.value
-}
-
-fn prune(self: List[Step@compiler/ir/tree], p: Pruning) -> List[Step@compiler/ir/tree] {
+fn prune(self: Step@compiler/ir/tree, p: Pruning) -> Step@compiler/ir/tree {
   match self {
-    Nil() => [],
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) =>
-        Cons(head: StLet@compiler/ir/tree(name: name,
-          made: made and not (p.pinned.contains(name) and (p.used.contains(name) or not bound.is_quiet())),
-          value: bound.prune(p)),
-          tail: tail.prune(p)),
-      StRun(ran) => Cons(head: StRun@compiler/ir/tree(value: ran.prune(p)), tail: tail.prune(p)),
-      StFields(names, vectors, bound) => Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.prune(p)), tail: tail.prune(p))
-    }
+    StLet(name, made, bound) => StLet@compiler/ir/tree(name: name,
+      made: made and not (p.pinned.contains(name) and (p.used.contains(name) or not bound.is_quiet())),
+      value: bound.map_parts[Step@compiler/ir/tree](|s| s.prune(p))),
+    StRun(ran) => StRun@compiler/ir/tree(value: ran.map_parts[Step@compiler/ir/tree](|s| s.prune(p))),
+    StFields(names, vectors, bound) =>
+      StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.map_parts[Step@compiler/ir/tree](|s| s.prune(p)))
   }
 }
 
-fn drop_unread(self, read_later: OrderedMap@std/collections/ordered_map[string, bool]) -> Part[self, OrderedMap@std/collections/ordered_map[string, bool]] using (unbox_dropped_reads) derived {
-  self.map_fields_with(read_later, |state, field| {
-    if type_holds[field.type, Atom@compiler/ir/tree]() { field.value.drop_unread(state) }
-    else { Part(value: field.value, state: state) }
-  })
+trait UnreadDropped {
+  fn drop_unread(self, read_later: OrderedMap@std/collections/ordered_map[string, bool])
+    -> Part[self, OrderedMap@std/collections/ordered_map[string, bool]] using (unbox_dropped_reads) {
+    $(map_holding_with[Atom@compiler/ir/tree](code { self }, code { read_later }, fn[F: UnreadDropped]|state, part| code { $part.drop_unread($state) }))
+  }
 }
 
-fn drop_unread(self: Atom@compiler/ir/tree, read_later: OrderedMap@std/collections/ordered_map[string, bool]) -> Part[Atom@compiler/ir/tree, OrderedMap@std/collections/ordered_map[string, bool]] {
-  Part(value: self, state: self.names_read(read_later))
+impl UnreadDropped for Value@compiler/ir/tree {}
+
+impl UnreadDropped for ValueKind@compiler/ir/tree {}
+
+impl UnreadDropped for PlacedAtom@compiler/ir/tree {}
+
+impl UnreadDropped for IrArm@compiler/ir/tree {}
+
+impl[T: UnreadDropped] UnreadDropped for List[T] {}
+
+impl UnreadDropped for Atom@compiler/ir/tree {
+  fn drop_unread(self: Atom@compiler/ir/tree, read_later: OrderedMap@std/collections/ordered_map[string, bool])
+    -> Part[Atom@compiler/ir/tree, OrderedMap@std/collections/ordered_map[string, bool]] using (unbox_dropped_reads) {
+    Part(value: self, state: self.names_read(read_later))
+  }
 }
 
-fn drop_unread(self: Term@compiler/ir/tree, read_later: OrderedMap@std/collections/ordered_map[string, bool]) -> Part[Term@compiler/ir/tree, OrderedMap@std/collections/ordered_map[string, bool]] {
-  let result = self.result.drop_unread(read_later);
-  let steps = self.steps.reverse().read_steps_kept(result.state, []);
-  Part(value: Term@compiler/ir/tree(steps: steps.value, result: result.value), state: steps.state)
+impl UnreadDropped for Term@compiler/ir/tree {
+  fn drop_unread(self: Term@compiler/ir/tree, read_later: OrderedMap@std/collections/ordered_map[string, bool])
+    -> Part[Term@compiler/ir/tree, OrderedMap@std/collections/ordered_map[string, bool]] using (unbox_dropped_reads) {
+    let result = self.result.drop_unread(read_later);
+    let steps = self.steps.reverse().read_steps_kept(result.state, []);
+    Part(value: Term@compiler/ir/tree(steps: steps.value, result: result.value), state: steps.state)
+  }
 }
 
 fn read_steps_kept(self: List[Step@compiler/ir/tree], read_later: OrderedMap@std/collections/ordered_map[string, bool], kept: List[Step@compiler/ir/tree])
@@ -700,7 +727,7 @@ fn as_set(self: List[string], set: OrderedMap@std/collections/ordered_map[string
 }
 
 fn needs_rewrite(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]], forwarding: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
-  plans.contains(self.name) or forwarding.contains(self.name) or self.body.calls_any_of@compiler/ir/tree(plans)
+  plans.contains(self.name) or forwarding.contains(self.name) or self.body.calls_any_of(plans)
 }
 
 fn plan_param_ymm(self: List[bool], plans: List[ParamPlan]) -> List[bool] {
@@ -738,7 +765,7 @@ fn unbox_func(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/o
     let t = body_term.drop_unread(empty_ordered_map@std/collections/ordered_map());
     (t, unbox_dropped_reads)
   };
-  { let mut updated = self; updated.params = params; updated.param_ymm = param_ymm; updated.body = swept.value.prune(Pruning(used: swept.state, pinned: pinned)); updated }
+  { let mut updated = self; updated.params = params; updated.param_ymm = param_ymm; updated.body = swept.value.map_parts[Step@compiler/ir/tree](|s| s.prune(Pruning(used: swept.state, pinned: pinned))); updated }
 }
 
 fn unbox_funcs(self: List[IrFunc@compiler/ir/tree], plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]], forwarding: OrderedMap@std/collections/ordered_map[string, bool])

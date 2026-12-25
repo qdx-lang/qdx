@@ -141,18 +141,33 @@ fn merge_ext_args(fn_name: string, args: List[Atom@compiler/ir/tree], idx: i64,
   }
 }
 
-fn scan_ext_calls(self, cur_fn: string, nonneg: OrderedMap@std/collections/ordered_map[string, bool], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo])
-  -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] derived {
-  self.fold_fields(acc, |s, field| {
-    if type_holds[field.type, Value@compiler/ir/tree]() { field.value.scan_ext_calls(cur_fn, nonneg, s) } else { s }
-  })
+trait ExtCalls {
+  fn scan_ext_calls(self, cur_fn: string, nonneg: OrderedMap@std/collections/ordered_map[string, bool], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo])
+    -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { acc }, fn[F: ExtCalls]|found, part| code { $part.scan_ext_calls(cur_fn, nonneg, $found) }))
+  }
 }
 
-fn scan_ext_calls(self: Value@compiler/ir/tree, cur_fn: string, nonneg: OrderedMap@std/collections/ordered_map[string, bool], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo])
-  -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
-  match self.kind {
-    VCall(name, _, args) => if name == cur_fn { acc } else { merge_ext_args(name, args, 0, nonneg, acc) },
-    others => derived self.scan_ext_calls(cur_fn, nonneg, acc)
+impl ExtCalls for ValueKind@compiler/ir/tree {}
+
+impl ExtCalls for IrArm@compiler/ir/tree {}
+
+impl[T: ExtCalls] ExtCalls for List[T] {}
+
+impl ExtCalls for Value@compiler/ir/tree {
+  fn scan_ext_calls(self: Value@compiler/ir/tree, cur_fn: string, nonneg: OrderedMap@std/collections/ordered_map[string, bool], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo])
+    -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
+    match self.kind {
+      VCall(name, _, args) => if name == cur_fn { acc } else { merge_ext_args(name, args, 0, nonneg, acc) },
+      others => self.kind.scan_ext_calls(cur_fn, nonneg, acc)
+    }
+  }
+}
+
+impl ExtCalls for Term@compiler/ir/tree {
+  fn scan_ext_calls(self: Term@compiler/ir/tree, cur_fn: string, nonneg: OrderedMap@std/collections/ordered_map[string, bool], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo])
+    -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
+    self.result.scan_ext_calls(cur_fn, nonneg, scan_ext_calls_steps(cur_fn, self.steps, nonneg, acc))
   }
 }
 
@@ -186,11 +201,6 @@ fn scan_ext_calls_steps(cur_fn: string, steps: List[Step@compiler/ir/tree], nonn
         scan_ext_calls_steps(cur_fn, tail, nonneg, val.scan_ext_calls(cur_fn, nonneg, acc))
     }
   }
-}
-
-fn scan_ext_calls(self: Term@compiler/ir/tree, cur_fn: string, nonneg: OrderedMap@std/collections/ordered_map[string, bool], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo])
-  -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
-  self.result.scan_ext_calls(cur_fn, nonneg, scan_ext_calls_steps(cur_fn, self.steps, nonneg, acc))
 }
 
 fn scan_all_ext_calls(funcs: List[IrFunc@compiler/ir/tree], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo]) -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
@@ -371,28 +381,42 @@ fn self_arg_preserves_nonneg(param: string, arg: Atom@compiler/ir/tree, env: Che
   }
 }
 
-fn self_calls_keep_nonneg(self, fn_name: string, param_idx: i64, param: string, env: CheckEnv) -> bool derived {
-  self.fold_fields(true, |ok, field| {
-    if not ok { ok }
-    else if type_holds[field.type, Value@compiler/ir/tree]() { field.value.self_calls_keep_nonneg(fn_name, param_idx, param, env) }
-    else { ok }
-  })
+trait KeepsNonneg {
+  fn self_calls_keep_nonneg(self, fn_name: string, param_idx: i64, param: string, env: CheckEnv) -> bool {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { true },
+      fn[F: KeepsNonneg]|kept, part| code { $kept and $part.self_calls_keep_nonneg(fn_name, param_idx, param, env) }))
+  }
 }
 
-fn self_calls_keep_nonneg(self: Value@compiler/ir/tree, fn_name: string, param_idx: i64, param: string, env: CheckEnv) -> bool {
-  match self.kind {
-    VCall(name, _, args) =>
-      if name != fn_name { true }
-      else {
-        match atom_at_opt(args, param_idx) {
-          None() => false,
-          Some(a) => self_arg_preserves_nonneg(param, a, env)
-        }
-      },
-    VIf(c, t, e) =>
-      t.self_calls_keep_nonneg(fn_name, param_idx, param, refine_branch(env, c, true))
-        and e.self_calls_keep_nonneg(fn_name, param_idx, param, refine_branch(env, c, false)),
-    others => derived self.self_calls_keep_nonneg(fn_name, param_idx, param, env)
+impl KeepsNonneg for ValueKind@compiler/ir/tree {}
+
+impl KeepsNonneg for IrArm@compiler/ir/tree {}
+
+impl[T: KeepsNonneg] KeepsNonneg for List[T] {}
+
+impl KeepsNonneg for Value@compiler/ir/tree {
+  fn self_calls_keep_nonneg(self: Value@compiler/ir/tree, fn_name: string, param_idx: i64, param: string, env: CheckEnv) -> bool {
+    match self.kind {
+      VCall(name, _, args) =>
+        if name != fn_name { true }
+        else {
+          match atom_at_opt(args, param_idx) {
+            None() => false,
+            Some(a) => self_arg_preserves_nonneg(param, a, env)
+          }
+        },
+      VIf(c, t, e) =>
+        t.self_calls_keep_nonneg(fn_name, param_idx, param, refine_branch(env, c, true))
+          and e.self_calls_keep_nonneg(fn_name, param_idx, param, refine_branch(env, c, false)),
+      others => self.kind.self_calls_keep_nonneg(fn_name, param_idx, param, env)
+    }
+  }
+}
+
+impl KeepsNonneg for Term@compiler/ir/tree {
+  fn self_calls_keep_nonneg(self: Term@compiler/ir/tree, fn_name: string, param_idx: i64, param: string, env: CheckEnv) -> bool {
+    check_self_calls_steps(fn_name, param_idx, param, self.steps, env)
+      and self.result.self_calls_keep_nonneg(fn_name, param_idx, param, env_after_steps(self.steps, env))
   }
 }
 
@@ -408,11 +432,6 @@ fn check_self_calls_steps(fn_name: string, param_idx: i64, param: string, steps:
           and check_self_calls_steps(fn_name, param_idx, param, tail, env)
     }
   }
-}
-
-fn self_calls_keep_nonneg(self: Term@compiler/ir/tree, fn_name: string, param_idx: i64, param: string, env: CheckEnv) -> bool {
-  check_self_calls_steps(fn_name, param_idx, param, self.steps, env)
-    and self.result.self_calls_keep_nonneg(fn_name, param_idx, param, env_after_steps(self.steps, env))
 }
 
 fn env_after_steps(steps: List[Step@compiler/ir/tree], env: CheckEnv) -> CheckEnv {
@@ -489,25 +508,33 @@ fn rewrite_checked_builtin(which: MachineOp@compiler/check/builtins, args: List[
   }
 }
 
-fn eliminate_checks(self, env: CheckEnv) -> self derived {
-  let rebuilt = self.map_fields_with(env, |state, field| {
-    Part(value: if type_holds[field.type, Value@compiler/ir/tree]() { field.value.eliminate_checks(state) } else { field.value },
-      state: state)
-  });
-  rebuilt.value
+trait ChecksEliminated {
+  fn eliminate_checks(self, env: CheckEnv) -> self {
+    $(map_holding[Value@compiler/ir/tree](code { self }, fn[F: ChecksEliminated]|part| code { $part.eliminate_checks(env) }))
+  }
 }
 
-fn eliminate_checks(self: Value@compiler/ir/tree, env: CheckEnv) -> Value@compiler/ir/tree {
-  match self.kind {
-    VBuiltin(which, args) => { let mut updated = self; updated.kind = VBuiltin@compiler/ir/tree(which: rewrite_checked_builtin(which, args, env), args: args); updated },
-    VIf(c, t, e) => {
-      let mut updated = self;
-      updated.kind = VIf@compiler/ir/tree(cond: c,
-      then_term: t.eliminate_checks(refine_branch(env, c, true)),
-      else_term: e.eliminate_checks(refine_branch(env, c, false)));
-      updated
-    },
-    others => derived self.eliminate_checks(env)
+impl ChecksEliminated for ValueKind@compiler/ir/tree {}
+
+impl ChecksEliminated for IrArm@compiler/ir/tree {}
+
+impl[T: ChecksEliminated] ChecksEliminated for List[T] {}
+
+impl ChecksEliminated for Value@compiler/ir/tree {
+  fn eliminate_checks(self: Value@compiler/ir/tree, env: CheckEnv) -> Value@compiler/ir/tree {
+    self.with_kind(match self.kind {
+      VBuiltin(which, args) => VBuiltin@compiler/ir/tree(which: rewrite_checked_builtin(which, args, env), args: args),
+      VIf(c, t, e) => VIf@compiler/ir/tree(cond: c, then_term: t.eliminate_checks(refine_branch(env, c, true)),
+        else_term: e.eliminate_checks(refine_branch(env, c, false))),
+      others => self.kind.eliminate_checks(env)
+    })
+  }
+}
+
+impl ChecksEliminated for Term@compiler/ir/tree {
+  fn eliminate_checks(self: Term@compiler/ir/tree, env: CheckEnv) -> Term@compiler/ir/tree {
+    let (steps, next_env) = elim_checks_steps(self.steps, env, []);
+    Term@compiler/ir/tree(steps: steps, result: self.result.eliminate_checks(next_env))
   }
 }
 
@@ -527,11 +554,6 @@ fn elim_checks_steps(steps: List[Step@compiler/ir/tree], env: CheckEnv, acc: Lis
         elim_checks_steps(tail, env, Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: val.eliminate_checks(env)), tail: acc))
     }
   }
-}
-
-fn eliminate_checks(self: Term@compiler/ir/tree, env: CheckEnv) -> Term@compiler/ir/tree {
-  let (steps, next_env) = elim_checks_steps(self.steps, env, []);
-  Term@compiler/ir/tree(steps: steps, result: self.result.eliminate_checks(next_env))
 }
 
 record SelfCallScan {
@@ -562,41 +584,55 @@ fn mark_varied_params(params: List[string], args: List[Atom@compiler/ir/tree],
   }
 }
 
-fn scan_licm(self, fn_name: string, params: List[string], in_tail: bool, acc: SelfCallScan) -> SelfCallScan derived {
-  self.fold_fields(acc, |s, field| {
-    if type_holds[field.type, Value@compiler/ir/tree]() { field.value.scan_licm(fn_name, params, in_tail, s) } else { s }
-  })
+trait LicmScanned {
+  fn scan_licm(self, fn_name: string, params: List[string], in_tail: bool, acc: SelfCallScan) -> SelfCallScan {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { acc }, fn[F: LicmScanned]|found, part| code { $part.scan_licm(fn_name, params, in_tail, $found) }))
+  }
 }
 
-fn scan_licm(self: Value@compiler/ir/tree, fn_name: string, params: List[string], in_tail: bool, acc: SelfCallScan) -> SelfCallScan {
-  match self.kind {
-    VCall(name, _, args) =>
-      if name != fn_name { acc }
-      else if not in_tail { let mut updated = acc; updated.non_tail = true; updated }
-      else {
-        let mut updated = acc; updated.tail_count = acc.tail_count + 1; updated.varied = mark_varied_params(params, args, acc.varied); updated
-      },
-    VBuiltin(which, args) => match which {
-      MVec(op) => match op {
-        VoWithAtInPlace(_) | VoPushedInPlace(_) | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) =>
-          match args {
-            Cons(first, _) => match first.kind {
-              AVar(n) => { let mut updated = acc; updated.mutated = acc.mutated.with_entry(n, true); updated },
-              AInt(_) | ABool(_) | ABytes(_) | AFn(_) => acc
+impl LicmScanned for ValueKind@compiler/ir/tree {}
+
+impl LicmScanned for IrArm@compiler/ir/tree {}
+
+impl[T: LicmScanned] LicmScanned for List[T] {}
+
+impl LicmScanned for Value@compiler/ir/tree {
+  fn scan_licm(self: Value@compiler/ir/tree, fn_name: string, params: List[string], in_tail: bool, acc: SelfCallScan) -> SelfCallScan {
+    match self.kind {
+      VCall(name, _, args) =>
+        if name != fn_name { acc }
+        else if not in_tail { let mut updated = acc; updated.non_tail = true; updated }
+        else {
+          let mut updated = acc; updated.tail_count = acc.tail_count + 1; updated.varied = mark_varied_params(params, args, acc.varied); updated
+        },
+      VBuiltin(which, args) => match which {
+        MVec(op) => match op {
+          VoWithAtInPlace(_) | VoPushedInPlace(_) | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) =>
+            match args {
+              Cons(first, _) => match first.kind {
+                AVar(n) => { let mut updated = acc; updated.mutated = acc.mutated.with_entry(n, true); updated },
+                AInt(_) | ABool(_) | ABytes(_) | AFn(_) => acc
+              },
+              Nil() => acc
             },
-            Nil() => acc
-          },
-        VoEmpty() | VoWithCapacity(_) | VoAt(_) | VoAtUnchecked(_) | VoWithAt(_) | VoPushed(_) | VoTruncated(_) => acc
+          VoEmpty() | VoWithCapacity(_) | VoAt(_) | VoAtUnchecked(_) | VoWithAt(_) | VoPushed(_) | VoTruncated(_) => acc
+        },
+        MHalt() | MStop() | MLen() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte()
+          | MByteAt() | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_)
+          | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_) | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex()
+          | MCaseNumber(_) | MFunctionCount(_) | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MSimd(_)
+          | MOpaque(_) => acc
       },
-      MHalt() | MStop() | MLen() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte()
-        | MByteAt() | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_)
-        | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_) | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex()
-        | MCaseNumber(_) | MFunctionCount(_) | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MSimd(_)
-        | MOpaque(_) => acc
-    },
-    VShort(_, _, r) => r.scan_licm(fn_name, params, false, acc),
-    VRegion(b, _, _) => b.scan_licm(fn_name, params, false, acc),
-    others => derived self.scan_licm(fn_name, params, in_tail, acc)
+      VShort(_, _, r) => r.scan_licm(fn_name, params, false, acc),
+      VRegion(b, _, _) => b.scan_licm(fn_name, params, false, acc),
+      others => self.kind.scan_licm(fn_name, params, in_tail, acc)
+    }
+  }
+}
+
+impl LicmScanned for Term@compiler/ir/tree {
+  fn scan_licm(self: Term@compiler/ir/tree, fn_name: string, params: List[string], in_tail: bool, acc: SelfCallScan) -> SelfCallScan {
+    self.result.scan_licm(fn_name, params, in_tail, scan_licm_steps(fn_name, params, self.steps, acc))
   }
 }
 
@@ -608,10 +644,6 @@ fn scan_licm_steps(fn_name: string, params: List[string], steps: List[Step@compi
       scan_licm_steps(fn_name, params, tail, v.scan_licm(fn_name, params, false, acc))
     }
   }
-}
-
-fn scan_licm(self: Term@compiler/ir/tree, fn_name: string, params: List[string], in_tail: bool, acc: SelfCallScan) -> SelfCallScan {
-  self.result.scan_licm(fn_name, params, in_tail, scan_licm_steps(fn_name, params, self.steps, acc))
 }
 
 record HoistedLen {

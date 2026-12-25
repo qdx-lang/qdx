@@ -159,7 +159,57 @@ In `std/reflect/`. These work on any record, union or tuple and find the values 
 | `value.fold_parts[X](start: S, step: fn(S, X) -> S)` | `S` | What `step` gives for the last `X` in `value`, where each call gets what the one before gave, and the first gets `start`. |
 | `value.map_parts[X](step: fn(X) -> X)` | the type of `value` | `value` with every such `X` replaced by what `step` gives for it. |
 
-They go straight through every type but `X`. A walk that also has to do something at another type on the way, such as at a block that binds names, cannot use them for the cases that can hold one, since nothing would say that the other type was passed.
+They go straight through every type but `X`. A walk that also has to do something at another type on the way, such as at a block that binds names, cannot use them, since nothing would say that the other type was passed.
+
+Such a walk is a trait. Its default body opens the fields that can hold the type the walk is about, with one of these [macros]({{< relref "/language/macros#going-through-a-type" >}}), and every type on the way has an `impl`. One that is missing is an error.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `fold_holding[X](value: Code[T], start: Code[S], step: fn[F: C](Code[S], Code[F]) -> Code[S])` | `Code[S]` | What `step` gives for the last field of `value` that can hold an `X`, where each call gets what the one before gave, and the first gets `start`. |
+| `map_holding[X](value: Code[T], step: fn[F: C](Code[F]) -> Code[F])` | `Code[T]` | `value` with each such field replaced by what `step` gives for it. |
+| `map_holding_with[X](value: Code[T], start: Code[S], step: fn[F: C](Code[S], Code[F]) -> Code[Part[F, S]])` | `Code[Part[T, S]]` | The same, where each call also gets the state the one before gave, and the first gets `start`. The result holds the new value and the last state. |
+
+```qdx
+union Kind { Name(name: string), Choose(from: Tree, arms: List[Arm]) }
+
+record Tree { kind: Kind }
+
+record Arm { binds: string, body: Tree }
+
+trait Free {
+  fn free(self, bound: List[string], found: List[string]) -> List[string] {
+    $(fold_holding[Tree](code { self }, code { found }, fn[F: Free]|so_far, part| code { $part.free(bound, $so_far) }))
+  }
+}
+
+impl Free for Kind {}
+
+impl[T: Free] Free for List[T] {}
+
+impl Free for Arm {
+  fn free(self: Arm, bound: List[string], found: List[string]) -> List[string] { self.body.free(Cons(head: self.binds, tail: bound), found) }
+}
+
+impl Free for Tree {
+  fn free(self: Tree, bound: List[string], found: List[string]) -> List[string] {
+    match self.kind {
+      Name(name) => if bound.contains(name) { found } else { Cons(head: name, tail: found) },
+      others => self.kind.free(bound, found)
+    }
+  }
+}
+
+fn name(of: string) -> Tree { Tree(kind: Name(name: of)) }
+
+fn main() -> i64 {
+  print("{}", Tree(kind: Choose(from: name("a"), arms: [Arm(binds: "x", body: name("x")), Arm(binds: "y", body: name("b"))])).free([], []).show());
+  0
+}
+```
+
+```output
+["b", "a"]
+```
 
 They cost what a walk written by hand costs. An [opaque type]({{< relref "/language/modules#opaque-types" >}}) is read through its view, and `map_parts` cannot make one.
 
