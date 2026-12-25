@@ -6,10 +6,13 @@ weight: 5
 In `std/encoding/json/`. It reads JSON text into a program's own types and writes them back, as RFC 8259 defines it.
 
 ```qdx
+#[derive(ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
 record Place { x: i64, y: i64 }
 
+#[derive(ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
 union Rank { Novice(), #[rename = "grand-master"] GrandMaster() }
 
+#[derive(ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
 record Player { name: string, best: f64, rank: Rank, team: Option[string], past: List[Place] }
 
 fn main() -> i64 {
@@ -59,6 +62,7 @@ Err(error: DoesNotFit(path: "past[0].y", problem: WrongType(wanted: "number", fo
 - **Every field needs its member.** Only an `Option` may be left out, and it is then `None()`.
 - **A key that no field has is an error.** A misspelled key is found this way. To accept any key, read a `Map[string, Json@std/encoding/json/value]`.
 - **A number has to fit its field.** `300` does not fit a `u8`, and `1.0` is not a whole number.
+- **A type lists what it needs.** `#[derive(ToJson@std/encoding/json/derive)]` lets a record or a union be written, and `FromJson@std/encoding/json/derive` lets it be read. The types of its fields need the same trait.
 - **Some types have no one form in JSON.** A union whose cases have fields, a tuple and `bytes` do not compile. Write an `impl` of `FromJson@std/encoding/json/derive` and `ToJson@std/encoding/json/derive` for a type of your own to choose its form.
 
 ## Errors

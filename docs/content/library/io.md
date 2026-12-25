@@ -238,6 +238,8 @@ fn main() -> i64 {
 
 In `std/cli/cli.qdx`. Declares the `CommandLine` trait (over `CliField`, `CliOptionValue` and `CliScalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command). Fields and cases are configured with [notes]({{< relref "/language/generics#notes" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[default = ...]` and `#[value = "name"]` (which overrides the option's placeholder in usage and help text, such as `--save <name>`, instead of using the field name).
 
+The type of the command line lists the trait, as in `#[derive(CommandLine@std/cli/derive)]`. A union without fields that is a group of flags, as in `measure: Option[Measure]`, lists `CliOptionValue@std/cli/derive`.
+
 Subcommands, options and the words of a union without fields are named as they are in the source. `#[rename_all = "kebab-case"]` on a type turns `LayoutSeed` and `layout_seed` into `layout-seed`, and `#[rename = "..."]` on a field or a case gives it a name of its own. JSON reads the same two notes, and [names in text]({{< relref "/library/collections#names-in-text" >}}) lists the styles.
 
 ```text
