@@ -261,12 +261,44 @@ These are expectations from the benchmarks of 15 December 2026, not measurements
 
 Most of the gain needs `std` rewritten on the new rules, so `nbody`, `strings` and `map` are measured before and after step 3.
 
+## The audit
+
+Counted on 25 December 2026 by a program that read every checked function `compiler/` reaches, with the parts of `std` it uses, and played the rules above on it. For each parameter it chose to borrow or to consume, whichever needs fewer copies. Samples were checked by hand. The copies are an estimate for the code as it is written today, before anything is rewritten for ownership.
+
+| | `compiler/` | `std/` |
+| --- | --- | --- |
+| Functions | 7,097 | 880 |
+| Parameters that hold more than numbers, only read | 8,659 | 632 |
+| The same, consumed | 4,736 | 196 |
+| Functions whose result is borrowed from a parameter | 342 | 38 |
+
+- **Borrowing is the ordinary case.** Two of three such parameters become `&T`, and 380 functions need a lifetime.
+- **About 3,500 copies would have to be written,** in about 2,500 places. 23% are of program trees such as `Ty` and `Expr`, 20% of lists, 14% of names, 10% of `Pos`, 7% of tables and 5% of state passed along, such as `Context` and `Solver`.
+- **Box.** 52 types contain themselves, and 193 of their fields need a `Box`.
+- **Copy and change.** `let mut updated = self` and its like stand about 600 times. Most of them become a plain assignment through `&mut self`.
+
+### Sizes
+
+A record holds its fields inline, so its size is the sum of theirs. The table counts words, with a `string`, a `Vec` and a list stored as one block at 3.
+
+| Declared types | Linked lists | Lists as one block |
+| --- | --- | --- |
+| Up to 8 words | 234 | 281 |
+| 9 to 32 words | 256 | 248 |
+| More than 32 words | 232 | 193 |
+| `Solver` | 574 | 298 |
+| `Expr` of the checked tree | 36 | 41 |
+
+- **A linked list is the wrong shape for inline values.** `Cons(head: T, tail: Box[List[T]])` holds its first item inside every record that has such a list, so a field that is one word today becomes as large as the item.
+- **State of the checker** (`Solver`, `Context`, `Running` and `Copies`) is passed and returned whole and is hundreds of words, so it has to be changed through `&mut`.
+- **`Pos`** is copied more than any other small type, because it holds the name of its file as text. With a number for the file it is a copied value of 3 words or fewer.
+
 ## Order of work
 
-Step 1 is built.
+Steps 1 and 2 are built.
 
 1. **Plain verb names.** Rename the past-participle functions in `std/` (`pushed` to `push`, `truncated` to `truncate`, `reversed` to `reverse`, `sorted` to `sort`, `sorted_by` to `sort_by`, `joined` to `join`, `filtered` to `filter`, `folded` to `fold`, `mapped` to `map`, `mapped_err` to `map_err`), keep `self`-function families apart from type names in the symbol table, and update callers and docs.
-2. **Audit `compiler/` and `std/`.** Count the functions that return or store borrows, the `.clone()` calls region code will need, and the sizes of records and union cases, to find the large ones that are moved often and want a `box`.
+2. **Audit `compiler/` and `std/`.** The section above holds the result.
 3. **Representation.** Make records, tuples and unions of every size inline, add `Box[T]` and write it in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
 4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
 5. **Checker.** Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` (`loops.md`) would end.
