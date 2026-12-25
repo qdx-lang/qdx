@@ -5,7 +5,7 @@ weight: 6
 
 ## Testing
 
-In `std/test/report/`, the trait `Report`, `ReportFile`, the `Difference` and `Outcome` unions, and the claim helpers build test failure reports without IO. Every integer and float type, `bool`, `bytes`, `string`, `char`, `List[T]`, `Vec[T]`, `Simd` and `Function` has an `impl` of `Report`, and records and unions derive it from their fields.
+In `std/test/report/`, the trait `Report`, `ReportFile`, the `Difference` and `Outcome` unions, and the claim helpers build test failure reports without IO. Every integer and float type, `bool`, `bytes`, `string`, `char`, `List[T]`, `Vec[T]`, `Simd` and `Function` has an `impl` of `Report`. A record or union that a test compares lists what the report needs, as in `#[derive(Equal, Show, Report)]`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

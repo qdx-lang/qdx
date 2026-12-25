@@ -710,7 +710,7 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
    3. Default bodies, and traits that ask for others. (Built.)
    4. The walks where several types matter, as traits. (Built. The walk that writes out derived bodies stays until part 7 removes it with them.)
    5. `std/function` with macros, and the hash of a function as written above. (Built.)
-   6. One `impl` for tuples, and an `impl` for each type that uses a trait of `std`.
+   6. One `impl` for tuples, `#[derive(...)]`, and the traits of each type written above it. (Built. `Equal`, `Order`, `Hash`, `Show`, `Display`, `Encode`, `Decode`, `Report` and the traits for JSON and command lines have default bodies. Nothing in `std` or `compiler` is written with `derived` any more.)
    7. Removing `derived`, the five forms and the built-ins they need.
 8. **Reading code,** when something needs it.
 

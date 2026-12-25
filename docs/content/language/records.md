@@ -136,6 +136,7 @@ A function that can fail returns `Result[T, E]` (`Ok(value: T)` or `Err(error: E
 When the error inside `?` differs from the enclosing function's error type `E`, and `E` is a union with exactly one case whose single field has that inner error's type, `?` automatically wraps the inner error in that case. `main` may return `Result[i64, E]` for any `E` with `Show` (or `never`).
 
 ```qdx
+#[derive(Show)]
 union PortError { Parse(error: ParseError), MissingPort() }
 
 fn parse_positive(text: string) -> Result[i64, PortError] {

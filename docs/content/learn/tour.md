@@ -34,6 +34,7 @@ scored 12
 A function that can fail returns a `Result`. Writing `?` after a call returns early with its error, and when the outer error type has a case that holds the inner one, `?` puts the error in that case. Nothing is thrown.
 
 ```qdx
+#[derive(Show)]
 union PortError { Parse(error: ParseError), Zero() }
 
 fn port(text: string) -> Result[i64, PortError] {

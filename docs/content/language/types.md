@@ -141,7 +141,7 @@ A tuple groups unnamed values of any types in order. `()` is the empty tuple, `(
 
 An element is read by its position from 0, as in `t.0` and `t.1`, and a position past the end is refused when the program is compiled, naming the tuple's type and its size. A `let` takes a tuple apart with as many names as it has elements, as in `let (a, b) = t;`. `_` skips an element, a name can itself be a tuple of names, as in `let ((a, b), c) = t;`, and a type may follow the names, as in `let (a, b): (i64, bytes) = t;`. A `let` with the wrong number of names is refused.
 
-A tuple has every [derived function]({{< relref "/language/generics#derived-functions" >}}) its element types have, including `==`, `<`, `show`, hashing, encoding and test reports, and reflection sees its elements as fields named `0`, `1` and so on. `show` writes it as it is written in source, so `(1, "hi")` shows as `(1, "hi")`.
+A tuple has a trait of the library when all its elements have it, which gives it `==`, `<`, `show`, hashing, encoding and test reports, and reflection sees its elements as fields named `0`, `1` and so on. `show` writes it as it is written in source, so `(1, "hi")` shows as `(1, "hi")`.
 
 ```qdx
 fn swap[A, B](p: (A, B)) -> (B, A) { (p.1, p.0) }

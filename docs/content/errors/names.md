@@ -148,7 +148,7 @@ fn main() -> Result[i64, Secret] { Ok(value: 0) }
 ```
 
 ```error
-'main' error type 'Secret' cannot be shown: 'Secret' is opaque and gives no 'compared as' or 'ordered as' view
+'main' error type 'Secret' cannot be shown: it has no impl of 'Show'
 ```
 
-When `main` returns `Result[i64, E]` and returns `Err(error)`, the program prints `error: ` followed by `error.show()`, so `E` must implement `Show` (such as a union deriving `Show`) or be `never`.
+When `main` returns `Result[i64, E]` and returns `Err(error)`, the program prints `error: ` followed by `error.show()`, so `E` must have `Show`, as a union with `#[derive(Show)]` does, or be `never`.

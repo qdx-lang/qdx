@@ -10,6 +10,7 @@ Most data in a qdx program is a record, a union, or a list of them. A record hol
 A record type lists its fields with their types. A record is made by writing the type's name with every field named, and a field is read with a dot. A record value never changes, so to change a field you copy the record into a `let mut` and assign the field, which leaves the old record as it was.
 
 ```qdx
+#[derive(Show)]
 record Player { name: string, x: i64, y: i64 }
 
 fn moved_by(self: Player, dx: i64) -> Player {
@@ -32,6 +33,7 @@ fn main() -> i64 {
 `mira` still has `x` of 3 after the move, because `later` is a separate value. `show()` works on every record without any code of yours, since a record gets `show`, `==` and an order from its fields.
 
 ```qdx
+#[derive(Equal)]
 record Point { x: i64, y: i64 }
 
 fn main() -> i64 {

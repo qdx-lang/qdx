@@ -54,7 +54,7 @@ fn main() -> i64 {
 
 A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot add to it or look inside it, and can compare it only when the parameter has a constraint.
 
-A function's type parameter can carry constraints, each of which names a [trait]({{< relref "/language/generics#traits" >}}), and several are joined with `+`, as in `T: Show + Equal`. `std/ops` declares a trait for each operator, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) lists, and every record and union derives the two traits behind comparison from its fields.
+A function's type parameter can carry constraints, each of which names a [trait]({{< relref "/language/generics#traits" >}}), and several are joined with `+`, as in `T: Show + Equal`. `std/ops` declares a trait for each operator, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) lists, and a record or union gets the two traits behind comparison with `#[derive(Equal, Order)]`.
 
 - `T: Equal` takes any type that `==` works on, and lets the function use `==` and `!=` on its `T` values.
 - `T: Order` takes any type that has an order, and lets the function use `<`, `<=`, `>` and `>=`. `==` needs `Equal` as well, since it never falls back to `order`.
@@ -165,7 +165,7 @@ fn main() -> i64 { print("{}", twice(Point(x: 1, y: 2))) }
 - **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
 - **Names.** A trait's functions belong to the trait's directory, so another directory writes them with its address, as in `p.show@texts()`.
 
-`Equal` and `Order` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it.
+`Equal` and `Order` are ordinary traits whose functions have [default bodies](#default-bodies). `#[derive(Equal, Order)]` compares a type by its fields, or through `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` instead that gives `==` or `<` another meaning.
 
 Prefer small traits, each with one job, such as `Show` or `Hash`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
@@ -200,7 +200,7 @@ area 9, a room
 
 - **The body is checked once**, where the trait is written, even when nothing uses it. It can call the other functions of the trait on `self`, and anything the trait's own directory can use.
 - **A type has a trait only when an `impl` says so.** When every function has a default body, `impl Area for Square {}` is enough.
-- **The body can use a [macro]({{< relref "/language/macros#going-through-a-type" >}})** to go through the fields of the type that takes it. A field without a trait the macro asks for is an error at the `impl`, whether or not anything calls the function.
+- **The body can use a [macro]({{< relref "/language/macros#going-through-a-type" >}})** to go through the fields of the type that takes it. A field without a trait the macro asks for is an error at the `impl`. In the program's own directory it is found even when nothing calls the function, and in another directory when the program uses the trait on that type. Testing a directory makes it the program's own.
 
 ### Deriving traits
 
@@ -454,6 +454,7 @@ impl Renamed for string {
   fn rename(self: string, suffix: string) -> string { self }
 }
 
+#[derive(Equal)]
 union Term { Name(text: string), Number(value: i64), Add(left: Term, right: Term) }
 
 impl Renamed for Term {

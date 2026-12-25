@@ -81,6 +81,7 @@ fn main() -> i64 { 6 * points_for_a_double }
 `==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sort` works on them too. See [comparing values]({{< relref "/language/operators#comparing-values" >}}).
 
 ```qdx
+#[derive(Equal)]
 record Player { name: string, points: i64 }
 
 fn main() -> i64 {

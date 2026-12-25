@@ -5,11 +5,11 @@ weight: 3
 
 ## Comparison and the other operators
 
-In `std/ops/`. Each operator a type other than a machine number can take is a trait there, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) lists. The traits `Equal` and `Order` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer and float type, `bytes`, `string` and `char` have `impl`s of both built on the machine comparisons, `bool` and the SIMD vectors have `Equal`, and the machine types have `impl`s of the arithmetic and bit traits they take, written with the machine operator itself. The arithmetic and bit traits have no derived functions.
+In `std/ops/`. Each operator a type other than a machine number can take is a trait there, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) lists. The traits `Equal` and `Order` give `==`, `!=`, `<`, `<=`, `>` and `>=` to a record or union with `#[derive(Equal, Order)]`, whose cases and fields they compare in order. Every integer and float type, `bytes`, `string` and `char` have `impl`s of both built on the machine comparisons, `bool` and the SIMD vectors have `Equal`, and the machine types have `impl`s of the arithmetic and bit traits they take, written with the machine operator itself. The arithmetic and bit traits have no default bodies, so a type writes an `impl` of them.
 
 ```text
 pub trait Equal[R = self] {
-  fn equals(self, other: R) -> bool derived { ... }
+  const fn equals(self, other: R) -> bool { ... }
 }
 
 pub trait Order[R = self] {
@@ -108,15 +108,16 @@ In `std/hash/hash.qdx`, `FastHasher@std/hash/fast` provides a fast, deterministi
 
 ## Showing
 
-In `std/fmt/`. The trait `Show` writes any value the way it would be written in source, as `Some(value: [1, 2])`. Every integer and float type, `bool`, `bytes`, `string` and `char` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+In `std/fmt/`. The trait `Show` writes any value the way it would be written in source, as `Some(value: [1, 2])`. Every integer and float type, `bool`, `bytes`, `string` and `char` have it, a list shows as `[...]`, and a record or union with `#[derive(Show)]` shows its fields. A map shows as its entries.
 
 ```text
 pub trait Show {
-  fn show(self) -> string derived { ... }
+  fn show(self) -> string { ... }
 }
 ```
 
 ```qdx
+#[derive(Show)]
 record Point { x: i64, y: i64 }
 
 fn main() -> i64 {
@@ -141,6 +142,7 @@ pub trait Display: Show {
 ```
 
 ```qdx
+#[derive(Show)]
 record Version { major: i64, minor: i64 }
 
 impl Display for Version {
@@ -184,7 +186,7 @@ pub trait Decode {
 A `DecodeError` is `UnexpectedEnd()` when the bytes run out, as they do for a list, `Vec` or map whose length says it has more items than follow, `InvalidBool(byte: u8)` for a `bool` byte other than 0 or 1, `InvalidFloat(bits: u64)` for the bits of an infinity or a NaN, `InvalidText(at: i64)` for the position in the input where a `string` stops being valid UTF-8 or a `char` has the number of no character, and `UnknownCase(type_name: bytes, index: i64)` for a case index the type does not have. `NegativeLength(length: i64)` comes from a length below zero, `TrailingBytes(count: i64)` from bytes left after the value, and `UnknownFunction(hash: bytes)` from a [function value]({{< relref "/library/traits#function-values" >}}) whose code the program does not hold.
 
 ```qdx
-#[derive(Encode, Decode)]
+#[derive(Equal, Encode, Decode)]
 union Move { Step(dx: i64, dy: i64), Wait() }
 
 fn main() -> i64 {

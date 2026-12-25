@@ -23,6 +23,7 @@ An [opaque type]({{< relref "/language/modules#opaque-types" >}}) can be made, m
 ## ... is opaque and gives no 'compared as'
 
 ```qdx
+#[derive(Equal)]
 pub opaque record Reading { value: i64 }
 
 fn main() -> i64 {
@@ -31,7 +32,7 @@ fn main() -> i64 {
 ```
 
 ```error
-values of type 'Reading' cannot be compared with '==' or '!=': 'Reading' is opaque and gives no 'compared as' or 'ordered as' view
+'Reading' is opaque and gives no 'compared as' or 'ordered as' view, so the macro used here cannot look inside it
 ```
 
 An opaque type is compared only the way its directory says. Without `compared as` or `ordered as`, it cannot be compared at all. With `compared as` but not `ordered as`, it can be compared but not ordered, and the message ends with `gives 'compared as' but no 'ordered as'`.

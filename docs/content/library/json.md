@@ -6,13 +6,13 @@ weight: 5
 In `std/encoding/json/`. It reads JSON text into a program's own types and writes them back, as RFC 8259 defines it.
 
 ```qdx
-#[derive(ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
+#[derive(Show, ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
 record Place { x: i64, y: i64 }
 
-#[derive(ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
+#[derive(Show, ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
 union Rank { Novice(), #[rename = "grand-master"] GrandMaster() }
 
-#[derive(Display, ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
+#[derive(Show, Display, ToJson@std/encoding/json/derive, FromJson@std/encoding/json/derive)]
 record Player { name: string, best: f64, rank: Rank, team: Option[string], past: List[Place] }
 
 fn main() -> i64 {

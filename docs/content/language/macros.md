@@ -164,7 +164,7 @@ const fn start_code[T](index: Code[i64], other: Code[T]) -> Code[T] {
   by_index(index, |c| c.make(c.map(fn[F: Start]|f| f.with(code { first[F]() }))), other)
 }
 
-#[derive(Display)]
+#[derive(Show, Display)]
 union Choice { Nothing(), Number(value: i64), Both(yes: bool, count: i64) }
 
 fn choose(index: i64) -> Choice { $(start_code[Choice](code { index }, code { Nothing() })) }

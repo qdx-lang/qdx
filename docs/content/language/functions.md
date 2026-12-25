@@ -58,6 +58,7 @@ A function takes `self` when its first parameter is the value it works on, which
 A function's name written where a value goes gives the function as a value, whose type `fn(A, B) -> R` lists the parameter types and the result. A value of that type is called like a function, and the call is checked against its type.
 
 ```qdx
+#[derive(Equal, Show)]
 record Rule { name: string, apply: fn(i64) -> i64 }
 
 fn double(n: i64) -> i64 { n * 2 }

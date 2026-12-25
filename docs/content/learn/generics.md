@@ -10,6 +10,7 @@ A type parameter lets one record, union or function work for many types. A trait
 Type parameters go in brackets after a name. The compiler works out what they stand for at each use, and makes one copy of a generic function for each set of types it is used with.
 
 ```qdx
+#[derive(Show)]
 record Pair[A, B] { first: A, second: B }
 
 fn swapped[A, B](self: Pair[A, B]) -> Pair[B, A] {
@@ -27,7 +28,7 @@ Pair(first: "one", second: 1)
 
 ## Constraints
 
-A generic function knows nothing about its type parameter unless it asks. A constraint after the parameter names a trait the type must have. `Order` gives `<` and the other comparisons. Every integer and float type and `string` has it, and so does every record and union whose fields have it.
+A generic function knows nothing about its type parameter unless it asks. A constraint after the parameter names a trait the type must have. `Order` gives `<` and the other comparisons. Every integer and float type and `string` has it, and a record or union gets it with `#[derive(Order)]`.
 
 ```qdx
 fn larger[T: Order](a: T, b: T) -> T { if a < b { b } else { a } }
@@ -97,4 +98,4 @@ fn main() -> i64 { twice_the_area(Circle(radius: 1)) }
 15:20: error: 'twice_the_area' needs 'T' to have 'Measured', but 'Circle' has no impl of it
 ```
 
-Traits such as `Show` and `Equal` are written once and derived for every record and union from its fields, which is why `show()` and `==` work on your own types with no `impl`. [Type parameters and traits]({{< relref "/language/generics" >}}) in the reference shows how to write one.
+Traits such as `Show` and `Equal` have functions that work for any type through its fields, so a type of your own only lists them, as in `#[derive(Equal, Show)]` above its declaration. Then `show()` and `==` work on it. [Type parameters and traits]({{< relref "/language/generics" >}}) in the reference shows how to write one.

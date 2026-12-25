@@ -76,6 +76,7 @@ The bit operators take integers or SIMD vectors of one type. For two `bool`s, `&
 ## values of type ... cannot be compared
 
 ```qdx
+#[derive(Equal)]
 record Box[T] { value: T }
 
 fn same[T](a: Box[T], b: Box[T]) -> bool { a == b }
@@ -87,7 +88,7 @@ fn main() -> i64 { 0 }
 values of type 'Box[T]' cannot be compared with '==' or '!='. Declare it as 'T: Equal'
 ```
 
-`==` and `!=` on a record or union call its `equals`, which the trait `Equal` derives from the fields when there is no `impl`. They work on every type except a type parameter without `Equal`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message names the field or the type parameter that blocks the comparison, and ends with the fix when there is one.
+`==` and `!=` on a record or union call its `equals`, which comes from the trait `Equal`. A type gets it from `#[derive(Equal)]`, which compares the fields, or from an `impl` of its own. A type parameter needs the constraint `Equal`. The message names the field or the type parameter that blocks the comparison, and ends with the fix when there is one.
 
 ## values of type ... cannot be ordered
 
@@ -378,6 +379,8 @@ Postfix `?` unwraps `Result[T, E]` or `Option[T]`.
 
 ```qdx
 union FirstError { BadFirst() }
+
+#[derive(Show)]
 union SecondError { BadSecond() }
 
 fn step() -> Result[i64, FirstError] { Err(error: BadFirst()) }

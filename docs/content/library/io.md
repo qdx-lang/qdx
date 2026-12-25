@@ -23,7 +23,7 @@ Standard output is in `std/fmt/print.qdx`, and stopping a program in `std/runtim
 A template is text with a hole for each value. `{}` takes the next value after the template, and `{name}` the variable or constant of that name where the call is. A hole writes its value as a reader wants it, so text goes in as it is. `{:?}` and `{name:?}` write it with `show`, as it would be written in source. `{{` and `}}` write a brace.
 
 ```qdx
-#[derive(Display)]
+#[derive(Show, Display)]
 record Point { x: i64, y: i64 }
 
 fn main() -> i64 {
