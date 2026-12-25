@@ -159,7 +159,7 @@ fn main() -> i64 { print("{}", twice(Point(x: 1, y: 2))) }
 
 - **Calls.** `p.show()` calls the version for the type of `p`, chosen when the program is compiled, so it costs the same as a call to an ordinary function. A trait function without a `self` parameter, such as `fn start() -> self`, is called with its type in brackets, as in `start[Point]()`.
 - **Constraints.** A generic function that calls a trait function on its `T` declares `T` with that trait, and each call to the generic function needs an `impl` for the type it is given.
-- **The impl.** It gives every function of the trait, each with the trait's parameters and result where `self` is the type, and nothing else. It takes no `pub`.
+- **The impl.** It gives every function of the trait that has no [default body](#default-bodies), each with the trait's parameters and result where `self` is the type, and nothing the trait does not have. It takes no `pub`.
 - **Type parameters of a trait function.** A trait function can take type parameters of its own, with constraints, as in `fn fed[M: mixer](self, state: M) -> M`, and a call works them out from its arguments as for any generic function. The `impl` writes them in the same order with the same constraints, under any names it likes, as `fn fed[N: mixer](self: Pair, state: N) -> N`. A derived body uses them as the trait wrote them.
 - **Generic types.** One `impl` serves every instance of a generic type. It takes the type's parameters in brackets, each once, with the constraints its functions need, as in `impl[T: Show] Show for List[T]`. A type such as `List[bool]` then has the trait only when `bool` has `Show`.
 - **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
@@ -168,6 +168,65 @@ fn main() -> i64 { print("{}", twice(Point(x: 1, y: 2))) }
 `Equal` and `Order` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it.
 
 Prefer small traits, each with one job, such as `Show` or `Hash`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
+
+### Default bodies
+
+A trait function can have a body. An `impl` that leaves the function out takes that body, and one that writes it uses its own.
+
+```qdx
+trait Area {
+  fn area(self) -> i64
+
+  fn label(self) -> string { "area " ++ self.area().show() }
+}
+
+record Square { side: i64 }
+
+record Room { width: i64, depth: i64 }
+
+impl Area for Square { fn area(self: Square) -> i64 { self.side * self.side } }
+
+impl Area for Room {
+  fn area(self: Room) -> i64 { self.width * self.depth }
+  fn label(self: Room) -> string { "a room" }
+}
+
+fn main() -> i64 { print("{}, {}", Square(side: 3).label(), Room(width: 2, depth: 4).label()); 0 }
+```
+
+```output
+area 9, a room
+```
+
+- **The body is checked once**, where the trait is written, even when nothing uses it. It can call the other functions of the trait on `self`, and anything the trait's own directory can use.
+- **A type has a trait only when an `impl` says so.** When every function has a default body, `impl Area for Square {}` is enough.
+- **The body can use a [macro]({{< relref "/language/macros#going-through-a-type" >}})** to go through the fields of the type that takes it. A field without a trait the macro asks for is an error at the `impl`, whether or not anything calls the function.
+
+### Traits that ask for others
+
+`trait Titled: Named` asks every type with `Titled` to have `Named` too, and `+` joins several, as in `trait Loud: Titled + Show`.
+
+```qdx
+trait Named { fn name(self) -> string }
+
+trait Titled: Named { fn title(self) -> string { "the " ++ self.name() } }
+
+record City { of: string }
+
+impl Named for City { fn name(self: City) -> string { self.of } }
+
+impl Titled for City {}
+
+fn shown[T: Titled](x: T) -> string { x.title() ++ ", or " ++ x.name() }
+
+fn main() -> i64 { print("{}", shown(City(of: "Rome"))); 0 }
+```
+
+```output
+the Rome, or Rome
+```
+
+A default body can call the functions of the traits it asks for, and so can a function whose type parameter has the trait. An `impl` for a type without them is refused.
 
 ### Traits with type parameters
 

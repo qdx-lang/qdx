@@ -253,7 +253,25 @@ fn main() -> i64 { 0 }
 the impl of 'Show' for 'i64' has no 'width'
 ```
 
-An `impl` gives every function of its trait.
+An `impl` gives every function of its trait that has no [default body]({{< relref "/language/generics#default-bodies" >}}).
+
+## ... asks for ..., which ... does not have
+
+```qdx
+trait Named { fn name(self) -> string }
+
+trait Titled: Named { fn title(self) -> string { "the " ++ self.name() } }
+
+impl Titled for i64 {}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'Titled' asks for 'Named', which 'i64' does not have
+```
+
+Write the `impl` of the other trait as well. A trait that [asks for others]({{< relref "/language/generics#traits-that-ask-for-others" >}}) has default bodies and no derived ones (`'Titled' asks for other traits, so its functions have default bodies and no derived ones`), since a type gets a derived function without an `impl` that could be checked.
 
 ## ... has no function ...
 

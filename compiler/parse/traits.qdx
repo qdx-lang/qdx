@@ -1,12 +1,12 @@
 const trait_word: string = "trait"
 
-fn parse_trait_func(self: TypeNames, tokens: List[Token@compiler/lex], public: bool)
-  -> Parsed[TraitFunc@compiler/source] {
+record GotTraitFunc { func: TraitFunc@compiler/source, body: Option[Block@compiler/source], rest: List[Token@compiler/lex] }
+
+fn parse_trait_func(self: TypeNames, tokens: List[Token@compiler/lex], public: bool) -> GotTraitFunc {
   self.trait_func_after(tokens.from_fn_word(), public, tokens.starts_const_fn())
 }
 
-fn trait_func_after(self: TypeNames, tokens: List[Token@compiler/lex], public: bool, is_const: bool)
-  -> Parsed[TraitFunc@compiler/source] {
+fn trait_func_after(self: TypeNames, tokens: List[Token@compiler/lex], public: bool, is_const: bool) -> GotTraitFunc {
   let name = tokens.expect_kw("fn").expect_small("a function");
   let type_params = self.parse_type_params(name.rest);
   let inner = self.with_type_params(Cons(head: self_param@compiler/source, tail: self.params ++ type_params.values));
@@ -15,9 +15,25 @@ fn trait_func_after(self: TypeNames, tokens: List[Token@compiler/lex], public: b
   let ret = inner.parse_type(params.rest.expect_sym("->"));
   let using_list = ret.rest.parse_using();
   let derived = inner.parse_derived(using_list.rest);
-  Parsed(value: TraitFunc(at: tokens.first().at, name: self.identity_here(name.value, public),
+  let body: Parsed[Option[Block@compiler/source]] = if derived.value == None() and derived.rest.is_sym("{") {
+    let block = inner.parse_block(derived.rest);
+    Parsed(value: Some(value: block.value), rest: block.rest)
+  } else { Parsed(value: None(), rest: derived.rest) };
+  GotTraitFunc(func: TraitFunc(at: tokens.first().at, name: self.identity_here(name.value, public),
     type_params: type_params.values, explicit_count: type_params.explicit_count, constraints: type_params.constraints,
-    params: params.value, ret: ret.value, ambients: using_list.value, derived: derived.value, is_const: is_const), rest: derived.rest)
+    params: params.value, ret: ret.value, ambients: using_list.value, derived: derived.value, has_default: body.value != None(),
+    is_const: is_const), body: body.value, rest: body.rest)
+}
+
+fn default_func(self: TraitFunc@compiler/source, trait: TypeConstraint@compiler/source, params: List[string], body: Block@compiler/source)
+  -> Func@compiler/source {
+  Func(at: self.at, name: self.default_function(), type_params: Cons(head: self_param@compiler/source, tail: params ++ self.type_params),
+    explicit_count: 0, constraints: Cons(head: trait, tail: self.constraints), params: self.params.map(|p| p.as_whole()), ret: self.ret,
+    ambients: self.ambients, body: body, test: None(), impl_of: None(), is_const: self.is_const, is_derived: false)
+}
+
+fn as_whole(self: Param@compiler/source) -> Param@compiler/source {
+  if self.passing == ByRest@compiler/source() { let mut whole = self; whole.passing = ByValue@compiler/source(); whole } else { self }
 }
 
 const derived_word: string = "derived"
@@ -35,17 +51,30 @@ fn parse_derived(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Op
   }
 }
 
-fn trait_funcs_loop(self: TypeNames, tokens: List[Token@compiler/lex], public: bool)
-  -> Parsed[List[TraitFunc@compiler/source]] {
+fn trait_funcs_loop(self: TypeNames, tokens: List[Token@compiler/lex], public: bool) -> Parsed[List[GotTraitFunc]] {
   if tokens.is_sym("}") { Parsed(value: [], rest: tokens.after()) } else {
     let one = self.parse_trait_func(tokens, public);
     let more = self.trait_funcs_loop(one.rest, public);
-    Parsed(value: Cons(head: one.value, tail: more.value), rest: more.rest)
+    Parsed(value: Cons(head: one, tail: more.value), rest: more.rest)
   }
 }
 
-fn parse_trait(self: TypeNames, tokens: List[Token@compiler/lex], public: bool)
-  -> Parsed[TraitDecl@compiler/source] {
+record GotTrait { decl: TraitDecl@compiler/source, defaults: List[Func@compiler/source], rest: List[Token@compiler/lex] }
+
+fn default_funcs(self: List[GotTraitFunc], trait: TypeConstraint@compiler/source, params: List[string]) -> List[Func@compiler/source] {
+  match self {
+    Nil() => [],
+    Cons(head, tail) => {
+      let later = tail.default_funcs(trait, params);
+      match head.body {
+        None() => later,
+        Some(body) => Cons(head: head.func.default_func(trait, params, body), tail: later)
+      }
+    }
+  }
+}
+
+fn parse_trait(self: TypeNames, tokens: List[Token@compiler/lex], public: bool) -> GotTrait {
   let name = tokens.after().expect_capital("a trait");
   let params = if name.rest.is_sym("[") { self.trait_params_loop(name.rest.after(), []) }
     else { Parsed(value: [], rest: name.rest) };
@@ -54,13 +83,21 @@ fn parse_trait(self: TypeNames, tokens: List[Token@compiler/lex], public: bool)
       fail@compiler/report(tokens.first().at, "'" ++ name.value ++ "' is a closed trait, so it lists its types and takes no type parameters")
     };
     let members = self.member_types(params.rest.after());
-    Parsed(value: TraitDecl(at: tokens.first().at, name: self.identity_here(name.value, public),
-      params: [], funcs: [], members: members.value), rest: members.rest)
+    GotTrait(decl: TraitDecl(at: tokens.first().at, name: self.identity_here(name.value, public),
+      params: [], asked: [], funcs: [], members: members.value), defaults: [], rest: members.rest)
   } else {
-    let inside = self.with_type_params(params.value.map(|p| p.name));
-    let funcs = inside.trait_funcs_loop(params.rest.expect_sym("{"), public);
-    Parsed(value: TraitDecl(at: tokens.first().at, name: self.identity_here(name.value, public),
-      params: params.value, funcs: funcs.value, members: []), rest: funcs.rest)
+    let names = params.value.map(|p| p.name);
+    let inside = self.with_type_params(names);
+    let asked: Parsed[List[TraitRef@compiler/source]] = if params.rest.is_sym(":") { inside.join_traits(params.rest.after()) }
+      else { Parsed(value: [], rest: params.rest) };
+    let funcs = inside.trait_funcs_loop(asked.rest.expect_sym("{"), public);
+    if asked.value != [] and funcs.value.any(|f| f.func.derived != None()) {
+      fail@compiler/report(tokens.first().at, "'" ++ name.value ++ "' asks for other traits, so its functions have default bodies and no derived ones")
+    };
+    let own = TypeConstraint@compiler/source(param: self_param@compiler/source, trait: pack_site@compiler/source(tokens.first().at, name.value),
+      args: names.map(|n| TParam(name: n)));
+    GotTrait(decl: TraitDecl(at: tokens.first().at, name: self.identity_here(name.value, public),
+      params: params.value, asked: asked.value, funcs: funcs.value.map(|f| f.func), members: []), defaults: funcs.value.default_funcs(own, names), rest: funcs.rest)
   }
 }
 

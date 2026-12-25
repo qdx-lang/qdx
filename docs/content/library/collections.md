@@ -159,6 +159,8 @@ In `std/reflect/`. These work on any record, union or tuple and find the values 
 | `value.fold_parts[X](start: S, step: fn(S, X) -> S)` | `S` | What `step` gives for the last `X` in `value`, where each call gets what the one before gave, and the first gets `start`. |
 | `value.map_parts[X](step: fn(X) -> X)` | the type of `value` | `value` with every such `X` replaced by what `step` gives for it. |
 
+They go straight through every type but `X`. A walk that also has to do something at another type on the way, such as at a block that binds names, cannot use them for the cases that can hold one, since nothing would say that the other type was passed.
+
 They cost what a walk written by hand costs. An [opaque type]({{< relref "/language/modules#opaque-types" >}}) is read through its view, and `map_parts` cannot make one.
 
 ## Maps

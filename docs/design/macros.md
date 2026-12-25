@@ -195,7 +195,19 @@ fn deps(self: Expr, acc: List[string]) -> List[string] {
 }
 ```
 
-- **A call writes the type arguments marked `explicit`**, and the others are worked out. Today it writes all of them or none.
+**`fold_parts` is for a walk where one type matters.** It goes straight through every other type, so a walk that also treats an `Arm` in its own way would never call its function for `Arm`, and nothing would say so. A walk where several types matter is a trait. Its default body opens the fields that can hold the type the walk is about, and each type on the way has an `impl`, which is empty where the type needs nothing of its own.
+
+```qdx
+trait Free { fn free(self, bound: List[string], found: List[string]) -> List[string] { $(free_code(code { self }, code { bound }, code { found })) } }
+
+impl Free for Kind {}
+
+impl[T: Free] Free for List[T] {}
+```
+
+A type on the way without an `impl` is an error, so a type added to the tree later stops the build until every such walk says what it means there.
+
+- **A call writes the type arguments marked `explicit`**, and the others are worked out.
 - **`others` is allowed only when its arm hands the whole value on to a function.** A plain catch-all would silently take in every case added later.
 
 ## Default bodies in place of `derived`
@@ -232,7 +244,7 @@ A copy of the compiler had the functions above and six of the walks in `compiler
 | Does a walk cost more as an ordinary function with a closure? | No. A walk over a small tree ran 5.5% fewer instructions, and the time of the converted compiler did not change measurably |
 | Does the compiler still give the same result? | Yes. It built itself to the same bytes twice, and built the unconverted source to the same bytes as before |
 | Does the new form take longer to compile? | Not measurably, for six walks |
-| Does a walk that treats several types in its own way fit? | `names_bound` does, with a function for each of these types |
+| Does a walk that treats several types in its own way fit? | Not with `fold_parts`, which gave a wrong answer without an error. As a trait it gave the right one, and leaving out an `impl` was an error |
 | Can a macro look inside a closure? | Yes, in an `impl` for `Function`. Comparing, ordering, hashing, showing, saving and loading in `std/function` ran as macros and gave the same output as before |
 | What if a macro makes a new closure of the type it looks inside? | It works. The compiler sees the new closure after macros have run and goes round again |
 
@@ -656,10 +668,12 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one. (Built.)
 7. **Removing `derived`,** in parts that each end as a step does.
    1. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions. (Built.)
-   2. The walks of `compiler/` as ordinary functions. (Built for 60 walks that are written for one type.)
-   3. `std/function` with macros, and the hash of a function as written above.
-   4. Default bodies, and an `impl` for each type that uses a trait.
-   5. Removing `derived`, the five forms and the built-ins they need.
+   2. The walks of `compiler/` where one type matters, as ordinary functions. (Built for 60 of them.)
+   3. Default bodies, and traits that ask for others. (Built.)
+   4. The walks where several types matter, as traits.
+   5. `std/function` with macros, and the hash of a function as written above.
+   6. One `impl` for tuples, and an `impl` for each type that uses a trait of `std`.
+   7. Removing `derived`, the five forms and the built-ins they need.
 8. **Reading code,** when something needs it.
 
 `docs/content` and `bootstrap/qdx` follow with each step that changes the language.
