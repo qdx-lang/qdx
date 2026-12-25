@@ -125,7 +125,7 @@ fn main() -> i64 { 0 }
 
 A claim that holds one way or another does not pin a rule. Each case gets its own test and name.
 
-## a claim is comparisons and calls joined with 'and'
+## a claim is comparisons, calls, names and fields joined with 'and'
 
 ```qdx
 fn double(n: i64) -> i64 { n * 2 }
@@ -135,7 +135,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a claim is comparisons and calls joined with 'and'. Move anything else into a let or a function
+a claim is comparisons, calls, names and fields joined with 'and'. Move anything else into a let or a function
 ```
 
 The claim has one shape so a failure can be reported part by part. Branches and other work go in a `let` before it, or in a function.

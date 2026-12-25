@@ -115,6 +115,7 @@ pub union IoError {
 | `read_file@std/os(path: string)` | `Result[bytes, IoError@std/os]` | The whole content of a file. |
 | `read_stdin@std/os()` | `Result[bytes, IoError@std/os]` | All bytes from standard input until end of input. |
 | `read_stdin_line@std/os()` | `Result[Option[string], IoError@std/os]` | The next line from standard input without its trailing `\n`, or `None()` at end of input. A line that is not valid UTF-8 gives `NotText`. |
+| `stdin_is_terminal@std/os()`, `stdout_is_terminal@std/os()`, `stderr_is_terminal@std/os()` | `bool` | Whether the stream is a terminal and not a file or a pipe, as a program asks before it writes colours. On Windows a terminal is a console. |
 | `write_text@std/os(path: string, content: string, mode: i64)` | `Result[(), IoError@std/os]` | As `write_file`, with text. |
 | `write_file@std/os(path: string, content: bytes, mode: i64)` | `Result[(), IoError@std/os]` | Replaces the file at `path` with `content`, with the given permissions. A device or a pipe at `path`, such as `/dev/null`, is written in place and kept. A directory gives `IsADirectory`. |
 | `make_directory@std/os(path: string)` | `Result[(), IoError@std/os]` | Creates a directory, giving `AlreadyExists` if it exists. |
@@ -166,10 +167,11 @@ the sheet is empty
 
 ## Arguments and processes
 
-The arguments a program was started with are in `std/os/arguments.qdx` and written bare. Both functions use the capability `arguments: ()` from `std/os/sys/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
+The arguments a program was started with are in `std/os/arguments.qdx` and written bare, except for `args`, which takes its address because so many programs have a name of their own spelled that way. They use the capability `arguments: ()` from `std/os/sys/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
+| `args@std/os()` | `Vec[string]` | Every argument after the program's own name. |
 | `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: i64)` | `string` | The argument at `index`. `arg(0)` is the program's name. Stops the program with `arg: index is outside the arguments` if `index` is outside them. |
 

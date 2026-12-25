@@ -30,7 +30,7 @@ Put the program in `clamp.qdx` and run its tests with `bootstrap/qdx test clamp.
 
 ## One rule to a test
 
-A claim is comparisons and calls joined with `and`. It cannot use `or`, `if` or `match`, so each case gets a test and a name of its own.
+A claim is comparisons, calls, names and fields joined with `and`. It cannot use `or`, `if` or `match`, so each case gets a test and a name of its own.
 
 ```qdx
 fn clamped(n: i64, low: i64, high: i64) -> i64 {

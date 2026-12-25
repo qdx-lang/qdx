@@ -11,6 +11,7 @@ weight: 2
 | --- | --- | --- | --- |
 | `data.starts_at(part: bytes, at: i64)` | `bool` | Whether `part` appears in `data` at position `at`. | |
 | `data.index_of_byte(wanted: u8, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `data` if there is none. | |
+| `data.repeat(count: i64)` | `bytes` | `data` written `count` times. Stops if `count` is negative. | One allocation, filled by doubling. |
 | `data.hex_of()` | `string` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
 
 `show` writes `data` as a literal, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. A hole `{}` writes it the same way, so `print_bytes` is what writes the data itself.
@@ -47,6 +48,9 @@ In `std/math/generic/number/`, which also declares the trait `Integer`, with `to
 | `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)` | `Option[T]` | `Some` with the result, or `None()` where the operator would wrap. | One overflow check. |
 | `a.saturating_add(b)`, `a.saturating_sub(b)`, `a.saturating_mul(b)` | `T` | The result, or the largest or smallest value of `T` where the operator would wrap. | One overflow check. |
 | `x.try_into()` | `Option[U]` | `Some` with `x` as the integer type `U` its result goes to, or `None()` when the value does not fit `U`. `f32`, `f64` and `bf16` always give `Some`, with the nearest value; `f16` gives `None()` when `x` is too large. | Two conversions and two comparisons. |
+| `x.abs()` | `T` | `x` without its sign. The smallest value of a signed type has no positive partner, so it stays as it is, as `-x` does. | A few instructions. |
+| `x.min(y)`, `x.max(y)` | `T` | The smaller or the larger of two integers of one type. | A few instructions. |
+| `x.clamp(low, high)` | `T` | `low` if `x` is below it, `high` if `x` is above it, and `x` otherwise. Stops if `low` is above `high`. | A few instructions. |
 | `x.to_text()` | `string` | `x` in decimal, with `-` in front if negative. | |
 | `text.parse()` | `Result[T, ParseError]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `ParseError`: `Empty()`, `InvalidDigit(at: i64)`, `TooLarge()` or `TooSmall()`, the last two meaning outside the range of `T`. It reads [floats]({{< relref "/library/bytes#floats" >}}) too. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
@@ -94,6 +98,7 @@ The mathematical functions, from `exp` to `atanh` below, are for every float typ
 | `x.sqrt()` | the type of `x` | The square root of `x`. Stops if `x` is below zero. | One instruction. |
 | `x.abs()` | the type of `x` | `x` without its sign. | One instruction and one load. |
 | `x.min(y)`, `x.max(y)` | the type of `x` | The smaller or the larger of two floats of one type. | One instruction. |
+| `x.clamp(low, high)` | the type of `x` | `low` if `x` is below it, `high` if `x` is above it, and `x` otherwise. Stops if `low` is above `high`. | A few instructions. |
 | `x.floor()`, `x.ceil()`, `x.trunc()` | the type of `x` | The nearest whole number at or below `x`, at or above it, or toward zero. | One instruction. |
 | `x.round()` | the type of `x` | The nearest whole number, with a half going away from zero, so `2.5` gives `3.0` and `-2.5` gives `-3.0`. | A few instructions. |
 | `x.mul_add(y, z)` | the type of `x` | `x * y + z`, rounded once where the two operators round twice. Stops if the result is too large. | One instruction. |

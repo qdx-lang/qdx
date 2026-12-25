@@ -23,7 +23,7 @@ fn main() -> i64 { round_score(1, 2) }
 - **Where:** a test can stand only after a function's body, or after another test of the same function. That function is its subject. Since qdx has no comments, a function's tests are also its documentation, and moving or deleting a function takes its tests with it.
 - **Name:** a test's name shares the directory's names with its functions, so it must be unique there. Name it after the rule, as above. A test cannot be called.
 - **Body:** a block of `let`s, then the claim, which is the block's value and must be a `bool`.
-- **The claim** is made of comparisons and calls joined with `and`, with no parentheses around any group of them, and any call may follow `not`. It cannot contain `or`, `if` or `match`, so write one test for each case and put any other work in a `let` or a function. `expect` cannot be used in a test.
+- **The claim** is made of comparisons, calls, names and fields joined with `and`, with no parentheses around any group of them. A name or a field must be a `bool`, and it or a call may follow `not`. It cannot contain `or`, `if` or `match`, so write one test for each case and put any other work in a `let` or a function. `expect` cannot be used in a test.
 - **The subject:** the body must call its subject, and the claim must use that call's result, directly or through `let`s. A test that checks only the library or the language is refused.
 - **Capabilities:** a test is given no [capability]({{< relref "/language/ambients" >}}), so one that reaches `print`, a file, another program, `arg` or `arg_count` is refused, and its result never depends on the command line.
 

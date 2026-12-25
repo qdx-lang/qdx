@@ -19,6 +19,9 @@ In `std/text/string/`, for the type [`string`]({{< relref "/language/types#text"
 | `s.starts_at(part: string, at: i64)` | `bool` | Whether `part` appears in `s` at position `at`. | |
 | `s.starts_with(start: string)` | `bool` | Whether `s` starts with `start`. | |
 | `s.ends_with(ending: string)` | `bool` | Whether `s` ends with `ending`. | |
+| `s.strip_prefix(prefix: string)` | `Option[string]` | What follows `prefix`, or `None()` if `s` does not start with it. | Copies the rest. |
+| `s.strip_suffix(suffix: string)` | `Option[string]` | What comes before `suffix`, or `None()` if `s` does not end with it. | Copies the rest. |
+| `s.repeat(count: i64)` | `string` | `s` written `count` times. Stops if `count` is negative. | One allocation, filled by doubling. |
 | `s.contains(part: string)` | `bool` | Whether `part` appears anywhere in `s`. | As `index_of`. |
 | `s.index_of(part: string, from: i64)` | `Option[i64]` | The first position of `part` at or after `from`, or `None()`. | Up to the length of `s` times the length of `part`. |
 | `s.split(separator: string)` | `List[string]` | The pieces of `s` between separators, one more than there are separators. Stops if `separator` is empty. | As `index_of`, and a copy of each piece. |
@@ -41,6 +44,8 @@ fn main() -> i64 {
   print("lines: {}", "one\ntwo\n".lines());
   print("index_of: {}", line.index_of("=", 7));
   print("replaced: {}", line.trim().replace("=", ": "));
+  print("strip_prefix: {}", line.trim().strip_prefix("name="));
+  print("repeat: {}", "-=".repeat(3));
   print("ascii_upper: {}", line.slice(7, 11).ascii_upper());
   print("chars: {}", line.slice(7, 11).chars());
   print("to_string: {}", wrong);
@@ -54,6 +59,8 @@ contains: true
 lines: ["one", "two"]
 index_of: Some(value: 17)
 replaced: name: Zoë;  age: 31
+strip_prefix: Some(value: "Zoë;  age=31")
+repeat: -=-=-=
 ascii_upper: ZOë
 chars: Vec['Z', 'o', 'ë']
 to_string: Err(error: InvalidUtf8(at: 2))
