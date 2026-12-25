@@ -4,12 +4,24 @@ Status: draft, rewritten 25 December 2026 for ownership (`ownership.md`), permis
 
 `join` spreads heavy calculation over the processor. `tasks.md` is about waiting for many things at once. Both run on the same workers and stacks.
 
+## The rule
+
+**Many can read a value, or one can change it, and never both at once.** It is the rule of `ownership.md`, and it holds the same between threads as inside one. It is checked when compiling, so it costs nothing while the program runs.
+
+Threads add one thing to check, which is whether a value can be changed without its writer seeing it. The trait `Send` says that it cannot.
+
+- **A type has `Send`** when everything it holds has it. The compiler works this out, and nobody writes it on a type. It is the one trait a type has without an `impl`, because it follows from what the type holds.
+- **`Rc[T]` has no `Send`,** since copying one changes a count that others use. `Arc[T]` has it when `T` does.
+- **A closure has `Send`** when all it holds has it and it uses no `static mut`.
+- **A generic function asks for it,** as in `par_map[T: Send]`, so its signature shows that it passes values to other threads.
+- **Rust needs a second trait, `Sync`,** for types such as `Cell` that change while others only read them. qdx has none, so what can move to another thread can also be read by several.
+
 ## Requirements
 
 In order of importance:
 
-1. **The same result as one thread.** A program gives the same value and stops in the same way on any number of cores and under any schedule. Running out of memory is the one exception, since it depends on the machine already.
-2. **No data races,** refused when compiling.
+1. **No data races,** refused when compiling.
+2. **The same result as one thread** for a function without a permission. It gives the same value and stops in the same way on any number of cores and under any schedule. Running out of memory is the one exception, since it depends on the machine already.
 3. **Nothing is copied at a join.** A value made in a branch is moved to the parent as its words.
 4. **No cost to a program without it.** Such a program has no workers and no atomic instruction.
 5. **One primitive.** The compiler and the runtime know `join`, and everything else is written in `std`.
@@ -18,13 +30,13 @@ In order of importance:
 ## Writing it
 
 ```text
-pub fn join[A, B, L: #[uses()] once fn() -> A, R: #[uses()] once fn() -> B](left: L, right: R) -> (A, B)
+pub fn join[A: Send, B: Send, L: Send + once fn() -> A, R: Send + once fn() -> B](left: L, right: R) -> (A, B)
 
 let (low, high) = join(|| sum(&prices.slice(0, half)), || sum(&prices.slice(half, count)));
 ```
 
 - **A branch can borrow from its parent.** The parent waits, so everything it holds stays alive, and the stack never moves. Both branches may read one value. Two branches may change two parts of one `Vec` through `split_at_mut`, and the ownership rules already refuse two that change the same part.
-- **A branch has no permission.** `#[uses()]` with nothing between the brackets says that a closure uses nothing outside. It is the spelling `capabilities.md` already has for a stored closure, and it settles how a function that passes a closure on to `join` says so. A branch can therefore not print, read a file or use a `static mut`.
+- **A branch may use what its writer may use.** A closure's permission counts for the function that writes it (`capabilities.md`), so two files can be read side by side in a function with `#[uses(fs.read)]`. The signature already tells the reader that the result depends on the outside. When both branches print, their lines come in any order.
 - **Gathering** is returning. A branch that finds errors returns them beside its value, and the parent puts the left ones first. The `collect` and `reduce` ambients that `ambient.md` planned for this are not needed, and ambients leave the language (`state.md`).
 
 ### In `std`
@@ -39,6 +51,7 @@ A stop takes effect when every branch before it, in the order one thread would r
 
 - **The left branch stops.** The program stops at once and does not wait for the right one.
 - **The right branch stops.** The stop is kept until the left branch has finished. If the left one stops too, its message is the one written. If the left one never ends, neither does the program, as on one thread.
+- **What was done stays done.** A file the right branch wrote is there, even when the left one stops.
 - **What counts.** This covers `panic`, a division by zero, an index outside a `Vec` and a recursion that is too deep.
 - **How.** A branch that stops on another worker writes its message into the `join` it belongs to and gives its worker back. Nothing on its stack is dropped, because the program is about to end.
 
@@ -70,10 +83,10 @@ A branch that another worker takes runs on a fresh stack, and it starts at the d
 
 ## Shared ownership
 
-`Rc[T]` counts with a plain number and `Arc[T]` with an atomic one (`ownership.md`). Two threads that change a plain count at once can lose a change, so a branch cannot use an `Rc` from outside itself.
+`Rc[T]` counts with a plain number and `Arc[T]` with an atomic one (`ownership.md`). Two threads that change a plain count at once can lose a change, so an `Rc` stays on one thread.
 
-- **A closure given to `join` that holds or borrows an `Rc`** is refused, and the error suggests `Arc`.
-- **An `Rc` made inside a branch** can be used there and returned, since the parent goes on only when the branch is done.
+- **A closure given to `join` that holds or borrows an `Rc`** has no `Send`. It is refused, and the error names the `Rc` and suggests `Arc`.
+- **A branch can make and use an `Rc` of its own,** and cannot return it.
 
 ## Rejected
 
@@ -84,7 +97,6 @@ A branch that another worker takes runs on a fresh stack, and it starts at the d
 
 ## Open
 
-- **Generic functions.** `par_map[T]` passes values of a type it does not know to other threads, so its signature has to say that `T` holds no `Rc`. How that is written is open. Rust uses the traits `Send` and `Sync`.
 - **Counting instructions and `qdx bench`** need a count for each worker, added at the end.
 - **Memory of many regions.** How large the bump heap of a stack starts.
 - **What a `join` costs when nobody takes the branch.** It is measured first, because `par_map` depends on it.

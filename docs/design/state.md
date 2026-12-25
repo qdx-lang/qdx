@@ -54,7 +54,7 @@ pub fn on_call() -> i64 {
 
 - **The project chooses the word** and lists it in the `permissions` of its `qdx.json`. Several statics can share one word.
 - **A `static mut` without a word is refused.**
-- **Tests, `const fn` and `join` branches cannot use one,** since they have no permission.
+- **Tests and `const fn` cannot use one,** since they have no permission. Neither can a branch of `join` or a task, since two of them could change it at once (`parallelism.md`).
 - **A `const` never takes a permission,** and neither does a `static` whose value never changes. There is nothing to warn about.
 
 ## In place of ambients

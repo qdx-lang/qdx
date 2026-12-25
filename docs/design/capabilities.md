@@ -21,7 +21,7 @@ fn total(prices: &Vec[i64]) -> i64
 
 - Permissions are written only inside `uses(...)`. A bare word in a note is a flag, as `positional` is for `std/cli`, so the two are never mixed up.
 - A missing word and one that is not needed are both refused. The error lists every function to change, each with its finished line.
-- Tests, `const fn` and `join` branches have no permission.
+- Tests and `const fn` have no permission.
 - `main` lists what the whole program may do.
 - Names form a tree with dots, and a name includes everything below it, so `fs` is `fs.read` and `fs.write`.
 - A `static mut` names a permission too, and a function that uses it says so in the same way (`state.md`).
@@ -33,7 +33,7 @@ About 500 of the 6,730 functions in the repository need a line, by a count on 23
 
 A closure's permission counts for the function that writes the closure, so `fold` and `Map` need no line. Of about 5,100 closures in the repository 32 use anything outside.
 
-- `join` refuses a closure that uses a permission. A function that passes a closure on to `join` has to say so in its own signature. `parallelism.md` proposes `#[uses()]` before the closure's type, with nothing between the brackets.
+- `join` takes a closure that uses a permission, as `fold` does. What it refuses is a closure without `Send` (`parallelism.md`), such as one that uses a `static mut`.
 - A stored `dyn` closure that uses one says it in its type, so it cannot be hidden in a record. The note goes right before the type, as in `job: #[uses(clock)] dyn fn(i64) -> i64`.
 
 ## `extern`

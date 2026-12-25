@@ -4,6 +4,10 @@ Status: draft, rewritten 25 December 2026 for ownership (`ownership.md`), permis
 
 `join` (`parallelism.md`) spreads calculation over the processor and gives the same result as one thread. A task is for a program that waits for many things, such as a server. What such a program does depends on what arrives first.
 
+## The rule
+
+**Many can read a value, or one can change it, and never both at once.** It is the rule of `ownership.md`, and it holds the same between threads as inside one. It is checked when compiling, so it costs nothing while the program runs. `parallelism.md` describes `Send`, the trait that keeps it between threads.
+
 ## A task
 
 A task is a function that runs on a stack of its own. When it waits, for example in a `read` with no data yet, its worker leaves that stack as it is and runs another task.
@@ -55,12 +59,12 @@ A server starts a task for each connection and cannot keep a name for each. A `T
 
 - **A `channel` comes first.** It moves a value from one task to another, so one task owns it at a time. It has a fixed length, and sending to a full one waits. A fast sender can then not fill the memory.
 - **A `Mutex` may come later,** if a real server is too slow without it. It would hold its value and give it only to a closure, as in `online.change(|n| n = n + 1)`, so unlocking cannot be forgotten.
-- **A `static mut` is refused in a task,** since two tasks could change it at once. Only code outside every task can use one.
+- **A `static mut` is refused in a task,** since two tasks could change it at once. A closure that uses one has no `Send`, which `start` asks for. Only code outside every task can use one.
 - **A task may hold an `Arc[T]`** and never an `Rc[T]`, for the reason in `parallelism.md`. The error for an `Rc` suggests `Arc`.
 
 ## What a reader sees
 
-The order in which tasks arrive differs between runs, so a function that receives from a channel or takes the next finished task has a permission, `tasks`, and says so in `#[uses(tasks)]`. Tests, `const fn` and the branches of a `join` have none.
+The order in which tasks arrive differs between runs, so a function that receives from a channel or takes the next finished task has a permission, `tasks`, and says so in `#[uses(tasks)]`. Tests and `const fn` have none.
 
 Starting a task and waiting for it by name gives the same result every time, as long as the task itself does. That needs no permission of its own, and what the task uses counts for the function that writes it.
 
@@ -80,7 +84,6 @@ When every task waits for another one, and none waits for the OS, the program ca
 
 - **How a worker waits for the OS.** `io_uring` or `epoll` on Linux and completion ports on Windows. Reading an ordinary file may block the worker whatever is chosen, except with `io_uring`.
 - **A task that calculates for long** keeps its worker, and the others wait. Go interrupts such a task. Whether qdx has to is not known.
-- **Passing a closure on.** `start` has to know that a closure uses no `static mut`. A function that takes a closure and passes it on to `start` has to say so in its signature, and how that is written is open.
 - **The size of a `channel`** and whether one without a length exists.
 
 ## Order of work
