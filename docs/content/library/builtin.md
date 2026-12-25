@@ -92,7 +92,7 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.reverse()` | `Vec[T]` | The items of `v` in reverse order. | |
 | `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: Equal`. | |
 | `v.map(f: fn(T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |
-| `v.filter(keep: fn(T) -> bool)` | `Vec[T]` | Items for which `keep` is true. | |
+| `v.filter(keep: fn(T) -> bool)` | `Vec[T]` | Items for which `keep` is true. | One allocation, with room for every item of `v`. |
 | `v.fold(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
 | `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
 | `v.first_where(holds: fn(T) -> bool)` | `Option[T]` | The first item satisfying `holds`, or `None()`. | |
