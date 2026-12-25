@@ -144,6 +144,7 @@ Raised by the built-ins that take a position or a byte value. The position is th
 | `arg: index is outside the arguments` | `arg`, when the index is negative or not less than `arg_count()` |
 | `at: index is outside the vec`, `with_at: index is outside the vec` | `vec.at` and `vec.with_at`, when the index is negative or not less than the length |
 | `truncate: length is outside the vec` | `vec.truncate`, when the new length is negative or greater than the length |
+| `raw_vec: length is negative` | `raw_vec`, when the length is below zero |
 | `vec_with_capacity: capacity is negative` | `vec_with_capacity`, when the capacity is below zero |
 | `lane: index is outside the vector` | SIMD `lane`, when the lane index is negative or not less than the vector's lane count |
 | `expect: the condition is false` | `expect`, when its argument is `false` |

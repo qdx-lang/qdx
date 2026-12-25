@@ -51,6 +51,10 @@ fn has_numbers(self: Vec[i64], next: i64, count: i64) -> bool {
   next == count or (self.at(next) == next and self.has_numbers(next + 1, count))
 }
 
+fn has_numbers_from_one(self: Vec[i64], next: i64, count: i64) -> bool {
+  next == count or (self.at(next) == next + 1 and self.has_numbers_from_one(next + 1, count))
+}
+
 fn has_bytes(self: Vec[u8], next: i64, count: i64) -> bool {
   next == count or (self.at(next) == u8(next & 0xFF) and self.has_bytes(next + 1, count))
 }
@@ -61,7 +65,8 @@ fn copies_whole(count: i64) -> bool {
   let more_numbers = numbers.push(-1);
   let more_bytes = bytes.push(7);
   let new_first = numbers.push(-1).with_at(0, 5);
-  numbers.len() == count and numbers.has_numbers(0, count)
+  numbers.reverse().reverse() == numbers and (bytes ++ bytes).slice(count, count * 2) == bytes
+    and numbers.slice(1, count).has_numbers_from_one(0, count - 1) and numbers.len() == count and numbers.has_numbers(0, count)
     and bytes.len() == count and bytes.has_bytes(0, count)
     and more_numbers.has_numbers(0, count) and more_numbers.at(count) == -1
     and more_bytes.has_bytes(0, count) and more_bytes.at(count) == 7
@@ -72,7 +77,7 @@ fn copies_whole(count: i64) -> bool {
 fn copy_whole_up_to(count: i64) -> bool {
   count == 0 or (copies_whole(count) and copy_whole_up_to(count - 1))
 }
-test a_copied_vec_keeps_every_item_at_every_length { copy_whole_up_to(70) and copies_whole(300) }
+test a_copied_vec_keeps_every_item_at_every_length { copy_whole_up_to(70) and copies_whole(300) and copies_whole(3000) }
 
 pub const fn truncate[T](self: Vec[T], new_len: i64) -> Vec[T] { self.vec_truncate(new_len) }
 test uniqueness_soundness_across_aliases_regions_and_self_push {
@@ -173,15 +178,11 @@ test pop_returns_last_item_and_shortened_vec {
   ok_nonempty == true and ok_empty == true
 }
 
-const fn copy_range[T](self: Vec[T], i: i64, end: i64, acc: Vec[T]) -> Vec[T] {
-  if i >= end { acc } else { self.copy_range(i + 1, end, acc.push(self.at(i))) }
-}
-
 pub const fn slice[T](self: Vec[T], start: i64, end: i64) -> Vec[T] {
   if start < 0 or end < start or end > self.len() {
     raw_stop("sliced: range is outside the vec\n")
   } else {
-    self.copy_range(start, end, vec_with_capacity(end - start))
+    raw_vec_copy(raw_vec(end - start), 0, self, start, end - start)
   }
 }
 test slice_copies_requested_subrange {
@@ -200,8 +201,8 @@ test slice_stops_when_end_past_length stops "sliced: range is outside the vec" {
 }
 
 pub const fn append[T](self: Vec[T], back: Vec[T]) -> Vec[T] {
-  let out = self.copy_range(0, self.len(), vec_with_capacity(self.len() + back.len()));
-  back.copy_range(0, back.len(), out)
+  let joined = raw_vec_copy(raw_vec(self.len() + back.len()), 0, self, 0, self.len());
+  raw_vec_copy(joined, self.len(), back, 0, back.len())
 }
 test append_joins_two_vecs {
   let joined_v = [1, 2].to_vec() ++ [3, 4].to_vec();
@@ -209,15 +210,15 @@ test append_joins_two_vecs {
     and ([1].to_vec() ++ [2, 3].to_vec()) == [1, 2, 3].to_vec()
 }
 
-const fn list_into_vec[T](self: List[T], acc: Vec[T]) -> Vec[T] {
+const fn list_into_vec[T](self: List[T], i: i64, out: Vec[T]) -> Vec[T] {
   match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.list_into_vec(acc.push(head))
+    Nil() => out,
+    Cons(head, tail) => tail.list_into_vec(i + 1, out.with_at(i, head))
   }
 }
 
 pub const fn to_vec[T](self: List[T]) -> Vec[T] {
-  self.list_into_vec(vec_with_capacity(self.len()))
+  self.list_into_vec(0, raw_vec(self.len()))
 }
 
 const fn vec_into_list[T](self: Vec[T], i: i64, acc: List[T]) -> List[T] {
@@ -231,12 +232,12 @@ test to_list_round_trips_with_to_vec {
   [1, 2, 3].to_vec().to_list() == [1, 2, 3] and empty_vec[i64]().to_list() == []
 }
 
-const fn reverse_vec_from[T](self: Vec[T], i: i64, acc: Vec[T]) -> Vec[T] {
-  if i < 0 { acc } else { self.reverse_vec_from(i - 1, acc.push(self.at(i))) }
+const fn reverse_vec_from[T](self: Vec[T], i: i64, out: Vec[T]) -> Vec[T] {
+  if i == self.len() { out } else { self.reverse_vec_from(i + 1, out.with_at(self.len() - 1 - i, self.at(i))) }
 }
 
 pub const fn reverse[T](self: Vec[T]) -> Vec[T] {
-  self.reverse_vec_from(self.len() - 1, vec_with_capacity(self.len()))
+  self.reverse_vec_from(0, raw_vec(self.len()))
 }
 test vec_reversed_flips_order {
   [1, 2, 3].to_vec().reverse() == [3, 2, 1].to_vec()
@@ -252,12 +253,12 @@ pub const fn contains[T: Equal](self: Vec[T], item: T) -> bool {
   self.vec_contains_from(item, 0)
 }
 
-const fn map_vec_from[T, U](self: Vec[T], f: fn(T) -> U, i: i64, acc: Vec[U]) -> Vec[U] {
-  if i >= self.len() { acc } else { self.map_vec_from(f, i + 1, acc.push(f(self.at(i)))) }
+const fn map_vec_from[T, U](self: Vec[T], f: fn(T) -> U, i: i64, out: Vec[U]) -> Vec[U] {
+  if i == self.len() { out } else { self.map_vec_from(f, i + 1, out.with_at(i, f(self.at(i)))) }
 }
 
 pub const fn map[T, U](self: Vec[T], f: fn(T) -> U) -> Vec[U] {
-  self.map_vec_from(f, 0, vec_with_capacity(self.len()))
+  self.map_vec_from(f, 0, raw_vec(self.len()))
 }
 test vec_mapped_transforms_each_item {
   let k = 5;
@@ -319,35 +320,95 @@ pub const fn first_where[T](self: Vec[T], holds: fn(T) -> bool) -> Option[T] {
   self.vec_first_where_from(holds, 0)
 }
 
-const fn merge_vec_by[T, K: Order](left: Vec[T], li: i64, right: Vec[T], ri: i64,
-  key: fn(T) -> K, acc: Vec[T]) -> Vec[T] {
-  if li >= left.len() { right.copy_range(ri, right.len(), acc) }
-  else if ri >= right.len() { left.copy_range(li, left.len(), acc) }
+const items_sorted_by_insertion: i64 = 16
+
+const fn sift_down[T, K: Order](self: Vec[T], start: i64, i: i64, item: T, sort_key: K, key: fn(T) -> K) -> Vec[T] {
+  if i == start { self.with_at(i, item) }
   else {
-    let a = left.at(li);
-    let b = right.at(ri);
-    if key(b) < key(a) { merge_vec_by(left, li, right, ri + 1, key, acc.push(b)) }
-    else { merge_vec_by(left, li + 1, right, ri, key, acc.push(a)) }
+    let before = self.at(i - 1);
+    if sort_key < key(before) { self.with_at(i, before).sift_down(start, i - 1, item, sort_key, key) } else { self.with_at(i, item) }
   }
 }
 
-const fn vec_sort_range[T, K: Order](self: Vec[T], start: i64, end: i64, key: fn(T) -> K) -> Vec[T] {
-  let n = end - start;
-  if n <= 1 { self.slice(start, end) }
+const fn sort_by_insertion[T, K: Order](self: Vec[T], start: i64, i: i64, end: i64, key: fn(T) -> K) -> Vec[T] {
+  if i >= end { self }
   else {
-    let mid = start + n / 2;
-    let left = self.vec_sort_range(start, mid, key);
-    let right = self.vec_sort_range(mid, end, key);
-    merge_vec_by(left, 0, right, 0, key, vec_with_capacity(n))
+    let item = self.at(i);
+    self.sift_down(start, i, item, key(item), key).sort_by_insertion(start, i + 1, end, key)
+  }
+}
+
+const fn sort_short_runs[T, K: Order](self: Vec[T], start: i64, key: fn(T) -> K) -> Vec[T] {
+  if start >= self.len() { self }
+  else {
+    let next = start + items_sorted_by_insertion;
+    let end = if next < self.len() { next } else { self.len() };
+    self.sort_by_insertion(start, start + 1, end, key).sort_short_runs(next, key)
+  }
+}
+
+const fn merge_runs[T, K: Order](self: Vec[T], left: i64, middle: i64, right: i64, end: i64, key: fn(T) -> K, at: i64, out: Vec[T]) -> Vec[T] {
+  if left == middle { raw_vec_copy(out, at, self, right, end - right) }
+  else if right == end { raw_vec_copy(out, at, self, left, middle - left) }
+  else {
+    let a = self.at(left);
+    let b = self.at(right);
+    if key(b) < key(a) { self.merge_runs(left, middle, right + 1, end, key, at + 1, out.with_at(at, b)) }
+    else { self.merge_runs(left + 1, middle, right, end, key, at + 1, out.with_at(at, a)) }
+  }
+}
+
+const fn merge_all_runs[T, K: Order](self: Vec[T], start: i64, width: i64, key: fn(T) -> K, out: Vec[T]) -> Vec[T] {
+  let count = self.len();
+  if start >= count { out }
+  else {
+    let middle = if start + width < count { start + width } else { count };
+    let end = if middle + width < count { middle + width } else { count };
+    self.merge_all_runs(end, width, key, self.merge_runs(start, middle, middle, end, key, start, out))
+  }
+}
+
+const fn merge_until_sorted[T, K: Order](self: Vec[T], width: i64, key: fn(T) -> K, spare: Vec[T]) -> Vec[T] {
+  if width >= self.len() { self }
+  else {
+    let merged = self.merge_all_runs(0, width, key, spare);
+    merged.merge_until_sorted(width * 2, key, self)
+  }
+}
+
+fn shuffled(count: i64) -> Vec[i64] { count.numbers_below().map(|i| (i * 7919 + 13) % 1009) }
+
+fn numbers_below(self: i64) -> Vec[i64] { empty_vec[i64]().push_numbers(0, self) }
+
+fn is_in_order(self: Vec[i64], places: Vec[i64], i: i64) -> bool {
+  if i + 1 >= places.len() { true }
+  else {
+    let this = places.at(i);
+    let next = places.at(i + 1);
+    (self.at(this) < self.at(next) or (self.at(this) == self.at(next) and this < next)) and self.is_in_order(places, i + 1)
   }
 }
 
 pub const fn sort_by[T, K: Order](self: Vec[T], key: fn(T) -> K) -> Vec[T] {
-  self.vec_sort_range(0, self.len(), key)
+  let count = self.len();
+  let sorted = self.slice(0, count).sort_short_runs(0, key);
+  if count <= items_sorted_by_insertion { sorted }
+  else { sorted.merge_until_sorted(items_sorted_by_insertion, key, raw_vec(count)) }
 }
 test vec_sorted_by_orders_stably {
   ["pear", "fig", "apple", "bat"].to_vec().sort_by(|s| s.len())
     == ["fig", "bat", "pear", "apple"].to_vec()
+}
+
+fn keeps_equal_items_in_order(count: i64) -> bool {
+  let values = shuffled(count);
+  let numbers = count.numbers_below();
+  let places = numbers.sort_by(|i| values.at(i));
+  places.len() == count and values.is_in_order(places, 0) and numbers.sort_by(|i| i) == numbers
+}
+test sorting_keeps_equal_items_in_order_at_every_length {
+  keeps_equal_items_in_order(0) and keeps_equal_items_in_order(1) and keeps_equal_items_in_order(16) and keeps_equal_items_in_order(17)
+    and keeps_equal_items_in_order(32) and keeps_equal_items_in_order(33) and keeps_equal_items_in_order(100) and keeps_equal_items_in_order(3000)
 }
 
 pub const fn sort[T: Order](self: Vec[T]) -> Vec[T] {

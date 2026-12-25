@@ -13,6 +13,8 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `b.len()` | `i64` | The number of bytes in `b`. Given a `Vec`, the number of its items. Given a list, the number of its items. | For a list, grows with its length. |
 | `empty_vec[T]()` | `Vec[T]` | An empty dynamic array of `T`. | Allocates nothing. |
 | `vec_with_capacity[T](cap: i64)` | `Vec[T]` | An empty dynamic array with space reserved for `cap` items. Stops if `cap` is negative, or more than memory can hold. | One allocation. |
+| `raw_vec[T](length: i64)` | `Vec[T]` | A `Vec` of `length` items that hold nothing yet. Every item must be written with `with_at` or `raw_vec_copy` before it is read. Stops if `length` is negative, or more than memory can hold. | One allocation. |
+| `raw_vec_copy[T](to: Vec[T], at: i64, from: Vec[T], start: i64, count: i64)` | `Vec[T]` | `to`, after the `count` items of `from` that begin at `start` are written over its items from `at`. It changes `to` where it is and checks no range, so `to` must be a `Vec` from `raw_vec` that nothing else holds. | One block copy. |
 | `v.vec_at(index: i64)` | `T` | The item of `v` at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
 | `v.vec_with_at(index: i64, value: T)` | `Vec[T]` | A `Vec` with `value` at `index`. Stops if `index` is outside `v`. | |
 | `v.vec_push(value: T)` | `Vec[T]` | A `Vec` with `value` appended at the end. | |

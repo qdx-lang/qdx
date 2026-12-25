@@ -10,16 +10,18 @@ fn stop_past_all_memory(count: i64, shift: i64) -> Code@compiler/x86[Destination
       stop_when@compiler/runtime/start(if_not_zero@compiler/x86, "error: out of memory\n"))
 }
 
-pub fn gen_vec_with_capacity(at: Pos@compiler/source, shift: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+pub fn gen_vec_with_capacity(at: Pos@compiler/source, filled: bool, shift: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   let empty_path = gen_vec_empty();
+  let negative = if filled { "raw_vec: length is negative" } else { "vec_with_capacity: capacity is negative" };
+  let length_ready = if filled { pop_rcx@compiler/x86() } else { mov_ecx_imm32@compiler/x86(0) };
   let alloc_path = stop_past_all_memory(register_rcx@compiler/x86, shift)
-    .seq(room_of_whole_words@compiler/places(register_rcx@compiler/x86, shift))
+    .seq3(if filled { push_rcx@compiler/x86() } else { CEmpty@compiler/x86() }, room_of_whole_words@compiler/places(register_rcx@compiler/x86, shift))
     .seq7(push_rcx@compiler/x86(), move@compiler/x86(register_rax@compiler/x86, register_rcx@compiler/x86), shift_into@compiler/x86(register_rax@compiler/x86, shift_left_kind@compiler/x86, shift),
       add_rax_imm8@compiler/x86(vec_hdr@compiler/places), CCall(to: ToAlloc@compiler/destination()), pop_rcx@compiler/x86())
-    .seq4(mov_rax_plus_from_rcx@compiler/x86(vec_cap_disp@compiler/places), mov_ecx_imm32@compiler/x86(0), mov_rax_plus_from_rcx@compiler/x86(0))
+    .seq4(mov_rax_plus_from_rcx@compiler/x86(vec_cap_disp@compiler/places), length_ready, mov_rax_plus_from_rcx@compiler/x86(0))
     .seq(jmp_over@compiler/x86(empty_path.size()));
   pop_rcx@compiler/x86()
-    .seq5(test_rcx_rcx@compiler/x86(), stop_when@compiler/runtime/start(if_negative@compiler/x86, stop_message@compiler/runtime/start(at, "vec_with_capacity: capacity is negative")),
+    .seq5(test_rcx_rcx@compiler/x86(), stop_when@compiler/runtime/start(if_negative@compiler/x86, stop_message@compiler/runtime/start(at, negative)),
       jump_over@compiler/x86(if_zero@compiler/x86, alloc_path.size()), alloc_path)
     .seq(empty_path)
 }
@@ -80,7 +82,7 @@ pub fn gen_vec_with_at(at: Pos@compiler/source, elem: Ty@compiler/source) -> Cod
 
 const first_capacity: i64 = 4
 
-const longest_copy_by_words: i64 = 256
+const longest_copy_by_steps: i64 = 2048
 
 pub fn doubled_capacity(count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   let first = mov_register_number@compiler/x86(count, first_capacity);
@@ -88,13 +90,33 @@ pub fn doubled_capacity(count: i64) -> Code@compiler/x86[Destination@compiler/de
     .seq4(compare_with_number@compiler/x86(count, first_capacity), jump_over@compiler/x86(if_above_or_equal@compiler/x86, first.size()), first)
 }
 
-pub fn copy_vec_block() -> Code@compiler/x86[Destination@compiler/destination] {
-  let next_word = "\x4C\x8B\x5C\x0E\xF8".raw@compiler/x86()
-    .seq3("\x4C\x89\x5C\x0F\xF8".raw@compiler/x86(), plus_number@compiler/x86(register_rcx@compiler/x86, -word_size@std/arch));
-  let by_words = next_word.jump_back(if_not_zero@compiler/x86);
-  let at_once = rep_movsb@compiler/x86().seq(jmp_over@compiler/x86(by_words.size()));
-  compare_with_number@compiler/x86(register_rcx@compiler/x86, longest_copy_by_words)
-    .seq4(jump_over@compiler/x86(if_below_or_equal@compiler/x86, at_once.size()), at_once, by_words)
+fn copy_steps(size: i64, step: Code@compiler/x86[Destination@compiler/destination]) -> Code@compiler/x86[Destination@compiler/destination] {
+  let copied = step.seq4(plus_number@compiler/x86(register_rsi@compiler/x86, size), plus_number@compiler/x86(register_rdi@compiler/x86, size), plus_number@compiler/x86(register_rcx@compiler/x86, -size));
+  let enough = compare_with_number@compiler/x86[Destination@compiler/destination](register_rcx@compiler/x86, size);
+  let again = copied.seq(enough).jump_back(if_above_or_equal@compiler/x86);
+  enough.seq3(jump_over@compiler/x86(if_below@compiler/x86, again.size()), again)
+}
+
+pub fn copy_vec_items(shift: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  let wide = copy_steps(1 << simd_shift@compiler/places,
+    vmovdqu_load_mem@compiler/x86(ymm_scratch@compiler/places, register_rsi@compiler/x86, 0).seq(vmovdqu_store_mem@compiler/x86(register_rdi@compiler/x86, 0, ymm_scratch@compiler/places)));
+  let words = copy_steps(1 << word_shift@compiler/x86, "\x4C\x8B\x1E\x4C\x89\x1F".raw@compiler/x86());
+  let bytes = if shift >= word_shift@compiler/x86 { CEmpty@compiler/x86() } else { copy_steps(1, "\x44\x8A\x1E\x44\x88\x1F".raw@compiler/x86()) };
+  let by_steps = wide.seq3(words, bytes);
+  let at_once = rep_movsb@compiler/x86().seq(jmp_over@compiler/x86(by_steps.size()));
+  compare_with_number@compiler/x86(register_rcx@compiler/x86, longest_copy_by_steps)
+    .seq4(jump_over@compiler/x86(if_below_or_equal@compiler/x86, at_once.size()), at_once, by_steps)
+}
+
+pub fn copy_vec_block() -> Code@compiler/x86[Destination@compiler/destination] { copy_vec_items(word_shift@compiler/x86) }
+
+pub fn gen_vec_put_range(shift: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  let bytes_from: fn(i64) -> Code@compiler/x86[Destination@compiler/destination] = |count| shift_into@compiler/x86(count, shift_left_kind@compiler/x86, shift);
+  pop_rcx@compiler/x86()
+    .seq5(pop_rdx@compiler/x86(), pop_rsi@compiler/x86(), pop_rdi@compiler/x86(), pop_rax@compiler/x86())
+    .seq6(bytes_from(register_rcx@compiler/x86), bytes_from(register_rdx@compiler/x86), bytes_from(register_rdi@compiler/x86),
+      plus@compiler/x86(register_rsi@compiler/x86, register_rdx@compiler/x86), plus@compiler/x86(register_rdi@compiler/x86, register_rax@compiler/x86))
+    .seq4(plus_number@compiler/x86(register_rsi@compiler/x86, vec_hdr@compiler/places), plus_number@compiler/x86(register_rdi@compiler/x86, vec_hdr@compiler/places), copy_vec_items(shift))
 }
 
 pub fn gen_vec_push(elem: Ty@compiler/source) -> Code@compiler/x86[Destination@compiler/destination] {
