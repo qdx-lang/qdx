@@ -151,3 +151,154 @@ pub fn with_reads_marked(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler
     let mut updated = f; updated.body = f.body.mark(f.names_bound_once(), reads); updated
   }))
 }
+
+#[derive(Equal)]
+record ThreeWay { width: IntKind@compiler/source, left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree }
+
+fn three_way(self: Value@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Option[ThreeWay] {
+  match self.kind {
+    VBuiltin(which, args) => match which {
+      MComparedInt(width) => match args {
+        Cons(left, others) => match others {
+          Cons(right, _) => if left.stays_same(once) and right.stays_same(once) { Some(value: ThreeWay(width: width, left: left, right: right)) } else { None() },
+          Nil() => None()
+        },
+        Nil() => None()
+      },
+      MHalt() | MStop() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte() | MByteAt() | MByteAtUnchecked() | MLen() | MVec(_)
+        | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_)
+        | MOverflows(..) | MComparedBytes() | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_)
+        | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MSimd(_) | MOpaque(_) => None()
+    },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  }
+}
+
+fn stays_same(self: Atom@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
+  match self.kind {
+    AVar(name) => once.is_set@compiler/ir/tree(name),
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => true
+  }
+}
+
+fn found_for(self: Atom@compiler/ir/tree, found: OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> Option[ThreeWay] {
+  match self.kind {
+    AVar(name) => found.value_of(name),
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
+  }
+}
+
+trait ComparedDirectly {
+  fn compare_directly(self, once: OrderedMap@std/collections/ordered_map[string, bool], found: OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> self {
+    $(map_holding[Value@compiler/ir/tree](code { self }, fn[F: ComparedDirectly]|part| code { $part.compare_directly(once, found) }))
+  }
+}
+
+impl ComparedDirectly for ValueKind@compiler/ir/tree {}
+
+impl ComparedDirectly for IrArm@compiler/ir/tree {}
+
+impl ComparedDirectly for Step@compiler/ir/tree {}
+
+impl[T: ComparedDirectly] ComparedDirectly for List[T] {}
+
+impl ComparedDirectly for Value@compiler/ir/tree {
+  fn compare_directly(self: Value@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], found: OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> Value@compiler/ir/tree {
+    match self.kind {
+      VCompare(op, _, left, right) => {
+        let zero = AInt@compiler/ir/tree(value: 0);
+        match left.found_for(found) {
+          Some(both) => if right.kind == zero { self.with_kind(VCompare(op: op, compared: TInt(kind: both.width), left: both.left, right: both.right)) } else { self },
+          None() => match right.found_for(found) {
+            Some(both) => if left.kind == zero { self.with_kind(VCompare(op: op, compared: TInt(kind: both.width), left: both.right, right: both.left)) } else { self },
+            None() => self
+          }
+        }
+      },
+      others => self.with_kind(self.kind.compare_directly(once, found))
+    }
+  }
+}
+
+impl ComparedDirectly for Term@compiler/ir/tree {
+  fn compare_directly(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], found: OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> Term@compiler/ir/tree {
+    self.steps.compare_steps(once, found, [], self.result)
+  }
+}
+
+fn compare_steps(self: List[Step@compiler/ir/tree], once: OrderedMap@std/collections/ordered_map[string, bool], found: OrderedMap@std/collections/ordered_map[string, ThreeWay], done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Term@compiler/ir/tree {
+  match self {
+    Nil() => Term@compiler/ir/tree(steps: done.reverse(), result: result.compare_directly(once, found)),
+    Cons(head, tail) => {
+      let known = match head {
+        StLet(name, _, value) => match value.three_way(once) {
+          Some(both) => if once.is_set@compiler/ir/tree(name) { found.with_entry(name, both) } else { found },
+          None() => found
+        },
+        StRun(_) | StFields(..) => found
+      };
+      tail.compare_steps(once, known, Cons(head: head.compare_directly(once, found), tail: done), result)
+    }
+  }
+}
+
+fn is_number_order(self: MachineOp@compiler/check/builtins) -> bool {
+  match self {
+    MComparedInt(_) => true,
+    MHalt() | MStop() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte() | MByteAt() | MByteAtUnchecked() | MLen() | MVec(_)
+      | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_)
+      | MOverflows(..) | MComparedBytes() | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_)
+      | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MSimd(_) | MOpaque(_) => false
+  }
+}
+
+fn is_three_way(self: Value@compiler/ir/tree) -> bool {
+  match self.kind {
+    VBuiltin(which, _) => which.is_number_order(),
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
+  }
+}
+
+fn holds_three_way(self: Value@compiler/ir/tree) -> bool {
+  match self.kind {
+    VBuiltin(which, _) => which.is_number_order(),
+    others => self.kind.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.holds_three_way())
+  }
+}
+
+fn without_unread_three_ways(self: Term@compiler/ir/tree, reads: OrderedMap@std/collections/ordered_map[string, i64]) -> Term@compiler/ir/tree {
+  let steps = self.steps.filter(|s| match s {
+    StLet(name, _, value) => reads.contains(name) or not value.is_three_way(),
+    StRun(_) | StFields(..) => true
+  });
+  Term@compiler/ir/tree(steps: steps, result: self.result).map_parts[Term@compiler/ir/tree](|t| t.without_unread_three_ways(reads))
+}
+
+pub fn with_direct_compares(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().map(|f|
+    if not f.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.holds_three_way()) { f } else {
+      let direct = f.body.compare_directly(f.names_bound_once(), empty_ordered_map@std/collections/ordered_map());
+      let reads = direct.fold_parts[Atom@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |counts, a| [a].reads_in(counts));
+      let mut updated = f; updated.body = direct.without_unread_three_ways(reads); updated
+    }))
+}
+test a_three_way_result_tested_against_zero_compares_the_values_themselves {
+  let direct = program_testing_side(0).with_direct_compares().program_funcs().first_where(|f| f.name == "main").unwrap().body;
+  let kept = program_testing_side(1).with_direct_compares().program_funcs().first_where(|f| f.name == "main").unwrap().body;
+  let reads = direct.result.own_atoms().reads_in(empty_ordered_map@std/collections/ordered_map());
+  direct.steps == [] and reads.contains("a") and reads.contains("b") and kept.steps.len() == 1
+}
+
+fn program_testing_side(limit: i64) -> IrProgram@compiler/ir/tree {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at, kind: AVar(name: name));
+  let side = Value@compiler/ir/tree(at: at, kind: VBuiltin(which: MComparedInt(width: IkI64()), args: [named("a"), named("b")]));
+  let below: fn(Atom@compiler/ir/tree) -> Value@compiler/ir/tree = |right| Value@compiler/ir/tree(at: at, kind: VCompare(op: CmpLt(), compared: t_i64@compiler/source(), left: named("side"), right: right));
+  let body: fn(Atom@compiler/ir/tree) -> Term@compiler/ir/tree = |right| Term@compiler/ir/tree(steps: [StLet(name: "side", made: false, value: side)], result: below(right));
+  let right = Atom@compiler/ir/tree(at: at, kind: AInt(value: limit));
+  ir_program_of@compiler/ir/tree(Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map()),
+    [IrFunc@compiler/ir/tree(name: "main", params: ["a", "b"], param_ymm: [false, false], ret_ymm: false, ret_places: [], body: body(right))], "main", empty_ordered_map@std/collections/ordered_map(),
+    empty_function_hashes@compiler/check/hash())
+}
