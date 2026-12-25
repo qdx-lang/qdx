@@ -7,24 +7,32 @@ pub fn stack_slots(self: List[i64], index: i64) -> List[i64] {
   }
 }
 
-#[derive(Equal)]
-pub union Spot { AtRegister(number: i64), AtSlot(disp: i64) }
+pub record SpotMove { target: Spot@compiler/places, source: Spot@compiler/places }
 
-pub record SpotMove { target: Spot, source: Spot }
+pub record FixedMove { target: Spot@compiler/places, source: Atom@compiler/ir/tree }
 
-pub record FixedMove { target: Spot, source: Atom@compiler/ir/tree }
+pub record TailMoves { moves: List[SpotMove], fixed: List[FixedMove], wide: List[FixedMove] }
 
-pub record TailMoves { moves: List[SpotMove], fixed: List[FixedMove], direct: bool }
-
-pub fn spot_of(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], a: Atom@compiler/ir/tree) -> Option[Spot] {
+pub fn spot_of(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], a: Atom@compiler/ir/tree) -> Option[Spot@compiler/places] {
   match a.atom_name@compiler/places() {
     None() => None(),
-    Some(name) => match self.place_of@compiler/places(name) {
-      InRegister(number) => Some(value: AtRegister(number: number)),
-      InRax() => Some(value: AtRegister(number: register_rax@compiler/x86)),
-      InFrame(disp) => Some(value: AtSlot(disp: disp)),
-      InYmmFrame(_) | InYmm(_) | InYmm0() => None()
-    }
+    Some(name) => self.word_spot(name)
+  }
+}
+
+fn word_spot(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], name: string) -> Option[Spot@compiler/places] {
+  match self.place_of@compiler/places(name) {
+    InRegister(number) => Some(value: AtRegister@compiler/places(number: number)),
+    InRax() => Some(value: AtRegister@compiler/places(number: register_rax@compiler/x86)),
+    InFrame(disp) => Some(value: AtSlot@compiler/places(disp: disp)),
+    InYmmFrame(_) | InYmm(_) | InYmm0() => None()
+  }
+}
+
+pub fn spot_of_name(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], name: string) -> Spot@compiler/places {
+  match self.word_spot(name) {
+    Some(spot) => spot,
+    None() => panic("a word parameter lives among the vectors")
   }
 }
 
@@ -36,29 +44,61 @@ pub fn fits_slot(self: Atom@compiler/ir/tree) -> bool {
   }
 }
 
-pub fn target_of(self: List[i64], index: i64) -> Spot {
-  if index < register_count@compiler/places() { AtRegister(number: argument_registers@compiler/places().int_at@compiler/places(index)) }
-  else { AtSlot(disp: self.int_at@compiler/places(index)) }
+fn target_at(self: List[i64], index: i64) -> Spot@compiler/places {
+  if index < register_count@compiler/places() { AtRegister@compiler/places(number: argument_registers@compiler/places().int_at@compiler/places(index)) }
+  else {
+    match self {
+      Cons(disp, _) => AtSlot@compiler/places(disp: disp),
+      Nil() => panic("a parameter has no place on the stack")
+    }
+  }
 }
 
-pub fn plan_tail(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], disps: List[i64], args: List[Atom@compiler/ir/tree], index: i64) -> TailMoves {
+pub fn argument_targets(self: List[i64], index: i64) -> List[Spot@compiler/places] {
+  match self {
+    Nil() => [],
+    Cons(_, tail) => Cons(head: self.target_at(index), tail: tail.argument_targets(index + 1))
+  }
+}
+
+pub fn plan_tail(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], targets: List[Spot@compiler/places], args: List[Atom@compiler/ir/tree]) -> TailMoves {
   match args {
-    Nil() => TailMoves(moves: [], fixed: [], direct: true),
-    Cons(head, later) => {
-      let rest = self.plan_tail(disps, later, index + 1);
-      let target = disps.target_of(index);
-      match self.spot_of(head) {
-        Some(source) => if source == target { rest }
-          else { TailMoves(moves: Cons(head: SpotMove(target: target, source: source), tail: rest.moves), fixed: rest.fixed,
-            direct: rest.direct) },
-        None() => TailMoves(moves: rest.moves, fixed: Cons(head: FixedMove(target: target, source: head), tail: rest.fixed),
-          direct: rest.direct and (index < register_count@compiler/places() or head.fits_slot()))
+    Nil() => TailMoves(moves: [], fixed: [], wide: []),
+    Cons(head, later) => match targets {
+      Nil() => panic("a call to itself passes more than its parameters"),
+      Cons(target, other_targets) => {
+        let rest = self.plan_tail(other_targets, later);
+        match self.spot_of(head) {
+          Some(source) => if source == target { rest }
+            else { let mut updated = rest; updated.moves = Cons(head: SpotMove(target: target, source: source), tail: rest.moves); updated },
+          None() => {
+            let placed = FixedMove(target: target, source: head);
+            if target.is_register() or head.fits_slot() { let mut updated = rest; updated.fixed = Cons(head: placed, tail: rest.fixed); updated }
+            else { let mut updated = rest; updated.wide = Cons(head: placed, tail: rest.wide); updated }
+          }
+        }
       }
     }
   }
 }
 
-pub fn move_spot(target: Spot, source: Spot) -> Code@compiler/x86[Destination@compiler/destination] {
+fn popped_into_slots(self: List[FixedMove]) -> Code@compiler/x86[Destination@compiler/destination] {
+  match self {
+    Nil() => CEmpty(),
+    Cons(head, tail) => tail.popped_into_slots().seq(match head.target {
+      AtSlot(disp) => pop_frame@compiler/x86(disp),
+      AtRegister(_) => panic("a wide value for a register waits on the stack")
+    })
+  }
+}
+
+pub fn jump_moves(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], targets: List[Spot@compiler/places], args: List[Atom@compiler/ir/tree], depth: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  let plan = self.plan_tail(targets, args);
+  self.push_atoms@compiler/codegen/function/operators(plan.wide.map(|w| w.source))
+    .seq4(plan.tail_moves_done(depth), plan.fixed.fixed_done(self), plan.wide.popped_into_slots())
+}
+
+pub fn move_spot(target: Spot@compiler/places, source: Spot@compiler/places) -> Code@compiler/x86[Destination@compiler/destination] {
   match target {
     AtRegister(t) => match source {
       AtRegister(s) => mov_registers@compiler/x86(t, s),
@@ -75,14 +115,14 @@ pub fn store_slot(depth: i64, number: i64) -> Code@compiler/x86[Destination@comp
   mov_frame_from_register@compiler/x86(local_disp@compiler/places(depth), number).seq(CFrameSlot(index: depth))
 }
 
-pub fn store_spot(self: Spot, depth: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+pub fn store_spot(self: Spot@compiler/places, depth: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   match self {
     AtRegister(number) => store_slot(depth, number),
     AtSlot(disp) => push_frame@compiler/x86(disp).seq3(pop_frame@compiler/x86(local_disp@compiler/places(depth)), CFrameSlot(index: depth))
   }
 }
 
-pub fn reads_spot(self: List[SpotMove], wanted: Spot) -> bool {
+pub fn reads_spot(self: List[SpotMove], wanted: Spot@compiler/places) -> bool {
   match self {
     Nil() => false,
     Cons(head, tail) => head.source == wanted or tail.reads_spot(wanted)
@@ -103,7 +143,7 @@ pub fn without_spot_move(self: List[SpotMove], gone: SpotMove) -> List[SpotMove]
   }
 }
 
-pub fn read_from(self: List[SpotMove], old: Spot, new: Spot) -> List[SpotMove] {
+pub fn read_from(self: List[SpotMove], old: Spot@compiler/places, new: Spot@compiler/places) -> List[SpotMove] {
   match self {
     Nil() => [],
     Cons(head, tail) => Cons(head: SpotMove(target: head.target, source: if head.source == old { new } else { head.source }),
@@ -111,14 +151,31 @@ pub fn read_from(self: List[SpotMove], old: Spot, new: Spot) -> List[SpotMove] {
   }
 }
 
-pub fn is_register(self: Spot) -> bool {
+pub fn is_register(self: Spot@compiler/places) -> bool {
   match self {
     AtRegister(_) => true,
     AtSlot(_) => false
   }
 }
 
-pub fn read_into_registers(self: List[SpotMove], wanted: Spot) -> bool {
+pub fn all_registers(self: List[Spot@compiler/places]) -> bool {
+  match self {
+    Nil() => true,
+    Cons(head, tail) => head.is_register() and tail.all_registers()
+  }
+}
+
+pub fn targets(self: List[Spot@compiler/places]) -> List[i64] {
+  match self {
+    Nil() => [],
+    Cons(head, tail) => match head {
+      AtRegister(number) => Cons(head: number, tail: tail.targets()),
+      AtSlot(_) => tail.targets()
+    }
+  }
+}
+
+pub fn read_into_registers(self: List[SpotMove], wanted: Spot@compiler/places) -> bool {
   match self {
     Nil() => true,
     Cons(head, tail) => (head.source != wanted or head.target.is_register()) and tail.read_into_registers(wanted)
@@ -133,7 +190,7 @@ pub fn cheapest_to_save(self: List[SpotMove], all: List[SpotMove], first: SpotMo
   }
 }
 
-pub fn writes_spot(self: List[SpotMove], wanted: Spot) -> bool {
+pub fn writes_spot(self: List[SpotMove], wanted: Spot@compiler/places) -> bool {
   match self {
     Nil() => false,
     Cons(head, tail) => head.target == wanted or tail.writes_spot(wanted)
@@ -236,7 +293,7 @@ pub fn spot_moves_done(self: List[SpotMove], depth: i64, scratch: List[i64]) -> 
         Nil() => match rest.register_moves() {
           Cons(first, _) => {
             let blocked = rest.cheapest_to_save(rest, first).target;
-            let saved = AtSlot(disp: local_disp@compiler/places(depth));
+            let saved = AtSlot@compiler/places(disp: local_disp@compiler/places(depth));
             blocked.store_spot(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, scratch))
           },
           Nil() => self.spot_moves_in_turn(depth, scratch)
@@ -255,10 +312,10 @@ pub fn spot_moves_in_turn(self: List[SpotMove], depth: i64, scratch: List[i64]) 
       None() => {
         let blocked = self.cheapest_to_save(self, first).target;
         match scratch {
-          Cons(spare, others) => move_spot(AtRegister(number: spare), blocked)
-            .seq(self.read_from(blocked, AtRegister(number: spare)).spot_moves_done(depth, others)),
+          Cons(spare, others) => move_spot(AtRegister@compiler/places(number: spare), blocked)
+            .seq(self.read_from(blocked, AtRegister@compiler/places(number: spare)).spot_moves_done(depth, others)),
           Nil() => {
-            let saved = AtSlot(disp: local_disp@compiler/places(depth));
+            let saved = AtSlot@compiler/places(disp: local_disp@compiler/places(depth));
             blocked.store_spot(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, []))
           }
         }
