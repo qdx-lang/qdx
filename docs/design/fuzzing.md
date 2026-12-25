@@ -62,6 +62,7 @@ It makes a valid qdx program and gets its answer in more than one way.
 | The evaluator that runs a `const fn`, and the built program | Wrong code made after checking |
 | The program with and without the optimiser | Mistakes in the optimiser |
 | A loop, and a function that calls itself | A loop that costs more |
+| The names of the program after every step of the optimiser | A step that mixes up two names, even when the answer is right |
 | Any valid program | A compiler that stops or refuses it |
 
 - **It takes the compiler as a library,** as `qdx-ir` does, so it can leave passes out.

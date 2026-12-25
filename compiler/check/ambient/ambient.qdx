@@ -8,8 +8,6 @@ const amb_call_prefix: string = "%amb_c$"
 
 const amb_join_prefix: string = "%amb_j$"
 
-const amb_bind_prefix: string = "%amb_b$"
-
 const amb_key_prefix: string = "@@"
 
 fn amb_key(name: string) -> string { amb_key_prefix ++ name }
@@ -476,7 +474,7 @@ pub record AmbRwExprs { stmts: List[Stmt@compiler/check/checked], exprs: List[Ex
 
 pub record AmbRwBlock { body: Block@compiler/check/checked, env: Map[string, string], next: i64 }
 
-pub record AmbRwStmts { stmts: List[Stmt@compiler/check/checked], env: Map[string, string], next: i64, hidden: Map[string, string] }
+pub record AmbRwStmts { stmts: List[Stmt@compiler/check/checked], env: Map[string, string], next: i64 }
 
 pub record AmbRwPlaced { stmts: List[Stmt@compiler/check/checked], fields: List[Placed@compiler/check/checked], env: Map[string, string], next: i64 }
 
@@ -938,42 +936,19 @@ fn lower_amb_captures(self: AmbLowerCtx, cs: List[Captured@compiler/check/checke
   }
 }
 
-record OpenedArm { arm: Arm@compiler/check/checked, names: List[string], env: Map[string, string], next: i64 }
-
-fn open_arm(self: Arm@compiler/check/checked, env: Map[string, string], next: i64) -> OpenedArm {
-  let hiding = self.cases.fold([], |names, c| c.binders.fold(names, |all, b| if env.contains(b) and not all.contains(b) { all ++ [b] } else { all }));
-  let binders = self.cases.fold([], |names, c| names ++ c.binders).filter(|b| b != ignored_field@compiler/source and not env.contains(b));
-  let known = binders.fold(env, |all, b| all.with_entry(b, b));
-  let (inside, last) = hiding.fold((known, next), |so_far, name| (so_far.0.with_entry(name, amb_bind_prefix ++ so_far.1.to_text()), so_far.1 + 1));
-  let mut updated = self;
-  updated.cases = self.cases.map(|c| {
-    let mut renamed = c; renamed.binders = c.binders.map(|b| if hiding.contains(b) { inside.value_of(b).unwrap_or(b) } else { b }); renamed
-  });
-  OpenedArm(arm: updated, names: hiding, env: inside, next: last)
-}
-test open_arm_gives_a_name_that_hides_another_a_name_of_its_own {
-  let at = Pos@compiler/source(file: "", line: 0, col: 0);
-  let arm = Arm@compiler/check/checked(cases: [CaseMatch@compiler/check/checked(case_index: 0, binders: ["x", "y"])],
-    body: Expr@compiler/check/checked(at: at, kind: KVar(name: "x")));
-  let opened = arm.open_arm(empty_map().with_entry("x", "x"), 4);
-  opened.arm.cases.map(|c| c.binders) == [[amb_bind_prefix ++ "4", "y"]] and opened.names == ["x"]
-    and opened.env.value_of("x") == Some(value: amb_bind_prefix ++ "4") and opened.env.value_of("y") == Some(value: "y") and opened.next == 5
-}
-
 fn lower_amb_arms_raw(self: AmbLowerCtx, arms: List[Arm@compiler/check/checked], made: Ty@compiler/source,
   env: Map[string, string], next: i64) -> AmbRwArmsRaw {
   match arms {
     Nil() => AmbRwArmsRaw(arms: [], next: next),
     Cons(head, tail) => {
-      let opened = head.open_arm(env, next);
-      let one = self.hiding(opened.names, env).lower_amb_expr(head.body, opened.env, opened.next);
+      let one = self.lower_amb_expr(head.body, env, next);
       let body_e = match one.stmts {
         Nil() => one.expr,
         Cons(..) => Expr@compiler/check/checked(at: head.body.at,
           kind: KBlock(body: Block@compiler/check/checked(stmts: one.stmts, result: one.expr), made: made))
       };
       let rest = self.lower_amb_arms_raw(tail, made, env, one.next);
-      AmbRwArmsRaw(arms: Cons(head: AmbRwArmOne(arm: { let mut updated = opened.arm; updated.body = body_e; updated }, env: restore_shadows(opened.names, env, one.env)), tail: rest.arms),
+      AmbRwArmsRaw(arms: Cons(head: AmbRwArmOne(arm: { let mut updated = head; updated.body = body_e; updated }, env: one.env), tail: rest.arms),
         next: rest.next)
     }
   }
@@ -1012,82 +987,50 @@ fn pack_arms(arms: List[AmbRwArmOne], made: Ty@compiler/source, tup_ty: Ty@compi
   })
 }
 
-fn hide(self: Map[string, string], name: string, env: Map[string, string]) -> Map[string, string] {
-  match env.value_of(name) {
-    Some(value) => self.with_entry(name, value),
-    None() => self
-  }
-}
-
 fn lower_amb_stmts(self: AmbLowerCtx, stmts: List[Stmt@compiler/check/checked], env: Map[string, string], next: i64)
   -> AmbRwStmts {
   match stmts {
-    Nil() => AmbRwStmts(stmts: [], env: env, next: next, hidden: empty_map()),
+    Nil() => AmbRwStmts(stmts: [], env: env, next: next),
     Cons(head, tail) => match head {
       SBind(name, value) => {
         let v = self.lower_amb_expr(value, env, next);
-        let below = self.hiding([name], v.env);
         if self.local_muts.contains(name) {
           let tmp = amb_mut_prefix ++ v.next.to_text();
-          let rest = below.lower_amb_stmts(tail, v.env.with_entry(name, tmp), v.next + 1);
+          let rest = self.lower_amb_stmts(tail, v.env.with_entry(name, tmp), v.next + 1);
           AmbRwStmts(stmts: v.stmts ++ Cons(head: SBind@compiler/check/checked(name: tmp, value: v.expr), tail: rest.stmts),
-            env: rest.env, next: rest.next, hidden: rest.hidden.hide(name, v.env))
-        } else if v.env.contains(name) {
-          let fresh = amb_bind_prefix ++ v.next.to_text();
-          let rest = below.lower_amb_stmts(tail, v.env.with_entry(name, fresh), v.next + 1);
-          AmbRwStmts(stmts: v.stmts ++ Cons(head: SBind@compiler/check/checked(name: fresh, value: v.expr), tail: rest.stmts),
-            env: rest.env, next: rest.next, hidden: rest.hidden.hide(name, v.env))
+            env: rest.env, next: rest.next)
         } else {
-          let rest = below.lower_amb_stmts(tail, v.env.with_entry(name, name), v.next);
+          let rest = self.lower_amb_stmts(tail, v.env, v.next);
           AmbRwStmts(stmts: v.stmts ++ Cons(head: SBind@compiler/check/checked(name: name, value: v.expr), tail: rest.stmts),
-            env: rest.env, next: rest.next, hidden: rest.hidden.hide(name, v.env))
+            env: rest.env, next: rest.next)
         }
       },
       SRun(value) => {
         let v = self.lower_amb_expr(value, env, next);
         let rest = self.lower_amb_stmts(tail, v.env, v.next);
         AmbRwStmts(stmts: v.stmts ++ Cons(head: SRun@compiler/check/checked(value: v.expr), tail: rest.stmts),
-          env: rest.env, next: rest.next, hidden: rest.hidden)
+          env: rest.env, next: rest.next)
       }
-    }
-  }
-}
-
-fn stmt_bound_names(stmts: List[Stmt@compiler/check/checked], acc: List[string]) -> List[string] {
-  match stmts {
-    Nil() => acc,
-    Cons(head, tail) => match head {
-      SBind(name, _) => stmt_bound_names(tail, Cons(head: name, tail: acc)),
-      SRun(_) => stmt_bound_names(tail, acc)
     }
   }
 }
 
 fn lower_amb_block(self: AmbLowerCtx, b: Block@compiler/check/checked, env: Map[string, string], next: i64) -> AmbRwBlock {
   let ss = self.lower_amb_stmts(b.stmts, env, next);
-  let bound = stmt_bound_names(b.stmts, []);
-  let r = self.hiding(bound, ss.hidden).lower_amb_expr(b.result, ss.env, ss.next);
-  let restored = restore_shadows(bound, ss.hidden, r.env);
-  AmbRwBlock(body: Block@compiler/check/checked(stmts: ss.stmts ++ r.stmts, result: r.expr), env: restored, next: r.next)
+  let r = self.lower_amb_expr(b.result, ss.env, ss.next);
+  AmbRwBlock(body: Block@compiler/check/checked(stmts: ss.stmts ++ r.stmts, result: r.expr), env: r.env, next: r.next)
 }
 
-record Shadowed { names: List[string], outside: Map[string, string] }
-
-record AmbTail { ret: Ty@compiler/source, made: Ty@compiler/source, shadowed: List[Shadowed] }
-
-fn within(self: AmbTail, names: List[string], outside: Map[string, string]) -> AmbTail {
-  let mut updated = self; updated.shadowed = Cons(head: Shadowed(names: names, outside: outside), tail: self.shadowed); updated
-}
+record AmbTail { ret: Ty@compiler/source, made: Ty@compiler/source }
 
 fn pack_at_end(self: AmbLowerCtx, tail: AmbTail, r: AmbRwExpr) -> AmbRwBlock {
-  let env = tail.shadowed.fold(r.env, |inside, s| restore_shadows(s.names, s.outside, inside));
-  AmbRwBlock(body: r.hand_back(tail.ret, tail.made, self.packed, env), env: env, next: r.next)
+  AmbRwBlock(body: r.hand_back(tail.ret, tail.made, self.packed, r.env), env: r.env, next: r.next)
 }
 
 fn hands_back_the_same(self: AmbLowerCtx, name: string, type_args: List[Ty@compiler/source], args: List[Expr@compiler/check/checked], tail: AmbTail) -> bool {
   let label = name.instance_label@compiler/source(type_args);
   let changed = args.mut_arg_keys() ++ amb_keys_of(runtime_ambs(self.info.muts.value_of(label).unwrap_or([]), self.types), []);
-  changed == self.packed and tail.shadowed.all(|s| not s.names.any(|n| changed.contains(n))) and match self.rets.value_of(label) {
+  changed == self.packed and match self.rets.value_of(label) {
     Some(ret) => ret == tail.ret,
     None() => false
   }
@@ -1105,10 +1048,9 @@ fn lower_amb_tail(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     KSwitch(scrutinee, arms, of, _) => {
       let s = self.lower_amb_expr(scrutinee, env, next);
       let (done, last) = arms.fold(([], s.next), |so_far, arm| {
-        let opened = arm.open_arm(s.env, so_far.1);
-        let one = self.hiding(opened.names, s.env).lower_amb_tail(arm.body, opened.env, opened.next, tail.within(opened.names, s.env));
+        let one = self.lower_amb_tail(arm.body, s.env, so_far.1, tail);
         let body = Expr@compiler/check/checked(at: arm.body.at, kind: KBlock(body: one.body, made: tail.made));
-        (Cons(head: { let mut updated = opened.arm; updated.body = body; updated }, tail: so_far.0), one.next)
+        (Cons(head: { let mut updated = arm; updated.body = body; updated }, tail: so_far.0), one.next)
       });
       AmbRwBlock(body: Block@compiler/check/checked(stmts: s.stmts, result: Expr@compiler/check/checked(at: e.at,
         kind: KSwitch(scrutinee: s.expr, arms: done.reverse(), of: of, made: tail.made))), env: s.env, next: last)
@@ -1128,8 +1070,7 @@ fn lower_amb_tail(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
 
 fn lower_amb_tail_block(self: AmbLowerCtx, b: Block@compiler/check/checked, env: Map[string, string], next: i64, tail: AmbTail) -> AmbRwBlock {
   let ss = self.lower_amb_stmts(b.stmts, env, next);
-  let bound = stmt_bound_names(b.stmts, []);
-  let r = self.hiding(bound, ss.hidden).lower_amb_tail(b.result, ss.env, ss.next, tail.within(bound, ss.hidden));
+  let r = self.lower_amb_tail(b.result, ss.env, ss.next, tail);
   AmbRwBlock(body: Block@compiler/check/checked(stmts: ss.stmts ++ r.body.stmts, result: r.body.result), env: r.env, next: r.next)
 }
 
@@ -1202,10 +1143,10 @@ fn lower_amb_funcs(self: AmbLowerCtx, funcs: List[Func@compiler/check/checked], 
         updated.packed = mut_params.map(|p| p.key) ++ amb_keys_of(ms, []);
         updated
       };
-      let env0 = head.params.fold(initial_amb_bound(rs, empty_map()), |env, p| env.with_entry(p, p));
+      let env0 = head.params.filter(|p| local_muts.contains(p)).fold(initial_amb_bound(rs, empty_map()), |env, p| env.with_entry(p, p));
       let made_ret = head.concrete_ret().handed_back_with(fn_ctx.key_types(fn_ctx.packed));
       let whole = if fn_ctx.packed == [] { fn_ctx.lower_amb_block(head.body, env0, next) }
-        else { fn_ctx.lower_amb_tail_block(head.body, env0, next, AmbTail(ret: head.concrete_ret(), made: made_ret, shadowed: [])) };
+        else { fn_ctx.lower_amb_tail_block(head.body, env0, next, AmbTail(ret: head.concrete_ret(), made: made_ret)) };
       let updated = match fn_ctx.packed {
         Nil() => {
           let mut updated = head;

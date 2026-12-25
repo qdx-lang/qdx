@@ -1,6 +1,6 @@
 # Numbers for names in the compiler (`I2`)
 
-Status: proposal, 13 December 2026, split out of `maps.md`. Not scheduled, and nothing has been measured yet.
+Status: proposal, 13 December 2026, split out of `maps.md`. Not scheduled, and nothing has been measured yet. Since 25 December 2026 every local name has a number at its end, as in `total%n4`, so that no two are the same, but it is still text.
 
 ## Idea
 

@@ -8,6 +8,8 @@ const deepest_block: i64 = 4
 
 const deepest_loop: i64 = 3
 
+const deepest_plain_block: i64 = 3
+
 const functions_in_program: i64 = 6
 
 const helpers: string = "ambient mut seen: i64\n\nunion Pick { Two(a: i64, b: i64), One(a: i64), No() }\n\nconst fn note(n: i64) -> () { seen = (seen + n) & 1023; }\n\nconst fn small(n: i64) -> Option[i64] { if n < 60000 { Some(value: n) } else { None() } }\n\nconst fn odd(n: i64) -> Option[i64] { if n % 2 == 0 { None() } else { Some(value: n) } }\n\nconst fn picked(n: i64) -> Pick { if n % 3 == 0 { No() } else if n % 3 == 1 { One(a: n) } else { Two(a: n, b: n / 2) } }\n\nconst fn add(to: &mut i64, n: i64) -> () { to = (to + n) & 65535; }\n"
@@ -204,7 +206,60 @@ fn function_text(random: &mut Random@std/test/fuzz, n: string, by_while: bool) -
     ++ "(zero + 12345, zero + 54321)].to_vec()\n}\n\nconst known" ++ n ++ ": Vec[(i64, i64, i64, i64)] = all" ++ n ++ "(0)\n"
 }
 
-fn random_program(random: &mut Random@std/test/fuzz) -> Source {
+fn plain_value(random: &mut Random@std/test/fuzz, scope: Scope) -> string {
+  let kind = if scope.depth >= deepest_plain_block { 0 } else { random.number(0, 4) };
+  let inside = scope.deeper();
+  let end = scope.indent ++ "}";
+  if kind == 0 { bounded(&mut random, scope) }
+  else if kind == 1 { "{\n" ++ plain_block(&mut random, inside) ++ end }
+  else if kind == 2 { "region {\n" ++ plain_block(&mut random, inside) ++ end }
+  else if kind == 3 {
+    let test_text = condition(&mut random, scope);
+    let first = plain_block(&mut random, inside);
+    "if " ++ test_text ++ " {\n" ++ first ++ scope.indent ++ "} else {\n" ++ plain_block(&mut random, inside) ++ end
+  } else {
+    let subject = expression(&mut random, scope, 0);
+    let name = if random.chance(1, 2) { random.one_of(scope.read) } else { fresh_name(&mut random, "g") };
+    let some = plain_block(&mut random, inside.reading(name));
+    "match odd(" ++ subject ++ ") { Some(" ++ name ++ ") => {\n" ++ some ++ scope.indent ++ "}, None() => {\n" ++ plain_block(&mut random, inside) ++ scope.indent ++ "} }"
+  }
+}
+
+fn plain_block(random: &mut Random@std/test/fuzz, scope: Scope) -> string {
+  let mut text = "";
+  let mut now = scope;
+  for _ in 0..3 {
+    let start = random.place();
+    if not random.chance(2, 3) { break; }
+    let name = if random.chance(1, 2) { random.one_of(now.read) } else { fresh_name(&mut random, "l") };
+    text = text ++ now.line("let " ++ name ++ " = " ++ plain_value(&mut random, now) ++ ";");
+    random.piece_from(start);
+    now = now.reading(name);
+  }
+  text ++ now.indent ++ plain_value(&mut random, now) ++ "\n"
+}
+
+fn plain_program(random: &mut Random@std/test/fuzz) -> Source {
+  let count = random.number(1, functions_in_program);
+  let mut text = "const fn odd(n: i64) -> Option[i64] { if n % 2 == 0 { None() } else { Some(value: n) } }\n";
+  let mut checks = "0";
+  for i in 0..count {
+    let start = random.place();
+    let n = i.to_text();
+    let scope = Scope(read: ["a", "b"].to_vec(), assigned: [].to_vec(), depth: 0, in_loop: false, indent: "  ", by_while: false);
+    text = text ++ "\nconst fn f" ++ n ++ "(a: i64, b: i64) -> i64 {\n" ++ plain_block(&mut random, scope) ++ "}\n\nconst fn all" ++ n
+      ++ "(zero: i64) -> List[i64] { [f" ++ n ++ "(zero, zero), f" ++ n ++ "(zero + 7, zero + 3), f" ++ n ++ "(zero + 12345, zero + 54321)] }\n\nconst known" ++ n
+      ++ ": List[i64] = all" ++ n ++ "(0)\n";
+    checks = checks ++ " + check(all" ++ n ++ "(opaque(0)), known" ++ n ++ ")";
+    random.piece_from(start);
+  }
+  Source(text: text ++ "\nfn check(made: List[i64], known: List[i64]) -> i64 {\n  print(\"{}\", made.show());\n"
+    ++ "  if made == known { 0 } else { print_error(\"the evaluator gives {}\", known.show()); 1 }\n}\n\nfn main() -> i64 { if " ++ checks ++ " == 0 { 0 } else { 1 } }\n")
+}
+
+fn random_program(random: &mut Random@std/test/fuzz) -> Source { if random.chance(1, 4) { plain_program(&mut random) } else { changing_program(&mut random) } }
+
+fn changing_program(random: &mut Random@std/test/fuzz) -> Source {
   let count = random.number(1, functions_in_program);
   let mut text = helpers;
   let mut checks = "";

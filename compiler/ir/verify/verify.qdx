@@ -1,0 +1,87 @@
+record Verified { made: Map[string, bool], problem: Option[string] }
+
+fn fail_with(self: Verified, problem: string) -> Verified {
+  let mut updated = self;
+  if self.problem == None() { updated.problem = Some(value: problem); }
+  updated
+}
+
+fn make(self: Verified, name: string) -> Verified {
+  if name == ignored_field@compiler/source { self } else {
+    let checked = if self.made.contains(name) { self.fail_with("'" ++ name ++ "' is made where another '" ++ name ++ "' can be read") } else { self };
+    let mut updated = checked;
+    updated.made = checked.made.with_entry(name, true);
+    updated
+  }
+}
+
+fn make_all(self: Verified, names: List[string]) -> Verified {
+  let mut now = self;
+  for name in names { now = now.make(name); }
+  now
+}
+
+fn leave_with(self: Verified, inside: Verified) -> Verified { let mut updated = self; updated.problem = inside.problem; updated }
+
+trait VerifiesNames {
+  fn verify_names(self, now: Verified) -> Verified {
+    $(fold_holding[Atom@compiler/ir/tree](code { self }, code { now }, fn[F: VerifiesNames]|found, part| code { $part.verify_names($found) }))
+  }
+}
+
+impl VerifiesNames for Value@compiler/ir/tree {}
+
+impl VerifiesNames for ValueKind@compiler/ir/tree {}
+
+impl VerifiesNames for PlacedAtom@compiler/ir/tree {}
+
+impl[T: VerifiesNames] VerifiesNames for List[T] {}
+
+impl VerifiesNames for Atom@compiler/ir/tree {
+  fn verify_names(self: Atom@compiler/ir/tree, now: Verified) -> Verified {
+    match self.kind {
+      AVar(name) => if now.made.contains(name) { now } else { now.fail_with("'" ++ name ++ "' is read where nothing makes it") },
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => now
+    }
+  }
+}
+
+impl VerifiesNames for IrArm@compiler/ir/tree {
+  fn verify_names(self: IrArm@compiler/ir/tree, now: Verified) -> Verified { now.leave_with(self.body.verify_names(now.make_all(self.bound_names()))) }
+}
+
+impl VerifiesNames for Term@compiler/ir/tree {
+  fn verify_names(self: Term@compiler/ir/tree, now: Verified) -> Verified {
+    let mut inside = now;
+    for step in self.steps {
+      inside = match step {
+        StLet(name, _, bound) => bound.verify_names(inside).make(name),
+        StRun(ran) => ran.verify_names(inside),
+        StFields(names, _, bound) => bound.verify_names(inside).make_all(names)
+      };
+    }
+    now.leave_with(self.result.verify_names(inside))
+  }
+}
+
+fn name_problem(self: IrFunc@compiler/ir/tree) -> Option[string] {
+  self.body.verify_names(Verified(made: empty_map(), problem: None()).make_all(self.params)).problem
+}
+test name_problem_finds_a_hiding_name_and_one_nothing_makes {
+  let at = Pos@compiler/source(file: "", line: 0, col: 0);
+  let read: fn(string) -> Value@compiler/ir/tree = |name| Value@compiler/ir/tree(at: at, kind: VAtom(a: Atom@compiler/ir/tree(at: at, kind: AVar(name: name))));
+  let made: fn(string, string, string) -> IrFunc@compiler/ir/tree = |name, from, result| IrFunc@compiler/ir/tree(name: "f", params: ["a"], param_ymm: [false], ret_ymm: false,
+    ret_places: [], body: Term@compiler/ir/tree(steps: [StLet(name: name, made: false, value: read(from))], result: read(result)));
+  made("b", "a", "b").name_problem() == None() and made("a", "a", "a").name_problem() == Some(value: "'a' is made where another 'a' can be read")
+    and made("b", "a", "c").name_problem() == Some(value: "'c' is read where nothing makes it")
+}
+
+pub fn verify_after(self: IrProgram@compiler/ir/tree, step: string) -> IrProgram@compiler/ir/tree {
+  for f in self.program_funcs() {
+    match region { f.name_problem() } {
+      Some(problem) => { panic("after '{}', in '{}', {}", step, f.name, problem) },
+      None() => {}
+    }
+  }
+  self
+}
