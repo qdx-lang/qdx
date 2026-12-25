@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 25 December 2026. This file tracks only open and deferred work across `abi.md`, `ambient.md`, `arrays.md`, `capabilities.md`, `const-fn.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `lir.md`, `loops.md`, `macros.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `performance.md`, `proofs.md`, `reflection.md`, `stack.md`, `state.md`, `storage.md`, `strings.md`, `tasks.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
+Status: 25 December 2026. This file tracks only open and deferred work across `abi.md`, `ambient.md`, `arrays.md`, `capabilities.md`, `const-fn.md`, `floats.md`, `fmt.md`, `fuzzing.md`, `incremental.md`, `library.md`, `lir.md`, `loops.md`, `macros.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `performance.md`, `proofs.md`, `reflection.md`, `stack.md`, `state.md`, `storage.md`, `strings.md`, `tasks.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `std`. The repository scope is strictly `compiler/` and `std/`.
 
@@ -20,7 +20,8 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `S4` | Open | Persistent hash trie for tables that branch or leave a region, small maps without buckets, dense tables and sets | `maps.md` | none | A faster compiler, cheap versions of a map for any program |
 | `S1` | Partial | Standard library layout (one `std`, with one prelude in `std/prelude`) and `Vec` in place of the linked `List` (the prelude table, `unique` through record fields, `std/hash`, the hash `Map` and `OrderedMap`, and the compiler's move to both are built) | `library.md` | none | Fast-by-default collections |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `std/sys` sockets | Remote `qdx add`, drives streaming byte/hash traits |
-| `T3` | Open | Seeded property tests with shrinking, and deterministic simulation testing (DST) | `testing.md` | none | Automated fuzzing and DST for `std` and user programs |
+| `T3` | Open | Seeded property tests with shrinking, and deterministic simulation testing (DST) | `testing.md` | `T5` | Automated fuzzing and DST for `std` and user programs |
+| `T5` | Open | Fuzzing, as an engine in `std/test/fuzz` with seeds and shrinking, a fuzzer of the compiler in `fuzz/compiler`, and `qdx fuzz` | `fuzzing.md` | none | `T3`, safer work on `L3`, `S1` and `O1` |
 | `T4` | Partial | `.case` files in `cases/` run by `qdx test --cases` in every project (tests after the functions of a `trait` or an `impl` are built) | `testing.md`, `manifest.md` | `M3` | Tests of whole programs outside this repository |
 | `D1` | Partial | Stacks for the branches of `join` and for tasks, 64 MB each (general tail calls and the main stack built) | `stack.md` | none | `P11`, `C3` |
 | `P11` | Open | `join(f, g)` over workers, with the automatic trait `Send`, and the same result as one thread for a function without permissions (draft) | `parallelism.md` | `O1`, `C2`, `D1` | Parallel `tasks -- check`, 10+ GiB/s BLAKE3, the workers of `C3` |
@@ -41,7 +42,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Loops (`L3`).** `while`, then `for`, by the rules in `loops.md`. Before `Vec` everywhere, since 77% of the places that take a list apart are walks a `for` replaces, and they are then rewritten once.
+1. **Loops (`L3`).** `while`, then `for`, by the rules in `loops.md`. The engine and the compiler's fuzzer of `T5` come between the two, so that `for` is tested with random programs from its first day. Before `Vec` everywhere, since 77% of the places that take a list apart are walks a `for` replaces, and they are then rewritten once.
 2. **Small helpers in `std`.** What `qdx-ir`, `time`, `grep` and `engine` each wrote for themselves. `strip_prefix`, `strip_suffix` and `repeat` for `string`, `index_of` for `Vec`, a `Vec` of one repeated value, `to_bytes` for `Vec[u8]`, `min`, `max`, `abs` and `clamp` for whole numbers, `Set[T]`, `args()`, and whether a file is a terminal. They go on `Vec` and not on `List`, which goes away. A `test` also accepts a plain `bool` name or field between its `and`s, as it accepts a call.
 3. **`Vec` everywhere (`S1`, `library.md` Track 2).** The code a directory at a time, except the parser, which keeps `LinkedList` until `&[T]` is built. Before the representation of `O1`, since a record would hold the first item of every linked list in it.
 4. **Ownership and memory (`O1`).** The representation first, which puts records side by side in memory, then the allocator, written modes and lifetimes, `&[T]` with the pattern `[first, ..rest]` and the parser's move to it, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `Rc[T]`/`Arc[T]`. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`.

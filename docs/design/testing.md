@@ -26,7 +26,7 @@ A case is for a compile error, a command, printed output or what a whole program
 
 ## Generated inputs (`T3`)
 
-Seeded generated inputs with shrinking, in the style of Hypothesis and deterministic simulation testing, fit the engine's determinism. A failing input is shrunk to the smallest one that still fails, and the seed that found it is printed so the run can be repeated exactly. This needs a design of its own once `E1` settles the engine's seeded generator, which a test would bind as an ambient, as `ambient.md` plans for `random`.
+Seeded generated inputs with shrinking, in the style of Hypothesis and deterministic simulation testing, fit the engine's determinism. A failing input is shrunk to the smallest one that still fails, and the seed that found it is printed so the run can be repeated exactly. `fuzzing.md` describes the engine this is built on, which has a seeded generator of its own and does not wait for `E1`.
 
 ## Requirements still to meet
 
@@ -37,7 +37,7 @@ Seeded generated inputs with shrinking, in the style of Hypothesis and determini
 
 1. Tests after the functions of a `trait` or an `impl`. (Built.)
 2. `cases/` and `qdx test --cases`, in step 2 of the order of work in `manifest.md`.
-3. Generated inputs, once `E1` settles the engine's seeded generator.
+3. Generated inputs, on the engine of `fuzzing.md`.
 
 ## Sources
 

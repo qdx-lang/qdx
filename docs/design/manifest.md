@@ -42,7 +42,7 @@ Every qdx project and library has a `qdx.json` file at its root.
 
 The compiler writes `name` and `version` into every program it builds, as the version details of a Windows file and the package metadata of a Linux one. Without a `version` only the name is written. The `name` and `version` notes of `main` then leave the language, so there is one place for both. A Windows program without them is more likely to be taken for malware. Defender flagged one of the repository's own test programs on 25 December 2026 and no longer did once it had a name and a version.
 
-Every package's source code always lives in `src/`, its cases in `cases/`, and build outputs/caches live in the fixed `target/` directory. `testing.md` describes cases, `qdx test --cases` and the list of libraries only for tests, which `qdx.json` holds.
+Every package's source code always lives in `src/`, its cases in `cases/`, its benchmarks in `bench/`, its fuzzers in `fuzz/`, and build outputs/caches live in the fixed `target/` directory. `qdx bench` and `qdx fuzz` without a path run the programs of the current project, as `qdx test` does. `fuzzing.md` describes `bench/` and `fuzz/`. `testing.md` describes cases, `qdx test --cases` and the list of libraries only for tests, which `qdx.json` holds.
 
 `qdx clean` removes build outputs under `target/` while preserving the configured `libs` directory (if it sits inside `target/`).
 
@@ -58,7 +58,7 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 }
 ```
 
-- **Virtual workspaces only:** A workspace root `qdx.json` declares `"members"` (and optionally `"libs"`) and does not declare `"name"` or have its own `src/`. Every package is an explicit member directory holding its own `qdx.json` (`name`) and `src/`. An entry in `"members"` may end with `/*` (e.g. `"pkgs/*"`, `"cmd/*"`, `"examples/*"`) to include every direct subdirectory containing a `qdx.json`, sorted alphabetically.
+- **Virtual workspaces only:** A workspace root `qdx.json` declares `"members"` (and optionally `"libs"`) and does not declare `"name"` or have its own `src/`. It may have `bench/` and `fuzz/` for programs that belong to no single member. Every package is an explicit member directory holding its own `qdx.json` (`name`) and `src/`. An entry in `"members"` may end with `/*` (e.g. `"pkgs/*"`, `"cmd/*"`, `"examples/*"`) to include every direct subdirectory containing a `qdx.json`, sorted alphabetically.
 - **Single lockfile and `<libs>/`:** The workspace root owns the single `qdx.lock` and `<libs>/` directory shared by all members, so every member builds with the same pinned compiler and external library set.
 - **No name collisions:** Two workspace members cannot share the same `"name"`, and a member's `"name"` cannot collide with a pinned external library in `qdx.lock`; both are rejected as errors.
 - **Direct sibling resolution:** Members in the same workspace resolve each other directly from each member's `src/` directory without copying into `<libs>/` or pinning in `qdx.lock`. External libraries (outside the workspace) still go through `qdx add`, `<libs>/`, and `qdx.lock`.
@@ -112,7 +112,7 @@ Previously, module addresses resolved against workspace top-level directories fi
 - **Logical addresses never include `src` or `libs`.**
   - A file at `src/physics/body.qdx` in package `engine` is addressed as `@engine/physics`, never `@src/physics`.
   - A file at `<libs>/compiler/ir/tree.qdx` is addressed as `@compiler/ir/tree`, never `@build/libs/compiler/ir/tree`.
-- **Clean workspace root:** Non-source directories at the repo root (`docs/`, `benches/`, `scripts/`, `README.md`, `flake.nix`) are outside `src/` and can never collide with module names.
+- **Clean workspace root:** Non-source directories at the repo root (`docs/`, `cases/`, `bench/`, `fuzz/`, `scripts/`, `README.md`, `flake.nix`) are outside `src/` and can never collide with module names.
 - **Clean library copies:** `qdx add <source>` reads the library's `qdx.json`, discovers its `name`, and copies only its `src/` tree into `<libs>/<name>/`. Repository-level files (`README.md`, `docs/`, `flake.nix`, tests outside `src/`) are not copied or hashed into `qdx.lock`.
 - **One name everywhere:** A library is called by the `name` in its own `qdx.json`, both in its own files and in every project that uses it. A library whose name is already taken, by the project, a workspace member or another pinned library, is refused by `qdx add`. Pinning a library under another name is left out because such clashes are rare, and it can be added later as an optional field in `qdx.lock` without changing existing projects.
 
