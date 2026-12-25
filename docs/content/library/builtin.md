@@ -88,9 +88,12 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.without_last()` | `Vec[T]` | `v` without its last item. Stops when empty. | |
 | `v.slice(start: i64, end: i64)` | `Vec[T]` | A new `Vec` with items from `start` up to `end`. Stops if outside `v`. | Copies the range. |
 | `v.append(back: Vec[T])` | `Vec[T]` | `v` followed by `back` (also written `v ++ back`). | |
+| `vec_repeat(value: T, count: i64)` | `Vec[T]` | A `Vec` holding `value` `count` times. Stops if `count` is negative. | One allocation, filled by doubling. |
+| `v.to_bytes()` | `bytes` | The items of a `Vec[u8]` as `bytes`. | One allocation, and a copy of each byte. |
 | `items.to_vec()`, `v.to_list()` | `Vec[T]`, `List[T]` | Convert between `List[T]` and `Vec[T]`. | Linear. |
 | `v.reverse()` | `Vec[T]` | The items of `v` in reverse order. | |
 | `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: Equal`. | |
+| `v.index_of(item: T)` | `Option[i64]` | The first position holding `item`, or `None()`, for `T: Equal`. | Grows with the length. |
 | `v.map(f: fn(T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |
 | `v.filter(keep: fn(T) -> bool)` | `Vec[T]` | Items for which `keep` is true. | One allocation, with room for every item of `v`. |
 | `v.fold(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
