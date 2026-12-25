@@ -48,7 +48,7 @@ fn main() -> i64 {
 
 A union is a type with several named cases. Every case is written with parentheses, with or without fields, and a case value is made the way a record is.
 
-`match` takes a union value (or a tuple of values) and runs the first matching arm. An arm gives one or more patterns joined with `|`, then `=>` and an expression. Each case pattern names a case and one sub-pattern for each of its fields in declared order: a new name, `_` to ignore a field, a nested case pattern such as `Some(Circle(r))`, a tuple pattern such as `(Nil(), Cons(h, t))`, or sub-patterns joined with `|`. `..` written alone in the parentheses, as in `Rectangle(..)`, ignores every field of the case, however many it has, so adding a field to that case changes nothing in the arm. A case without fields is written `Nothing()`, and `Nothing(..)` is refused. When an arm joins alternatives with `|`, every alternative must bind the same names (outside `_`) with the same concrete types, even if those fields sit at different positions or in a different order. All arms produce the same type. There is no top-level catch-all `_` arm, every combination must be covered (otherwise the compiler reports a concrete missing pattern), and an arm already covered by earlier arms is refused. Adding a case to a union therefore makes every `match` on it an error until it is handled. The one exception is [`others`]({{< relref "/language/generics#derived-functions" >}}), which hands the remaining cases to a derived function inside an `impl` (and cannot be combined with `|`). Nested matches are compiled to decision trees of flat switches that read each value at most once and allocate nothing for tuple scrutinees such as `match (xs, ys)`.
+`match` takes a union value (or a tuple of values) and runs the first matching arm. An arm gives one or more patterns joined with `|`, then `=>` and an expression. Each case pattern names a case and one sub-pattern for each of its fields in declared order: a new name, `_` to ignore a field, a nested case pattern such as `Some(Circle(r))`, a tuple pattern such as `(Nil(), Cons(h, t))`, or sub-patterns joined with `|`. `..` written alone in the parentheses, as in `Rectangle(..)`, ignores every field of the case, however many it has, so adding a field to that case changes nothing in the arm. A case without fields is written `Nothing()`, and `Nothing(..)` is refused. When an arm joins alternatives with `|`, every alternative must bind the same names (outside `_`) with the same concrete types, even if those fields sit at different positions or in a different order. All arms produce the same type. There is no top-level catch-all `_` arm, every combination must be covered (otherwise the compiler reports a concrete missing pattern), and an arm already covered by earlier arms is refused. Adding a case to a union therefore makes every `match` on it an error until it is handled. The one exception is [`others`](#the-remaining-cases), which hands the remaining cases on to a function (and cannot be combined with `|`). Nested matches are compiled to decision trees of flat switches that read each value at most once and allocate nothing for tuple scrutinees such as `match (xs, ys)`.
 
 ```qdx
 union Shape { Circle(radius: i64), Rectangle(width: i64, height: i64), Square(side: i64), Nothing() }
@@ -77,6 +77,36 @@ fn main() -> i64 {
 ```status
 47
 ```
+
+### The remaining cases
+
+The last arm of a `match` can be `others`, which stands for every case without an arm of its own. Its expression is a call that is given the matched value, or the value it is a field of.
+
+```qdx
+union Kind { Leaf(value: i64), Pair(left: Tree, right: Tree), Call(name: string, args: List[Tree]) }
+
+record Tree { line: i64, kind: Kind }
+
+fn total(self: Tree, sum: i64) -> i64 {
+  match self.kind {
+    Leaf(value) => sum + value,
+    others => self.kind.fold_parts[Tree](sum, |so_far, t| t.total(so_far))
+  }
+}
+
+fn leaf(value: i64) -> Tree { Tree(line: 1, kind: Leaf(value: value)) }
+
+fn main() -> i64 {
+  let call = Tree(line: 2, kind: Call(name: "f", args: [leaf(1), leaf(2)]));
+  Tree(line: 3, kind: Pair(left: call, right: leaf(4))).total(0)
+}
+```
+
+```status
+7
+```
+
+A case added later goes to `others` without an error, so the function it calls has to be right for any case. That is why the arm cannot give a value of its own, such as `others => 0`. [`fold_parts` and `map_parts`]({{< relref "/library/collections#parts-of-a-value" >}}) are right for any case, since they work from the fields of the type.
 
 A union may refer to itself, which is how a list is built.
 

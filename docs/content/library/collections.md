@@ -138,13 +138,28 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `c.fold(start: S, step: fn[F: C](S, Field[T, F]) -> S)` | `S` | What `step` gives for the last field, where each call gets what the one before gave, and the first gets `start`. |
 | `c.map(step: fn[F: C](Field[T, F]) -> R)` | `List[R]` | What `step` gives for each field. |
 | `c.left()` | `FieldsLeft[T]` | All the fields of the case `c`, with none opened. |
+| `c.choose(keep: fn(FieldInfo) -> bool)` | `FieldsLeft[T]` | The fields of the case `c` for which `keep` holds, with none opened. They have `fold` and `map` as `c` does. |
+| `c.field_holds[X](f: FieldInfo)` | `bool` | Whether a value of the field's type can have an `X` in it, or is one. |
+| `f.as_field[X]()` | `Option[Field[T, X]]` | The field `f` when its type is `X`, and `None()` when it is not. |
 | `left.next(none: fn() -> R, some: fn[F: C](Field[T, F], FieldsLeft[T]) -> R)` | `R` | What `some` gives for the first field and the ones after it, or what `none` gives when no field is left. |
 | `held.get(f: Field[T, F])` | `Code[F]` | The code that reads the field `f`. |
 | `f.with(piece: Code[F])` | `Made[T]` | The field `f` with the code for its value. |
+| `held.keep(f: FieldInfo)` | `Made[T]` | The field `f` with the value it has. |
 | `c.make(pieces: List[Made[T]])` | `Code[T]` | A value of the case `c`, with one piece for each field. |
 | `fail_at(at: Place, message: string)` | `never` | Fails the build with `message` at a place in the source, such as `f.at`. |
 
 `C` is a [trait parameter]({{< relref "/language/generics#trait-parameters" >}}), so the closure decides which traits every field has to have.
+
+## Parts of a value
+
+In `std/reflect/`. These work on any record, union or tuple and find the values of one type inside it. They go through lists, records and unions, and stop at the first `X` they meet on each way in, so the function they are given decides whether to go on inside it. An [`others` arm]({{< relref "/language/records#the-remaining-cases" >}}) calls them for the cases a walk over a tree does not write out.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `value.fold_parts[X](start: S, step: fn(S, X) -> S)` | `S` | What `step` gives for the last `X` in `value`, where each call gets what the one before gave, and the first gets `start`. |
+| `value.map_parts[X](step: fn(X) -> X)` | the type of `value` | `value` with every such `X` replaced by what `step` gives for it. |
+
+They cost what a walk written by hand costs. An [opaque type]({{< relref "/language/modules#opaque-types" >}}) is read through its view, and `map_parts` cannot make one.
 
 ## Maps
 

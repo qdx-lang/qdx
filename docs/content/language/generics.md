@@ -31,7 +31,7 @@ fn main() -> i64 {
 
 The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `Seq[i64]` from the 20, and the inner `Done()` gets `i64` from the `More` around it. Where nothing settles them, as in `let nothing = Done();`, write them in brackets after the name (`Done[i64]()`) or annotate the `let` (`let nothing: Seq[i64] = Done();`).
 
-A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[string](names, 0)`. Writing `explicit` before a function's type parameter, as in `fn as_zero[explicit T: Integer]() -> T`, requires every call to write the type arguments in brackets instead of leaving them to inference. Records, unions and `impl` headers cannot mark a type parameter `explicit`.
+A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[string](names, 0)`. Writing `explicit` before a function's type parameter, as in `fn as_zero[explicit T: Integer]() -> T`, requires every call to write that type argument in brackets instead of leaving it to inference. The parameters marked `explicit` come first, and a call writes either those or all of them, so a function `fn read[explicit T, S](source: S) -> T` is called as `read[i64](text)`. Records, unions and `impl` headers cannot mark a type parameter `explicit`.
 
 ```qdx
 union Seq[T] { Done(), More(head: T, tail: Seq[T]) }

@@ -99,7 +99,7 @@ make           = type-reference [ type-args ] "(" [ name ":" expression { "," na
 if             = "if" expression block [ "else" ( if | block ) ] ;
 match          = "match" expression "{" arm { "," arm } "}" ;
 arm            = pattern { "|" pattern } "=>" expression
-               | "others" "=>" "derived" expression ;
+               | "others" "=>" [ "derived" ] expression ;
 pattern        = type-name "(" [ arg-pattern { "," arg-pattern } | ".." ] ")"
                | "(" [ arg-pattern { "," arg-pattern } ] ")" ;
 arg-pattern    = sub-pattern { "|" sub-pattern } ;

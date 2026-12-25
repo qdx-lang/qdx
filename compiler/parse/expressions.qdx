@@ -411,7 +411,7 @@ fn parse_generic_closure(self: TypeNames, tokens: List[Token@compiler/lex]) -> P
   let at = tokens.first().at;
   let types = self.parse_type_params(tokens.after());
   types.refuse_trait_params(at, "a closure");
-  if types.explicit_types {
+  if types.explicit_count > 0 {
     fail@compiler/report(at, "a type parameter of a closure cannot be 'explicit', since a closure is never called by name")
   };
   let params: Parsed[List[string]] = if types.rest.is_sym(no_closure_params@compiler/lex) { Parsed(value: [], rest: types.rest.after()) }
@@ -604,9 +604,61 @@ fn parse_match(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Expr
   let at = tokens.first().at;
   let scrutinee = self.parse_expr(tokens.expect_kw("match"));
   let arms = self.arms_loop(scrutinee.rest.expect_sym("{"));
+  arms.value.check_rest_arm(scrutinee.value);
   Parsed(
     value: Expr(at: at, kind: EMatch(scrutinee: scrutinee.value, arms: arms.value)),
     rest: arms.rest)
+}
+
+fn check_rest_arm(self: List[Arm@compiler/source], matched: Expr@compiler/source) -> () {
+  match self {
+    Nil() => (),
+    Cons(head, tail) =>
+      if not head.is_rest_arm() { tail.check_rest_arm(matched) }
+      else if tail != [] { fail@compiler/report(head.at, "'others' is the last arm of a match") }
+      else if not head.body.passes_on(matched.path_names()) {
+        fail@compiler/report(head.at, "an 'others' arm hands the whole value on to a function, as in others => self.rename(names)")
+      }
+  }
+}
+
+fn passes_on(self: Expr@compiler/source, matched: List[string]) -> bool {
+  match self.kind {
+    ECall(_, _, args, _, _) => matched != [] and args.any(|arg| {
+      let path = arg.path_names();
+      path != [] and matched.starts_with_names(path)
+    }),
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
+      | EBinary(..) | EIf(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_)
+      | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) => false
+  }
+}
+
+fn path_names(self: Expr@compiler/source) -> List[string] {
+  match self.kind {
+    EVar(name) => [name],
+    EField(target, name) => match target.path_names() {
+      Nil() => [],
+      Cons(first, later) => Cons(head: first, tail: later ++ [name])
+    },
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
+      | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EMatch(..) | EBlock(_)
+      | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) => []
+  }
+}
+
+fn starts_with_names(self: List[string], start: List[string]) -> bool {
+  match start {
+    Nil() => true,
+    Cons(name, later) => match self {
+      Nil() => false,
+      Cons(head, tail) => head == name and tail.starts_with_names(later)
+    }
+  }
+}
+test starts_with_names_holds_for_a_path_and_the_value_it_starts_at {
+  ["self", "kind"].starts_with_names(["self"]) and ["self", "kind"].starts_with_names(["self", "kind"])
+    and not ["self"].starts_with_names(["self", "kind"]) and not ["self", "kind"].starts_with_names(["kind"])
 }
 
 fn arms_loop(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[List[Arm@compiler/source]] {
@@ -633,13 +685,10 @@ fn parse_arm(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Arm@co
           "'others' cannot be combined with '|'. Write it as its own arm at the end of the match")
       } else if first.rest.is_sym("=>") {
         let after_arrow = first.rest.after();
-        if after_arrow.first().ident_of() != "derived" {
-          fail@compiler/report(after_arrow.first().at,
-            "an 'others' arm calls the derived version of its function, as in others => derived self.rename(names)")
-        };
-        let call = self.parse_expr(after_arrow.after());
-        Parsed(value: single_arm@compiler/source(tokens.first().at, others_arm@compiler/source, [], call.value),
-          rest: call.rest)
+        let is_derived = after_arrow.first().ident_of() == "derived";
+        let call = self.parse_expr(if is_derived { after_arrow.after() } else { after_arrow });
+        let name = if is_derived { others_arm@compiler/source } else { rest_arm@compiler/source };
+        Parsed(value: single_arm@compiler/source(tokens.first().at, name, [], call.value), rest: call.rest)
       } else {
         self.parse_patterns_arm(tokens)
       }

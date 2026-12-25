@@ -654,7 +654,7 @@ fn type_function_call(self: Context@compiler/check/context, env: OrderedMap@std/
         let filled = self.call_bindings(e.at, shown, value, explicit, expected, wrong.state);
         { let mut updated = wrong; updated.type = filled.state.resolve(value.ret.substitute_to_itype(filled.bindings)); updated.state = filled.state; updated }
       } else {
-        if value.explicit_types and explicit == [] {
+        if value.explicit_count > 0 and explicit == [] {
           fail@compiler/report(e.at, "'" ++ shown ++ "' requires explicit type arguments, as in " ++ shown ++ "[...](...)")
         };
         self.check_const_args(shown, value.passing, given);
@@ -744,26 +744,42 @@ fn sig_bindings(self: Context@compiler/check/context, at: Pos@compiler/source, n
   pattern: Ty@compiler/source, explicit: List[Ty@compiler/source], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> FilledBindings {
   if explicit.len() != 0 {
     let count = s.type_params.len();
-    if explicit.len() != count {
-      fail@compiler/report(at, "'" ++ name ++ "' takes " ++ count.to_text()
-        ++ " type argument(s) but was given " ++ explicit.len().to_text())
+    if explicit.len() != count and explicit.len() != s.explicit_count {
+      fail@compiler/report(at, "'" ++ name ++ "' takes " ++ s.counts_written() ++ " type argument(s) but was given " ++ explicit.len().to_text())
     } else {
-      s.type_params.check_arg_kinds(at, name, explicit);
+      let written = s.type_params.first_names(explicit.len());
+      written.check_arg_kinds(at, name, explicit);
       let next = { let mut updated = st; updated.errors = self.check_types_written(at, explicit, st.errors); updated };
-      next.fill_unbound_params(at, name, s.type_params, empty_map(), s.type_params.bindings_of_itype(explicit.all_to_itype()))
+      let bindings = written.bindings_of_itype(explicit.all_to_itype());
+      if explicit.len() == count { FilledBindings(bindings: bindings, state: next) }
+      else { self.bind_type_params(at, name, s, pattern, expected, bindings, next) }
     }
-  } else {
-    match s.type_params {
-      Nil() => FilledBindings(bindings: empty_ordered_map@std/collections/ordered_map(), state: st),
-      Cons(..) => {
-        let base: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context] = match expected {
-          None() => empty_ordered_map@std/collections/ordered_map(),
-          Some(value) => st.soft_extract(pattern, value, empty_ordered_map@std/collections/ordered_map[string, Itype@compiler/check/context](), false)
-        };
-        st.fill_unbound_params(at, name, s.type_params, s.type_params.kinds_of_closed_params(s.constraints, self.closed, empty_map()), base)
-      }
-    }
+  } else { self.bind_type_params(at, name, s, pattern, expected, empty_ordered_map@std/collections/ordered_map(), st) }
+}
+
+fn counts_written(self: Signature@compiler/check/builtins) -> string {
+  let count = self.type_params.len();
+  if self.explicit_count == 0 or self.explicit_count == count { count.to_text() } else { self.explicit_count.to_text() ++ " or " ++ count.to_text() }
+}
+
+fn first_names(self: List[string], count: i64) -> List[string] {
+  match self {
+    Nil() => [],
+    Cons(head, tail) => if count == 0 { [] } else { Cons(head: head, tail: tail.first_names(count - 1)) }
   }
+}
+test first_names_stops_at_the_end_of_a_shorter_list {
+  ["a", "b", "c"].first_names(2) == ["a", "b"] and ["a"].first_names(2) == ["a"]
+}
+
+fn bind_type_params(self: Context@compiler/check/context, at: Pos@compiler/source, name: string, s: Signature@compiler/check/builtins,
+  pattern: Ty@compiler/source, expected: Option[Itype@compiler/check/context], written: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
+  st: Solver@compiler/check/context) -> FilledBindings {
+  let base = match expected {
+    None() => written,
+    Some(value) => st.soft_extract(pattern, value, written, false)
+  };
+  st.fill_unbound_params(at, name, s.type_params, s.type_params.kinds_of_closed_params(s.constraints, self.closed, empty_map()), base)
 }
 
 fn type_args_after(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], name: string,
@@ -1091,8 +1107,21 @@ fn arm_label(self: Arm@compiler/source) -> string {
   self.patterns.pattern_names().join(" | ")
 }
 
+fn fill_rest_arm(self: List[Arm@compiler/source], cases: List[Icase]) -> List[Arm@compiler/source] {
+  let written = self.fold([], |names, arm| arm.patterns.map(|p| p.pat_case_name()) ++ names);
+  let left = cases.filter(|c| not written.contains(c.name.bare_name@compiler/source()));
+  self.map(|arm|
+    if not arm.is_rest_arm() { arm }
+    else if left == [] { fail@compiler/report(arm.at, "every case has its own arm, so 'others' stands for none") }
+    else {
+      let mut filled = arm;
+      filled.patterns = left.map(|c| flat_pattern@compiler/source(arm.at, c.name.bare_name@compiler/source(), [], c.fields != []));
+      filled
+    })
+}
+
 fn finish_match(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
-  scrutinee: Expr@compiler/source, s: Typed@compiler/check/context, arms: List[Arm@compiler/source],
+  scrutinee: Expr@compiler/source, s: Typed@compiler/check/context, given: List[Arm@compiler/source],
   expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
   let rt = st.resolve(s.type);
   match rt {
@@ -1101,11 +1130,12 @@ fn finish_match(self: Context@compiler/check/context, env: OrderedMap@std/collec
       let fv = hole_got.state.fresh_var@compiler/check/func/unify(VkGeneral(), OResult(at: e.at));
       let res_ty = IvVar@compiler/check/context(id: fv.id);
       let item = DfMatch@compiler/check/context(at: e.at, ctx: self, env: env, hole: hole_got.hole, e: e,
-        scrutinee_expr: scrutinee, scrutinee_typed: s, arms: arms, res_ty: res_ty);
+        scrutinee_expr: scrutinee, scrutinee_typed: s, arms: given, res_ty: res_ty);
       Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
     IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => {
+      let arms = if given.any(|a| a.is_rest_arm()) { given.fill_rest_arm(self.iunion_of(scrutinee, st, rt).cases) } else { given };
       if not arms.is_flat_arms@compiler/source() {
         self.finish_nested_match(env, e, scrutinee, s, rt, arms, expected, st)
       } else {

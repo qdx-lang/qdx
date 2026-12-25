@@ -34,7 +34,7 @@ fn main() -> i64 { 0 }
 'Seq' takes 1 type argument(s) but was given 0
 ```
 
-A type with type parameters is always written with its arguments: `Seq[i64]`. The same message comes from brackets after a record or case name with the wrong number of types.
+A type with type parameters is always written with its arguments: `Seq[i64]`. The same message comes from brackets after a record or case name with the wrong number of types. A function with parameters marked `explicit` takes those or all of them (`'first_of' takes 1 or 3 type argument(s) but was given 2`), and they come first in its declaration (`'T' stands before a type parameter marked 'explicit', and those come first`).
 
 ## type parameter ... is declared more than once
 
@@ -650,4 +650,4 @@ fn main() -> i64 { 0 }
 an 'others' arm calls the derived version of its function, but only a function in an impl has one
 ```
 
-The same message, with its own reason, comes when the arm is written without `derived` and a call of the same function, when the type cannot have the derived version, for example because a field type lacks the trait, or when the `match` is on neither `self` nor a field of `self` whose type is a union.
+The same message, with its own reason, comes when `derived` is not followed by a call of the same function, when the type cannot have the derived version, for example because a field type lacks the trait, or when the `match` is on neither `self` nor a field of `self` whose type is a union.

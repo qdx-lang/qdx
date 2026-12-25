@@ -405,6 +405,27 @@ fn main() -> i64 { 0 }
 'others' cannot be combined with '|'. Write it as its own arm at the end of the match
 ```
 
+## an 'others' arm hands the whole value on to a function
+
+```qdx
+union Light { Red(), Yellow(), Green() }
+
+fn waits(light: Light) -> bool {
+  match light {
+    Red() => true,
+    others => false
+  }
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+an 'others' arm hands the whole value on to a function, as in others => self.rename(names)
+```
+
+A case added to `Light` later would silently get `false` here. Write an arm for each case, as in `Yellow() | Green() => false`. The arm is also refused before other arms (`'others' is the last arm of a match`) and when no case is left for it (`every case has its own arm, so 'others' stands for none`).
+
 ## arm must be ...
 
 ```qdx

@@ -100,6 +100,32 @@ fn main() -> i64 {
 
 `c.fields` lists the names, places and notes of the fields without their types, for a macro that needs only those.
 
+`c.choose` keeps some of the fields, and only those are opened and need the traits. The choice can use what the type itself says about a field, which is its name, its notes, its place and, with `c.field_holds[X](f)`, whether a value of its type can have an `X` in it. It cannot ask which traits the field has, so an `impl` added elsewhere never changes which fields a macro opens.
+
+```qdx
+trait Measured { fn size(self) -> i64 }
+
+impl Measured for i64 { fn size(self: i64) -> i64 { 8 } }
+
+const fn size_code[T](value: Code[T]) -> Code[i64] {
+  by_case(value, |c, held| c.choose(|f| not f.notes.has_note("skip")).fold(code { 0 }, fn[F: Measured]|so_far, f| {
+    let part = held.get(f);
+    code { $so_far + $part.size() }
+  }))
+}
+
+record User { age: i64, #[skip] name: string }
+
+fn main() -> i64 {
+  let u = User(age: 31, name: "ann");
+  $(size_code(code { u }))
+}
+```
+
+```status
+8
+```
+
 `if_case` tests for one case. A macro compares two values with `by_case` on the first and `if_case` on the second.
 
 ```qdx
@@ -149,6 +175,8 @@ Number(value: 1) Both(yes: true, count: 1)
 ```
 
 A piece of the wrong type is an error where the macro is written. A missing or repeated field is an error where the macro is used.
+
+`held.keep(f)` is such a pair for a field that stays as it is. It takes a field of `c.fields`, which has no type, so a macro that changes a few fields does not open the others.
 
 ## One field at a time
 
