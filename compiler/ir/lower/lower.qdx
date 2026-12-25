@@ -1,7 +1,29 @@
 union RawStep {
   RsStep(s: Step@compiler/ir/tree),
   RsTry(at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, ok_name: string, shape: TryShape@compiler/check/checked,
-    kept: List[Atom@compiler/ir/tree])
+    kept: List[Atom@compiler/ir/tree]),
+  RsLeave(at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, ok_name: string, left_type: Ty@compiler/source)
+}
+
+const left_union: string = "%left"
+
+const went_on: i64 = 0
+
+const left_with_answer: i64 = 1
+
+fn with_left_union(self: Shapes@compiler/check/checked) -> Shapes@compiler/check/checked {
+  let at = Pos@compiler/source(file: "", line: 0, col: 0);
+  let case_holding: fn(string, string) -> CaseDecl@compiler/source =
+    |name, held| CaseDecl@compiler/source(at: at, name: name, fields: [plain_param@compiler/source("value", TParam@compiler/source(name: held))], notes: []);
+  let mut updated = self;
+  updated.unions = self.unions.with_entry(left_union, UnionDecl@compiler/source(at: at, name: left_union, params: ["T", "A"],
+    cases: [case_holding("went_on", "T"), case_holding("left_with_answer", "A")], hidden: Hiding@compiler/source(opaque: false, view: None()), notes: []));
+  updated
+}
+test with_left_union_adds_a_union_of_a_value_and_an_answer {
+  let empty_shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map());
+  let cases = empty_shapes.with_left_union().cases_of(left_union, [t_i64@compiler/source(), TBool@compiler/source()]);
+  cases.map(|c| c.fields.map(|f| f.type)) == [[t_i64@compiler/source()], [TBool@compiler/source()]]
 }
 
 record LowerEnv { hashes: FunctionHashes@compiler/check/hash, shapes: Shapes@compiler/check/checked }
@@ -31,8 +53,18 @@ fn wrap_type(self: TryShape@compiler/check/checked, inner: Ty@compiler/source) -
   else { TUnion@compiler/source(name: self.ret_union, args: [inner]) }
 }
 
+fn whole_answer(self: TryShape@compiler/check/checked) -> Ty@compiler/source {
+  TTuple@compiler/source(items: Cons(head: self.made_type, tail: self.kept_types))
+}
+
 fn wrapping(self: TryShape@compiler/check/checked, inner: Ty@compiler/source) -> TryShape@compiler/check/checked {
-  let mut updated = self.unwrap(); updated.made_type = self.wrap_type(inner); updated
+  let mut updated = self.unwrap();
+  if self.kept == [] { updated.made_type = self.wrap_type(inner); } else {
+    updated.made_type = TUnion@compiler/source(name: left_union, args: [inner, self.whole_answer()]);
+    updated.ok_index = went_on;
+    updated.err_index = left_with_answer;
+  }
+  updated
 }
 
 fn find_try(self: Expr@compiler/check/checked) -> Option[TryShape@compiler/check/checked] {
@@ -323,17 +355,16 @@ fn ok_bool_term(self: Shapes@compiler/check/checked, at: Pos@compiler/source, fl
     result: self.case_made(sh.made_type, sh.ok_index, Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: bool_name))))
 }
 
-fn wrap_compound(self: Expr@compiler/check/checked, compound: Value@compiler/ir/tree, sh: TryShape@compiler/check/checked,
-  env: LowerEnv) -> Value@compiler/ir/tree {
-  if sh.kept != [] {
-    fail@compiler/report(self.at, "this function changes a value its caller sees, so a '?' inside a value used later cannot take the change back "
-      ++ "with its error, and the '?' goes on the whole value instead")
-  };
+fn wrap_compound(self: Expr@compiler/check/checked, compound: Value@compiler/ir/tree, sh: TryShape@compiler/check/checked)
+  -> Value@compiler/ir/tree {
   let res_name = fresh_lower_name();
   let ok_name = fresh_lower_name();
   emit_raw(RsStep(s: StLet@compiler/ir/tree(name: res_name, made: true, value: compound)));
-  emit_raw(RsTry(at: self.at, scrutinee: Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: res_name)),
-    ok_name: ok_name, shape: { let mut updated = sh.unwrap(); updated.operand_type = sh.made_type; updated.made_type = sh.returned_type; updated }, kept: sh.kept.lower_atoms(env)));
+  let held = Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: res_name));
+  emit_raw(if sh.kept != [] { RsLeave(at: self.at, scrutinee: held, ok_name: ok_name, left_type: sh.made_type) } else {
+    RsTry(at: self.at, scrutinee: held, ok_name: ok_name,
+      shape: { let mut updated = sh.unwrap(); updated.operand_type = sh.made_type; updated.made_type = sh.returned_type; updated }, kept: [])
+  });
   self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: ok_name))))
 }
 
@@ -381,7 +412,7 @@ fn lower_value(self: Expr@compiler/check/checked, env: LowerEnv, in_tail: bool,
             } else {
               Value@compiler/ir/tree(at: self.at, kind: VIf@compiler/ir/tree(cond: l, then_term: env.shapes.ok_bool_term(self.at, true, clean), else_term: r))
             };
-            if in_tail { branch } else { self.wrap_compound(branch, clean, env) }
+            if in_tail { branch } else { self.wrap_compound(branch, clean) }
           }
         }
       } else {
@@ -416,7 +447,7 @@ fn lower_value(self: Expr@compiler/check/checked, env: LowerEnv, in_tail: bool,
       if in_tail { made } else {
         match clean_sh {
           None() => made,
-          Some(sh) => self.wrap_compound(made, sh, env)
+          Some(sh) => self.wrap_compound(made, sh)
         }
       }
     },
@@ -482,7 +513,7 @@ fn lower_value(self: Expr@compiler/check/checked, env: LowerEnv, in_tail: bool,
       if in_tail { made } else {
         match body_sh {
           None() => made,
-          Some(sh) => self.wrap_compound(made, sh, env)
+          Some(sh) => self.wrap_compound(made, sh)
         }
       }
     },
@@ -504,7 +535,7 @@ fn lower_value(self: Expr@compiler/check/checked, env: LowerEnv, in_tail: bool,
       if in_tail { made } else {
         match body_sh {
           None() => made,
-          Some(sh) => self.wrap_compound(made, sh, env)
+          Some(sh) => self.wrap_compound(made, sh)
         }
       }
     },
@@ -518,7 +549,7 @@ fn lower_value(self: Expr@compiler/check/checked, env: LowerEnv, in_tail: bool,
       if in_tail { made } else {
         match arm_sh {
           None() => made,
-          Some(sh) => self.wrap_compound(made, sh, env)
+          Some(sh) => self.wrap_compound(made, sh)
         }
       }
     },
@@ -605,12 +636,19 @@ fn with_kept(self: Term@compiler/ir/tree, shapes: Shapes@compiler/check/checked,
     Cons(..) => {
       let err_name = fresh_lower_name();
       let held = Atom@compiler/ir/tree(at: self.result.at, kind: AVar@compiler/ir/tree(name: err_name));
-      let block = shapes.made_block_of(TTuple@compiler/source(items: Cons(head: shape.made_type, tail: shape.kept_types)), 0);
+      let block = shapes.made_block_of(shape.whole_answer(), 0);
       Term@compiler/ir/tree(steps: self.steps ++ [StLet@compiler/ir/tree(name: err_name, made: true, value: self.result)],
         result: Value@compiler/ir/tree(at: self.result.at, kind: VMake@compiler/ir/tree(form: block.form, case_index: block.number,
           fields: Cons(head: held, tail: kept).place_atoms(block.layout, 0))))
     }
   }
+}
+
+fn as_left_answer(self: Term@compiler/ir/tree, shapes: Shapes@compiler/check/checked, outer: TryShape@compiler/check/checked) -> Term@compiler/ir/tree {
+  let answer = fresh_lower_name();
+  let given = Atom@compiler/ir/tree(at: self.result.at, kind: AVar@compiler/ir/tree(name: answer));
+  Term@compiler/ir/tree(steps: self.steps ++ [StLet@compiler/ir/tree(name: answer, made: true, value: self.result)],
+    result: shapes.case_made(outer.made_type, outer.err_index, given))
 }
 
 fn finish_term(self: Shapes@compiler/check/checked, raw: List[RawStep], result: Value@compiler/ir/tree, wrap_ok: Option[TryShape@compiler/check/checked]) -> Term@compiler/ir/tree {
@@ -621,16 +659,29 @@ fn finish_term(self: Shapes@compiler/check/checked, raw: List[RawStep], result: 
         let rest = self.finish_term(tail, result, wrap_ok);
         Term@compiler/ir/tree(steps: Cons(head: s, tail: rest.steps), result: rest.result)
       },
+      RsLeave(at, scrutinee, ok_name, left_type) => {
+        let went = self.finish_term(tail, result, wrap_ok);
+        let answer = fresh_lower_name();
+        let given = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: answer));
+        let left = Term@compiler/ir/tree(steps: [], result: match wrap_ok {
+          None() => Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: given)),
+          Some(outer) => self.case_made(outer.made_type, outer.err_index, given)
+        });
+        let cases = [CaseMatch@compiler/check/checked(case_index: went_on, binders: [ok_name]),
+          CaseMatch@compiler/check/checked(case_index: left_with_answer, binders: [answer])].lower_cases(self, self.list_cases(left_type));
+        Term@compiler/ir/tree(steps: [], result: Value@compiler/ir/tree(at: at, kind: VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: cases.arms_of([went, left]))))
+      },
       RsTry(at, scrutinee, ok_name, shape, kept) => {
         let returned = match wrap_ok {
-          None() => shape,
-          Some(outer) => { let mut updated = shape; updated.made_type = outer.made_type; updated }
+          Some(outer) => if kept != [] { shape } else { let mut updated = shape; updated.made_type = outer.made_type; updated },
+          None() => shape
         };
         let ok_res = self.finish_term(tail, result, wrap_ok);
         let err_name = if shape.has_error { fresh_lower_name() } else { "" };
+        let failed = self.try_err_term(at, returned, err_name).with_kept(self, returned, kept);
         let err_res = match wrap_ok {
-          None() => self.try_err_term(at, returned, err_name).with_kept(self, returned, kept),
-          Some(_) => self.try_err_term(at, returned, err_name)
+          None() => failed,
+          Some(outer) => if kept == [] { failed } else { failed.as_left_answer(self, outer) }
         };
         let err_binders: List[string] = if shape.has_error { [err_name] } else { [] };
         let cases = [CaseMatch@compiler/check/checked(case_index: shape.ok_index, binders: [ok_name]),
@@ -719,6 +770,7 @@ fn lower_funcs(self: List[Func@compiler/check/checked], env: LowerEnv) -> List[I
 }
 
 pub fn lower(self: Program@compiler/check/checked, hashes: FunctionHashes@compiler/check/hash) -> IrProgram@compiler/ir/tree {
-  let env = LowerEnv(hashes: hashes, shapes: self.shapes);
-  ir_program_of@compiler/ir/tree(self.shapes, self.funcs.lower_funcs(env), self.root, empty_ordered_map@std/collections/ordered_map(), hashes)
+  let shapes = self.shapes.with_left_union();
+  let env = LowerEnv(hashes: hashes, shapes: shapes);
+  ir_program_of@compiler/ir/tree(shapes, self.funcs.lower_funcs(env), self.root, empty_ordered_map@std/collections/ordered_map(), hashes)
 }
