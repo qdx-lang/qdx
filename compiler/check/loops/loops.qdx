@@ -76,6 +76,87 @@ fn rename_stmts(self: List[Stmt@compiler/check/checked], names: OrderedMap@std/c
   }
 }
 
+const apart_mark: string = "%apart"
+
+ambient mut names_set_apart: i64
+
+trait NamesApart {
+  fn with_names_apart(self, names: OrderedMap@std/collections/ordered_map[string, string]) -> self using (names_set_apart) {
+    $(map_holding[Expr@compiler/check/checked](code { self }, fn[F: NamesApart]|part| code { $part.with_names_apart(names) }))
+  }
+}
+
+impl NamesApart for ExprKind@compiler/check/checked {}
+
+impl NamesApart for Captured@compiler/check/checked {}
+
+impl NamesApart for Placed@compiler/check/checked {}
+
+impl NamesApart for AmbientBind@compiler/check/checked {}
+
+impl NamesApart for TryShape@compiler/check/checked {}
+
+impl[T: NamesApart] NamesApart for List[T] {}
+
+fn bind_apart(self: OrderedMap@std/collections/ordered_map[string, string], name: string) -> OrderedMap@std/collections/ordered_map[string, string] {
+  if name == ignored_field@compiler/source { self } else if not self.contains(name) or name.index_of(shadowing_mark@compiler/check/checked, 0) != None() { self.with_entry(name, name) } else {
+    let number = names_set_apart;
+    names_set_apart = number + 1;
+    self.with_entry(name, name ++ apart_mark ++ number.to_text())
+  }
+}
+test bind_apart_gives_a_name_that_hides_another_its_own_name {
+  let known: OrderedMap@std/collections/ordered_map[string, string] = empty_ordered_map@std/collections/ordered_map().with_entry("a", "a");
+  let hides = with mut names_set_apart = 3 { known.bind_apart("a").value_of("a") };
+  let new = with mut names_set_apart = 3 { known.bind_apart("b").value_of("b") };
+  hides == Some(value: "a%apart3") and new == Some(value: "b")
+}
+
+impl NamesApart for Expr@compiler/check/checked {
+  fn with_names_apart(self: Expr@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string]) -> Expr@compiler/check/checked using (names_set_apart) {
+    self.with_kind(match self.kind {
+      KVar(name) => KVar(name: names.name_inside(name)),
+      others => self.kind.with_names_apart(names)
+    })
+  }
+}
+
+impl NamesApart for Arm@compiler/check/checked {
+  fn with_names_apart(self: Arm@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string]) -> Arm@compiler/check/checked using (names_set_apart) {
+    let bound = self.cases.fold([], |all, c| all ++ c.binders.filter(|b| not all.contains(b)));
+    let inside = names.bind_all_apart(bound);
+    let mut updated = self;
+    updated.cases = self.cases.map(|c| { let mut renamed = c; renamed.binders = c.binders.map(|b| inside.name_inside(b)); renamed });
+    updated.body = self.body.with_names_apart(inside);
+    updated
+  }
+}
+
+fn bind_all_apart(self: OrderedMap@std/collections/ordered_map[string, string], bound: List[string]) -> OrderedMap@std/collections/ordered_map[string, string] {
+  match bound {
+    Nil() => self,
+    Cons(head, tail) => self.bind_apart(head).bind_all_apart(tail)
+  }
+}
+
+impl NamesApart for Block@compiler/check/checked {
+  fn with_names_apart(self: Block@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string]) -> Block@compiler/check/checked using (names_set_apart) {
+    let mut inside = names;
+    let mut done: Vec[Stmt@compiler/check/checked] = [].to_vec();
+    for s in self.stmts {
+      match s {
+        SBind(name, value) => {
+          let bound = value.with_names_apart(inside);
+          inside = inside.bind_apart(name);
+          done = done.push(SBind(name: inside.name_inside(name), value: bound));
+        },
+        SRun(value) => { done = done.push(SRun(value: value.with_names_apart(inside))); }
+      }
+    }
+    Block@compiler/check/checked(stmts: done.to_list(), result: self.result.with_names_apart(inside))
+  }
+}
+
 fn names_assigned(self: Expr@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   match self.kind {
     KSet(name, is_ambient, value) => value.names_assigned(if is_ambient { found } else { found.with_entry(name, true) }),
@@ -256,7 +337,9 @@ test as_declared_puts_names_in_the_order_they_were_declared {
   [named("b"), named("x"), named("a")].as_declared(["n", "a", "b", "a"]) == [named("a"), named("b"), named("x")]
 }
 
-fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, body: Block@compiler/check/checked, next: Block@compiler/check/checked, reads: List[NamedType@compiler/check/checked], later: OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, written_body: Block@compiler/check/checked, next: Block@compiler/check/checked, reads: List[NamedType@compiler/check/checked], later: OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made, names_set_apart) {
+  let outside = reads.fold(empty_ordered_map@std/collections/ordered_map[string, string](), |all, r| all.with_entry(r.name, r.name));
+  let body = written_body.with_names_apart(outside);
   let number = loops_made;
   loops_made = number + 1;
   let name = self.name ++ loop_mark ++ number.to_text();
@@ -308,7 +391,7 @@ fn names_used(self: Expr@compiler/check/checked, found: OrderedMap@std/collectio
 fn block_uses(self: Block@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] { self.fold_parts[Expr@compiler/check/checked](found, |so_far, e| e.names_used(so_far)) }
 
 trait LoopsReplaced {
-  fn replace_loops(self, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> self using (loop_funcs, loops_made) {
+  fn replace_loops(self, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> self using (loop_funcs, loops_made, names_set_apart) {
     $(map_holding[Expr@compiler/check/checked](code { self }, fn[F: LoopsReplaced]|part| code { $part.replace_loops(f, later) }))
   }
 }
@@ -328,12 +411,12 @@ impl LoopsReplaced for Arm@compiler/check/checked {}
 impl[T: LoopsReplaced] LoopsReplaced for List[T] {}
 
 impl LoopsReplaced for Block@compiler/check/checked {
-  fn replace_loops(self: Block@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
+  fn replace_loops(self: Block@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Block@compiler/check/checked using (loop_funcs, loops_made, names_set_apart) {
     self.stmts.replace_in_stmts(f, later, [], self.result)
   }
 }
 
-fn replace_in_stmt(self: Stmt@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Stmt@compiler/check/checked using (loop_funcs, loops_made) {
+fn replace_in_stmt(self: Stmt@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Stmt@compiler/check/checked using (loop_funcs, loops_made, names_set_apart) {
   match self {
     SBind(name, value) => SBind@compiler/check/checked(name: name, value: value.replace_loops(f, later)),
     SRun(value) => SRun@compiler/check/checked(value: value.replace_loops(f, later))
@@ -351,7 +434,7 @@ fn replace_in_stmts(self: List[Stmt@compiler/check/checked], f: Func@compiler/ch
 }
 
 impl LoopsReplaced for Expr@compiler/check/checked {
-  fn replace_loops(self: Expr@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+  fn replace_loops(self: Expr@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made, names_set_apart) {
     match self.kind {
       KLoop(cond, body, next, reads) => {
         let again = reads.fold(later, |all, v| all.with_entry(v.name, true));
@@ -389,7 +472,7 @@ fn names_handed_back(self: Func@compiler/check/checked, params: List[string], mo
 }
 
 fn with_loops_apart(self: Func@compiler/check/checked) -> List[Func@compiler/check/checked] {
-  with mut loop_funcs = [], mut loops_made = 0 {
+  with mut loop_funcs = [], mut loops_made = 0, mut names_set_apart = 0 {
     let body = self.body.replace_loops(self, self.names_handed_back(self.params, self.modes));
     let changed = { let mut updated = self; updated.body = body; updated };
     Cons(head: changed, tail: loop_funcs)
