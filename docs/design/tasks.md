@@ -56,7 +56,7 @@ A server starts a task for each connection and cannot keep a name for each. A `T
 - **A `channel` comes first.** It moves a value from one task to another, so one task owns it at a time. It has a fixed length, and sending to a full one waits. A fast sender can then not fill the memory.
 - **A `Mutex` may come later,** if a real server is too slow without it. It would hold its value and give it only to a closure, as in `online.change(|n| n = n + 1)`, so unlocking cannot be forgotten.
 - **A `static mut` is refused in a task,** since two tasks could change it at once. Only code outside every task can use one.
-- **A task may hold shared values,** which `Rc[T]` allows when its count is atomic. `parallelism.md` proposes one type for that.
+- **A task may hold an `Arc[T]`** and never an `Rc[T]`, for the reason in `parallelism.md`. The error for an `Rc` suggests `Arc`.
 
 ## What a reader sees
 

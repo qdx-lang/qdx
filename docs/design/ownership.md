@@ -232,7 +232,6 @@ With `&mut self`, a method that changes a value is called for its effect and ret
 - **`P11` parallelism.** Values are immutable and carry no count, so workers read the same value through `&T` with no atomic operation.
 - **Shared ownership.** `Rc[T]` (not atomic) and `Arc[T]` (atomic) are opt-in, with an $O(1)$ `.clone()` and a drop when the count reaches zero. Values are immutable, so no cycle can form and neither needs a `Weak` type. Cyclic graphs use indexes into a `Vec`. Persistent structures (`S4`) share their nodes through `Rc[T]`.
 - **Tasks.** `mutex`, `atomic` and `channel` are not part of `O1`. They belong to the design of tasks (`tasks.md`), which relies on `linear` handles so that a task can borrow.
-- **One shared type.** `parallelism.md` proposes `Rc[T]` alone, with an atomic count only in a program that reaches `join` or a task. It is not decided.
 - **Incremental checking (`I1`).** A `pub fn`'s modes and lifetimes are part of its signature, so they are in its interface hash with no summary of their own.
 - **Records inside a `Vec` (`S3`).** Inline values are stored in a `Vec` themselves, and reading a whole item loads its words, so the cost `storage.md` names for a whole record out of a `Vec` goes away. Large records are stored the same way, so nothing is left for `S3`.
 - **Unboxing in `compiler/ir`.** Inline values need no unboxing, so the passes keep their work for values in a `box`.

@@ -70,13 +70,10 @@ A branch that another worker takes runs on a fresh stack, and it starts at the d
 
 ## Shared ownership
 
-`ownership.md` plans `Rc[T]`, whose count is a plain number, and `Arc[T]`, whose count is atomic. With both, a branch or a task must refuse an `Rc`. A function such as `par_map[T]` would have to say in its signature that `T` holds none, which is what `Send` and `Sync` do in Rust.
+`Rc[T]` counts with a plain number and `Arc[T]` with an atomic one (`ownership.md`). Two threads that change a plain count at once can lose a change, so a branch cannot use an `Rc` from outside itself.
 
-**Proposal.** One type, `Rc[T]`, for both. The compiler knows the whole program. It makes the count atomic when the program reaches `join` or a task, and plain otherwise.
-
-- **What it saves.** The second type, the rule that keeps them apart, and a constraint on every generic function that runs in parallel. No program can get it wrong.
-- **What it costs.** In a trial an atomic count took 3.5 ns and a plain one 0.1 ns, so a parallel program pays on each `.clone()` and drop of a shared value, also where only one thread uses it. Passing `&T` counts nothing.
-- **It keeps the rule of `ownership.md`** that knowing the whole program only makes it faster and never changes what it means.
+- **A closure given to `join` that holds or borrows an `Rc`** is refused, and the error suggests `Arc`.
+- **An `Rc` made inside a branch** can be used there and returned, since the parent goes on only when the branch is done.
 
 ## Rejected
 
@@ -87,6 +84,7 @@ A branch that another worker takes runs on a fresh stack, and it starts at the d
 
 ## Open
 
+- **Generic functions.** `par_map[T]` passes values of a type it does not know to other threads, so its signature has to say that `T` holds no `Rc`. How that is written is open. Rust uses the traits `Send` and `Sync`.
 - **Counting instructions and `qdx bench`** need a count for each worker, added at the end.
 - **Memory of many regions.** How large the bump heap of a stack starts.
 - **What a `join` costs when nobody takes the branch.** It is measured first, because `par_map` depends on it.
