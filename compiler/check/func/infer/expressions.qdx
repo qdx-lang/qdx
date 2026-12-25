@@ -153,8 +153,8 @@ fn type_operator(self: Context@compiler/check/context, env: OrderedMap@std/colle
   };
   match first.state.known_ty(own) {
     None() => 0,
-    Some(t) => if self.impls_written(trait, own).len() == 0 {
-      match self.trait_missing@compiler/check/derive(trait, t) {
+    Some(t) => if self.offer_impls(trait, own).len() == 0 {
+      match self.trait_missing@compiler/check/impls(trait, t) {
         None() => 0,
         Some(reason) => fail@compiler/report(at, "values of type '" ++ t.type_name() ++ "' cannot " ++ refused ++ reason)
       }
@@ -174,7 +174,7 @@ fn type_operator_call(self: Context@compiler/check/context, env: OrderedMap@std/
   first: Typed@compiler/check/context) -> Typed@compiler/check/context {
   let function = self.find_operator(op.function);
   let trait_name = self.find_operator(op.trait);
-  match self.find_trait_decl@compiler/check/derive(trait_name) {
+  match self.find_trait_decl@compiler/check/impls(trait_name) {
     None() => panic("an operator's trait is missing from std/ops"),
     Some(trait) => match self.find_signature(function) {
       None() => panic("an operator's function is missing from std/ops"),
@@ -301,7 +301,7 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
     EFnRef(name, type_args) => match env.value_of(name) {
       Some(_) => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
         ++ "' is a local value and takes no type arguments"),
-      None() => self.type_fn_value(e, name, self.read_types(e.at, type_args), expected, st)
+      None() => self.type_fn_value(e, name, self.read_types(type_args), expected, st)
     },
     ENeg(operand) => match operand.kind {
       EInt(value, hex, text) =>
@@ -335,7 +335,7 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
     },
     EIf(cond, then_block, else_block) => self.type_if(env, e, cond, then_block, else_block, expected, st),
     ECall(name, written, args, dotted, lookup) => {
-      let type_args = self.read_types(e.at, written);
+      let type_args = self.read_types(written);
       match lookup {
       ByName() =>
         if not dotted {
@@ -376,18 +376,11 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
     },
     EClosure(types, params, body, captures) => self.type_closure(env, e, types, params, body, captures, expected, st),
     EMake(name, type_args, inits) =>
-      self.type_make(env, e, self.name_as_expected(name, expected, st), self.read_types(e.at, type_args), inits, expected, st),
+      self.type_make(env, e, self.name_as_expected(name, expected, st), self.read_types(type_args), inits, expected, st),
     EUpdate(base, inits) => self.type_update(env, e, base, inits, expected, st),
-    EField(target, name) => match env.field_marker(target) {
-      Some(mark) => {
-        let ft = self.field_member_type(e.at, target.field_var_name@compiler/check/context(), mark, name).to_itype();
-        let dummy_t = IvFixed@compiler/check/context(t: t_i64@compiler/source());
-        Typed@compiler/check/context(type: ft, value: e.p_rebuilt(PeInt(value: 0.exact_from_int@compiler/source(), hex: false, text: "0", of: dummy_t)), state: st)
-      },
-      None() => {
-        let t = self.type_expr(env, target, None(), st);
-        self.finish_field(e.at, target, t, name)
-      }
+    EField(target, name) => {
+      let t = self.type_expr(env, target, None(), st);
+      self.finish_field(e.at, target, t, name)
     },
     EMatch(scrutinee, arms) => self.type_match(env, e, scrutinee, arms, expected, st),
     EBlock(body) => {
@@ -1033,7 +1026,7 @@ fn compare_alike(self: Typed@compiler/check/context) -> Option[ComparedSides] {
       | PeFn(..) | PeClosure(..) | PeCallIndirect(..) | PeCallPoly(..)
       | PeMake(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
       | PeSwitch(..) | PeShape(..) | PeTry(..)
-      | PeKeep(..) | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) => None()
+      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) => None()
   }
 }
 
@@ -1218,7 +1211,7 @@ fn plain_var_name(self: PExprKind@compiler/check/context) -> Option[string] {
       | PeClosure(..) | PeNeg(..) | PeComplement(..) | PeNot(_) | PeBinary(..)
       | PeCast(..) | PeCompare(..) | PeIf(..) | PeCall(..)
       | PeCallIndirect(..) | PeCallPoly(..) | PeMake(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
-      | PeSwitch(..) | PeShape(..) | PeTry(..) | PeKeep(..)
+      | PeSwitch(..) | PeShape(..) | PeTry(..)
       | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) => None()
   }
 }
@@ -1272,7 +1265,7 @@ fn type_stmts_of(self: Context@compiler/check/context, env: OrderedMap@std/colle
     Cons(head, tail) => match head {
       SLetTuple(at, pat, annotation, value) => {
         let st_ann = self.check_annotation_written(at, annotation, st);
-        let ann = self.read_annotation(at, annotation).option_to_itype();
+        let ann = self.read_annotation(annotation).option_to_itype();
         let shape = pat.let_pat_type(at, st_ann);
         let exp: Option[Itype@compiler/check/context] = match ann {
           Some(_) => ann,
@@ -1303,7 +1296,7 @@ fn type_stmt_of(self: Context@compiler/check/context, env: OrderedMap@std/collec
     SLet(at, name, annotation, value) => {
       not_ignored_name@compiler/check/context(at, name);
       let st_ann = self.check_annotation_written(at, annotation, st);
-      let ann = self.read_annotation(at, annotation).option_to_itype();
+      let ann = self.read_annotation(annotation).option_to_itype();
       let v = self.type_expr(env, value, ann, st_ann);
       let next = v.state.check_annotation(value.at, name, ann, v.type);
       let bound = match ann {
@@ -1316,7 +1309,7 @@ fn type_stmt_of(self: Context@compiler/check/context, env: OrderedMap@std/collec
     SLetMut(at, name, annotation, value) => {
       not_ignored_name@compiler/check/context(at, name);
       let st_ann = self.check_annotation_written(at, annotation, st);
-      let ann = self.read_annotation(at, annotation).option_to_itype();
+      let ann = self.read_annotation(annotation).option_to_itype();
       let v = self.type_expr(env, value, ann, st_ann);
       let next = v.state.check_annotation(value.at, name, ann, v.type);
       let bound = match ann {

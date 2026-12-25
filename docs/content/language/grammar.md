@@ -33,7 +33,7 @@ extern-fn   = [ "pub" ] "fn" ( name | type-name ) "(" [ typed-names ] ")" [ "->"
 notes       = { "#[" note-item { "," note-item } "]" } ;
 note-item   = name [ "=" expression ] | "derive" "(" type-reference { "," type-reference } ")" ;
 trait       = "trait" type-name ( [ ":" traits ] "{" { trait-function } "}" | "=" type { "|" type } ) ;
-trait-function = [ "const" ] "fn" name [ fn-type-params ] "(" [ trait-params ] ")" "->" type [ using ] [ block | [ "const" ] "derived" [ "needs" traits ] block ] ;
+trait-function = [ "const" ] "fn" name [ fn-type-params ] "(" [ trait-params ] ")" "->" type [ using ] [ block ] ;
 trait-params   = ( "self" | param ) { "," param } ;
 impl        = "impl" [ fn-type-params ] type-reference "for" type "{" { function } "}" ;
 address     = "@" segment { "/" segment } ;
@@ -44,8 +44,7 @@ constant    = "const" name ":" type "=" expression ;
 static      = "static" name ":" type "=" expression ;
 ambient     = "ambient" [ "mut" ] name ":" type ;
 using       = "using" "(" reference { "," reference } ")" ;
-function    = [ "const" ] "fn" name [ fn-type-params ] "(" [ params ] ")" "->" type [ using ] block { test }
-            | [ "const" ] "fn" name "(" "self" { "," param } ")" "->" type [ using ] "derived" [ "needs" traits ] block ;
+function    = [ "const" ] "fn" name [ fn-type-params ] "(" [ params ] ")" "->" type [ using ] block { test } ;
 test        = "test" name [ "stops" bytes ] block ;
 record      = "record" type-name [ type-params ] [ view ] "{" [ noted-fields ] "}" ;
 union       = "union" type-name [ type-params ] [ view ] "{" case { "," case } "}" ;
@@ -99,7 +98,7 @@ make           = type-reference [ type-args ] "(" [ name ":" expression { "," na
 if             = "if" expression block [ "else" ( if | block ) ] ;
 match          = "match" expression "{" arm { "," arm } "}" ;
 arm            = pattern { "|" pattern } "=>" expression
-               | "others" "=>" [ "derived" ] expression ;
+               | "others" "=>" expression ;
 pattern        = type-name "(" [ arg-pattern { "," arg-pattern } | ".." ] ")"
                | "(" [ arg-pattern { "," arg-pattern } ] ")" ;
 arg-pattern    = sub-pattern { "|" sub-pattern } ;
@@ -114,5 +113,5 @@ region         = "region" block ;
 - A type can be used before, or in a different file from, its declaration.
 - `static`, `trait`, `impl`, `for`, `target`, `os` and `extern` are contextual words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
 - `code` is a contextual word only right before a `{`.
-- `derived` is a contextual word only after a trait function's result type, and `needs` only after `derived`. `mut` after `&` and in `let mut`, `ambient mut` and `with mut` is a contextual word, so it can still name a variable. A `&mut` reference is accepted only as the argument of a call whose parameter is `&mut`. In a type, `f.type` names the type of the field `f` in a reflection closure of a derived body.
+- `mut` after `&` and in `let mut`, `ambient mut` and `with mut` is a contextual word, so it can still name a variable. A `&mut` reference is accepted only as the argument of a call whose parameter is `&mut`.
 - An address is one token: no space comes between the name, the `@` and the path.

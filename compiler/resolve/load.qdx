@@ -287,33 +287,17 @@ fn deps_in_ambients(self: List[AmbientDecl@compiler/source], w: DepWalk) -> DepW
 fn deps_in_trait_func_sig(self: TraitFunc@compiler/source, w: DepWalk) -> DepWalk {
   let base = w.with_constraints(self.constraints, self.at).with_params(self.params)
     .with_type(self.ret, self.at).with_type_refs(self.ambients, self.at);
-  let with_amb = if self.ambients.len() > 0 { base.with_mod("std/os/sys", self.at) } else { base };
-  match self.derived {
-    None() => with_amb,
-    Some(d) => with_amb.with_trait_refs(d.needs, self.at)
-  }
+  if self.ambients.len() > 0 { base.with_mod("std/os/sys", self.at) } else { base }
 }
 
-fn derive_deps_in_trait_func(self: TraitFunc@compiler/source, w: DepWalk) -> DepWalk {
-  match self.derived {
-    None() => w,
-    Some(d) => d.body.deps_in(self.params.param_names@compiler/source(),
-      w.with_mod("std/reflect", self.at).with_name("Part").with_trait_refs(d.needs, self.at))
-  }
-}
-
-fn deps_in_trait_funcs(self: List[TraitFunc@compiler/source], include_derived: bool, w: DepWalk) -> DepWalk {
+fn deps_in_trait_funcs(self: List[TraitFunc@compiler/source], w: DepWalk) -> DepWalk {
   match self {
     Nil() => w,
-    Cons(head, tail) => {
-      let sig = head.deps_in_trait_func_sig(w);
-      let next = if include_derived { head.derive_deps_in_trait_func(sig) } else { sig };
-      tail.deps_in_trait_funcs(include_derived, next)
-    }
+    Cons(head, tail) => tail.deps_in_trait_funcs(head.deps_in_trait_func_sig(w))
   }
 }
 
-fn deps_in_traits(self: List[TraitDecl@compiler/source], include_derived: bool, w: DepWalk) -> DepWalk {
+fn deps_in_traits(self: List[TraitDecl@compiler/source], w: DepWalk) -> DepWalk {
   match self {
     Nil() => w,
     Cons(head, tail) => {
@@ -321,8 +305,8 @@ fn deps_in_traits(self: List[TraitDecl@compiler/source], include_derived: bool, 
         Some(t) => Cons(head: t, tail: found),
         None() => found
       });
-      tail.deps_in_traits(include_derived,
-        head.funcs.deps_in_trait_funcs(include_derived, w.with_types(head.members ++ defaults, head.at).with_trait_refs(head.asked, head.at)))
+      tail.deps_in_traits(
+        head.funcs.deps_in_trait_funcs(w.with_types(head.members ++ defaults, head.at).with_trait_refs(head.asked, head.at)))
     }
   }
 }
@@ -376,19 +360,19 @@ fn deps_in_consts(self: List[ConstDecl@compiler/source], w: DepWalk) -> DepWalk 
 }
 
 fn module_type_deps(self: Program@compiler/source, prelude: Map[string, string],
-  free_triggers: Map[string, List[string]], method_triggers: Map[string, List[string]], include_derived: bool) -> DepWalk {
+  free_triggers: Map[string, List[string]], method_triggers: Map[string, List[string]]) -> DepWalk {
   let w0 = DepWalk(prelude: prelude, free_triggers: free_triggers, method_triggers: method_triggers, reqs: [], names: []);
   let w1 = if self.externs.len() > 0 { w0.with_mod("std/os/sys", Pos@compiler/source(file: "", line: 0, col: 0)) } else { w0 };
   let w2 = self.records.deps_in_records(w1);
   let w3 = self.unions.deps_in_unions(w2);
   let w4 = self.ambients.deps_in_ambients(w3);
-  let w5 = self.traits.deps_in_traits(include_derived, w4);
+  let w5 = self.traits.deps_in_traits(w4);
   w5.with_notes(self.main_notes)
 }
 
 fn module_deps(self: Program@compiler/source, prelude: Map[string, string],
   free_triggers: Map[string, List[string]], method_triggers: Map[string, List[string]], include_tests: bool) -> DepWalk {
-  let w0 = self.module_type_deps(prelude, free_triggers, method_triggers, true);
+  let w0 = self.module_type_deps(prelude, free_triggers, method_triggers);
   let w1 = self.impls.deps_in_impls(w0);
   let w2 = self.funcs.deps_in_funcs(include_tests, w1);
   self.consts.deps_in_consts(w2)
@@ -452,35 +436,6 @@ fn index_consts(self: List[ConstDecl@compiler/source], acc: Map[string, List[Con
     Cons(head, tail) => {
       let key = head.name.bare_name@compiler/source();
       tail.index_consts(acc.with_entry(key, Cons(head: head, tail: acc.value_of(key).unwrap_or([]))))
-    }
-  }
-}
-
-fn add_pending_derived(self: Map[string, List[TraitFunc@compiler/source]], key: string, tf: TraitFunc@compiler/source)
-  -> Map[string, List[TraitFunc@compiler/source]] {
-  self.with_entry(key, Cons(head: tf, tail: self.value_of(key).unwrap_or([])))
-}
-
-fn derive_index_trait_funcs(self: List[TraitFunc@compiler/source], trait_bare: string,
-  acc: Map[string, List[TraitFunc@compiler/source]]) -> Map[string, List[TraitFunc@compiler/source]] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => match head.derived {
-      None() => tail.derive_index_trait_funcs(trait_bare, acc),
-      Some(_) => tail.derive_index_trait_funcs(trait_bare,
-        acc.add_pending_derived(head.name.bare_name@compiler/source(), head).add_pending_derived(trait_bare, head))
-    }
-  }
-}
-
-fn derive_index_traits(self: List[TraitDecl@compiler/source], acc: Map[string, List[TraitFunc@compiler/source]])
-  -> Map[string, List[TraitFunc@compiler/source]] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let bare = head.name.bare_name@compiler/source();
-      let clean_bare = if bare.starts_at("#", 0) { bare.slice(1, bare.len()) } else { bare };
-      tail.derive_index_traits(head.funcs.derive_index_trait_funcs(clean_bare, acc))
     }
   }
 }
@@ -566,7 +521,6 @@ record LoadState {
   wanted_names: Map[string, bool],
   pending_funcs: Map[string, List[Func@compiler/source]],
   pending_consts: Map[string, List[ConstDecl@compiler/source]],
-  pending_derived: Map[string, List[TraitFunc@compiler/source]],
   pending_impls: Map[string, List[ImplDecl@compiler/source]],
   seen_funcs: Map[string, bool],
   seen_consts: Map[string, bool],
@@ -633,18 +587,6 @@ fn activate_consts(self: LoadState, consts: List[ConstDecl@compiler/source],
   }
 }
 
-fn activate_derived(self: LoadState, funcs: List[TraitFunc@compiler/source],
-  mod_q: List[ModRequest], name_q: List[string]) -> (LoadState, List[ModRequest], List[string]) {
-  match funcs {
-    Nil() => (self, mod_q, name_q),
-    Cons(head, tail) => {
-      let w = head.derive_deps_in_trait_func(DepWalk(prelude: self.prelude, free_triggers: self.free_triggers, method_triggers: self.method_triggers, reqs: [], names: []));
-      let (s1, nq1) = self.enqueue_names(w.names, name_q);
-      s1.activate_derived(tail, w.reqs.reverse() ++ mod_q, nq1)
-    }
-  }
-}
-
 fn activate_impls(self: LoadState, impls: List[ImplDecl@compiler/source],
   mod_q: List[ModRequest], name_q: List[string]) -> (LoadState, List[ModRequest], List[string]) {
   match impls {
@@ -671,20 +613,17 @@ fn activate_name(self: LoadState, name: string,
   mod_q: List[ModRequest], name_q: List[string]) -> (LoadState, List[ModRequest], List[string]) {
   let fs = self.pending_funcs.value_of(name).unwrap_or([]);
   let cs = self.pending_consts.value_of(name).unwrap_or([]);
-  let ds = self.pending_derived.value_of(name).unwrap_or([]);
   let is = self.pending_impls.value_of(name).unwrap_or([]);
   let s0 = {
     let mut updated = self;
     updated.pending_funcs = if fs.len() > 0 { self.pending_funcs.with_entry(name, []) } else { self.pending_funcs };
     updated.pending_consts = if cs.len() > 0 { self.pending_consts.with_entry(name, []) } else { self.pending_consts };
-    updated.pending_derived = if ds.len() > 0 { self.pending_derived.with_entry(name, []) } else { self.pending_derived };
     updated.pending_impls = if is.len() > 0 { self.pending_impls.with_entry(name, []) } else { self.pending_impls };
     updated
   };
   let (s1, mq1, nq1) = s0.activate_funcs(fs, mod_q, name_q);
   let (s2, mq2, nq2) = s1.activate_consts(cs, mq1, nq1);
-  let (s3, mq3, nq3) = s2.activate_derived(ds, mq2, nq2);
-  s3.activate_impls(is, mq3, nq3)
+  s2.activate_impls(is, mq2, nq2)
 }
 
 fn newly_ready_names(self: Program@compiler/source, wanted: Map[string, bool]) -> List[string] {
@@ -743,7 +682,7 @@ fn reach_loop(self: LoadState, mod_q: List[ModRequest], name_q: List[string])
           let (s1, nq1) = s0.enqueue_names(w.names, name_q);
           s1.reach_loop(w.reqs.reverse() ++ tail, nq1)
         } else {
-          let tw = m.program.module_type_deps(self.prelude, self.free_triggers, self.method_triggers, false);
+          let tw = m.program.module_type_deps(self.prelude, self.free_triggers, self.method_triggers);
           let ready = m.program.newly_ready_names(self.wanted_names);
           let s0 = {
             let mut updated = self;
@@ -753,7 +692,6 @@ fn reach_loop(self: LoadState, mod_q: List[ModRequest], name_q: List[string])
             updated.file_paths = m.file_paths.prepend_all(self.file_paths);
             updated.pending_funcs = m.program.funcs.index_funcs(self.pending_funcs);
             updated.pending_consts = m.program.consts.index_consts(self.pending_consts);
-            updated.pending_derived = m.program.traits.derive_index_traits(self.pending_derived);
             updated.pending_impls = m.program.impls.index_impls(self.pending_impls);
             updated
           };
@@ -804,7 +742,6 @@ pub fn load_and_resolve_at(program_path: string, root: string, os: string) -> Re
       wanted_names: empty_map(),
       pending_funcs: empty_map(),
       pending_consts: empty_map(),
-      pending_derived: empty_map(),
       pending_impls: empty_map(),
       seen_funcs: empty_map(),
       seen_consts: empty_map(),

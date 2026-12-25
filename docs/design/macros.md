@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 to 6 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. One evaluator works out macros, constants, notes, `embed` and copies for `const` parameters, and values known when compiling are stored once. Next is step 7, which was changed on 25 December 2026 to remove `derived` and everything built around it. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 7 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. One evaluator works out macros, constants, notes, `embed` and copies for `const` parameters, and values known when compiling are stored once. `derived` and everything built around it went on 25 December 2026, and each type now lists its traits in `#[derive(...)]`. Step 8 waits until something needs it. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
@@ -125,7 +125,7 @@ type_notes[T]() -> List[Note]
 - **`Field[T, F]`** is a field of type `F`, with `name`, `index`, `notes` and `at`. `fields` lists a `FieldInfo` for each field, which has the same parts and no type.
 - **`at`** is the place in the source, used by errors.
 
-An opaque type shows its fields only in its own directory. Elsewhere a macro works on the value its view gives, as derived bodies do today.
+An opaque type shows its fields only in its own directory. Elsewhere a macro works on the value its view gives.
 
 ### Fields of different types
 
@@ -668,7 +668,7 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 | Today | After |
 | --- | --- |
 | `refuse` | `panic` and `fail_at` in the compiler |
-| `case_name`, `case_notes`, `case_count`, `case_name_at`, `case_notes_at` | Fields of `Case[T]` |
+| `case_name`, `case_notes`, `case_count`, `case_name_at`, `case_notes_at` | Fields of `Case[T]`, and `function_count` for the functions of a type |
 | `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` | `by_case`, `if_case` and `make`, and `fold_parts` and `map_parts` for walks |
 | `derived` bodies in traits, `derived needs`, `const derived` | Default bodies, and an `impl` for each type that has the trait |
 | `derived` functions outside traits, `others => derived` | Ordinary functions, and `others` that hands the whole value on |
@@ -708,10 +708,10 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
    1. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions. (Built.)
    2. The walks of `compiler/` where one type matters, as ordinary functions. (Built.)
    3. Default bodies, and traits that ask for others. (Built.)
-   4. The walks where several types matter, as traits. (Built. The walk that writes out derived bodies stays until part 7 removes it with them.)
+   4. The walks where several types matter, as traits. (Built.)
    5. `std/function` with macros, and the hash of a function as written above. (Built.)
    6. One `impl` for tuples, `#[derive(...)]`, and the traits of each type written above it. (Built. `Equal`, `Order`, `Hash`, `Show`, `Display`, `Encode`, `Decode`, `Report` and the traits for JSON and command lines have default bodies. Nothing in `std` or `compiler` is written with `derived` any more.)
-   7. Removing `derived`, the five forms and the built-ins they need.
+   7. Removing `derived`, the five forms and the built-ins they need. (Built. `case_name`, `case_notes`, `case_name_at` and `case_notes_at` went too, and `case_count` became `function_count`, which takes only function types. `find_case` is written with a macro.)
 8. **Reading code,** when something needs it.
 
 `docs/content` and `bootstrap/qdx` follow with each step that changes the language.

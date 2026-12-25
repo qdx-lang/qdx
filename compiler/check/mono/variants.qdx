@@ -1,10 +1,7 @@
-pub union FnTemplate {
-  FtWritten(f: Func@compiler/source, i: ImplDecl@compiler/source),
-  FtDerived(t: TraitDecl@compiler/source, f: TraitFunc@compiler/source)
-}
+pub record FnTemplate { func: Func@compiler/source, trait: string }
 
 pub record LastRound {
-  ctx: Context@compiler/check/context, d: Demand@compiler/check/rounds, state: Checking@compiler/check/rounds, calls: CallRules, templates: Map[string, FnTemplate], part: string,
+  ctx: Context@compiler/check/context, d: Demand@compiler/check/rounds, state: Checking@compiler/check/rounds, calls: CallRules, templates: Map[string, FnTemplate],
   known: Map[string, Map[string, ClosureSite@compiler/check/mono/flow]], known_reaches: Map[string, Map[string, Pos@compiler/source]],
   extra: List[AskedCopy]
 }
@@ -166,13 +163,6 @@ fn fn_cases(self: List[ReachedClosure]) -> List[FnCase@compiler/check/context] {
   }
 }
 
-fn template_trait(self: FnTemplate) -> string {
-  match self {
-    FtWritten(_, i) => i.trait,
-    FtDerived(t, _) => t.name
-  }
-}
-
 fn captures_have(self: Context@compiler/check/context, sites: List[ReachedClosure], trait: string, own: Ty@compiler/source, takes_fn: bool) -> i64 {
   match sites {
     Nil() => 0,
@@ -193,7 +183,7 @@ fn capture_has(self: Context@compiler/check/context, names: List[string], types:
         let bare = trait.bare_name@compiler/source();
         let why = if takes_fn { ", which this closure can reach" }
           else { ", which can make any closure of that type" };
-        match self.trait_missing@compiler/check/derive(trait, t) {
+        match self.trait_missing@compiler/check/impls(trait, t) {
           None() => 0,
           Some(_) => fail@compiler/report(at, "this closure captures '" ++ name ++ "', a '" ++ t.type_name()
             ++ "' with no '" ++ bare ++ "', and '" ++ bare ++ "' is used on '" ++ own.type_name() ++ "' at "
@@ -205,32 +195,14 @@ fn capture_has(self: Context@compiler/check/context, names: List[string], types:
   }
 }
 
-pub fn derive_templates(self: List[TraitDecl@compiler/source], fn_type: Ty@compiler/source, table: Map[string, FnTemplate])
-  -> Map[string, FnTemplate] {
-  match self {
-    Nil() => table,
-    Cons(head, tail) => tail.derive_templates(fn_type,
-      if head.is_derived_trait@compiler/check/derive() { head.funcs.derive_templates_of(head, fn_type, table) } else { table })
-  }
-}
-
-fn derive_templates_of(self: List[TraitFunc@compiler/source], t: TraitDecl@compiler/source, fn_type: Ty@compiler/source,
-  table: Map[string, FnTemplate]) -> Map[string, FnTemplate] {
-  match self {
-    Nil() => table,
-    Cons(head, tail) => tail.derive_templates_of(t, fn_type,
-      table.with_entry(head.name.impl_label@compiler/source(fn_type), FtDerived(t: t, f: head)))
-  }
-}
-
 pub fn written_templates(self: List[Func@compiler/source], names: Map[string, bool], impls: List[ImplDecl@compiler/source],
   table: Map[string, FnTemplate]) -> Map[string, FnTemplate] {
   match self {
     Nil() => table,
     Cons(head, tail) => tail.written_templates(names, impls,
       if not names.contains(head.name) { table } else {
-        match impls.impl_holding@compiler/check/derive(head.name) {
-          Some(i) => table.with_entry(head.name, FtWritten(f: head, i: i)),
+        match impls.impl_holding@compiler/check/impls(head.name) {
+          Some(i) => table.with_entry(head.name, FnTemplate(func: head, trait: i.trait)),
           None() => table
         }
       })
@@ -242,17 +214,6 @@ fn fn_closing(self: Ty@compiler/source, f: Func@compiler/source, fn_id: string) 
     records: empty_map().with_entry(fn_id, self))
 }
 
-fn derive_variant(self: Context@compiler/check/context, t: TraitDecl@compiler/source, f: TraitFunc@compiler/source, own: Ty@compiler/source,
-  cases: List[FnCase@compiler/check/context], label: string) -> Func@compiler/source {
-  match self.fn_shape@compiler/check/derive(own, cases) {
-    None() => panic("a function type's derived impl was wanted without the library's function record"),
-    Some(decl) => match self.derive_funcs@compiler/check/derive(t, decl, [f], [], "").funcs {
-      Nil() => panic("a derived trait function made no function"),
-      Cons(head, _) => { let mut updated = head; updated.name = label; updated }
-    }
-  }
-}
-
 fn variant_func(self: LastRound, label: string, site: Instance@compiler/check/context, closures: Map[string, Map[string, ClosureSite@compiler/check/mono/flow]],
   reaches: Map[string, Map[string, Pos@compiler/source]]) -> Func@compiler/source {
   let own = site.args.first_type@compiler/check/context();
@@ -261,13 +222,8 @@ fn variant_func(self: LastRound, label: string, site: Instance@compiler/check/co
     Some(template) => {
       let takes_fn = template.template_takes_fn(self.calls.fn_type_name);
       let sites = reach_sites_of(closures, reaches, label, own, site.at, takes_fn);
-      let cases = sites.fn_cases();
-      self.ctx.captures_have(sites, template.template_trait(), own, takes_fn);
-      match template {
-        FtWritten(f, i) => self.ctx.unfold_impl(f.close_func@compiler/check/context(own.fn_closing(f, self.calls.fn_type_name), label),
-          i, own, cases, self.part),
-        FtDerived(t, f) => self.ctx.derive_variant(t, f, own, cases, label)
-      }
+      self.ctx.captures_have(sites, template.trait, own, takes_fn);
+      template.func.close_func@compiler/check/context(own.fn_closing(template.func, self.calls.fn_type_name), label)
     }
   }
 }

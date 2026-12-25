@@ -384,17 +384,11 @@ Each variable bound across an arm's `|` alternatives must have the same concrete
 ## 'others' cannot be combined with '|'
 
 ```qdx
-trait Bumped {
-  fn bump(self) -> self derived { self }
-}
-
 union Light { Red(), Green() }
 
-impl Bumped for Light {
-  fn bump(self: Light) -> Light {
-    match self {
-      Red() | others => self
-    }
+fn same(light: Light) -> Light {
+  match light {
+    Red() | others => light
   }
 }
 

@@ -286,7 +286,7 @@ fn main() -> i64 { 0 }
 'Titled' asks for 'Named', which 'i64' does not have
 ```
 
-Write the `impl` of the other trait as well. A trait that [asks for others]({{< relref "/language/generics#traits-that-ask-for-others" >}}) has default bodies and no derived ones (`'Titled' asks for other traits, so its functions have default bodies and no derived ones`), since a type gets a derived function without an `impl` that could be checked.
+Write the `impl` of the other trait as well.
 
 ## ... has no function ...
 
@@ -437,7 +437,7 @@ fn main() -> i64 { 0 }
 an impl takes no 'pub'. It is visible wherever its trait and type are
 ```
 
-## A function with an untyped 'self' needs a derived body
+## 'self' needs its type here
 
 ```qdx
 fn doubled(self) -> i64 { 2 }
@@ -446,8 +446,10 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a function whose 'self' has no type is written once for every type that has no function of its own, so it needs a derived body, as in fn f(self) -> string derived { ... }
+'self' needs its type here, as in 'self: Point'
 ```
+
+Only a function in a trait leaves out the type of `self`, since each `impl` gives it. A function for several types is written once for each, or in a trait with a [default body]({{< relref "/language/generics#default-bodies" >}}).
 
 ## 'self' can only be the first parameter
 
@@ -462,52 +464,6 @@ fn main() -> i64 { 0 }
 ```error
 'self' can only be the first parameter
 ```
-
-## ... has no impl of it, and cannot derive one
-
-```qdx
-trait Show {
-  fn show(self) -> string derived {
-    self.fold_fields("", |text, field| text ++ field.value.show())
-  }
-}
-
-impl Show for i64 {
-  fn show(self: i64) -> string { self.to_text() }
-}
-
-record Tag { label: bool, size: i64 }
-
-fn main() -> i64 { Tag(label: true, size: 1).show().len() }
-```
-
-```error
-'show' needs 'self' to have 'Show', but 'Tag' has no impl of it, and cannot derive one: field 'label' has type 'bool', which has no 'Show'
-```
-
-A derived function serves a record or union only when every field type has the trait. The message names the first field that lacks it. Another reason is an opaque type that gives no view.
-
-## ... needs each field to have .... Write 'derived needs ...'
-
-```qdx
-trait Show {
-  fn show(self) -> string
-}
-
-trait Listed {
-  fn listing(self) -> string derived {
-    self.fold_fields("", |text, field| text ++ field.value.show())
-  }
-}
-
-fn main() -> i64 { 0 }
-```
-
-```error
-'show' needs each field to have 'Show'. Write 'derived needs Show'
-```
-
-A field in a derived body is known to have only the trait being derived. Name the others it needs after `derived needs`.
 
 ## this closure captures ..., a ... with no ..., and ... is used on ...
 
@@ -527,30 +483,10 @@ this closure captures 's', a 'Secret' with no 'Equal', and 'Equal' is used on 'f
 
 A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `Decode`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `Secret`, an opaque type with no `compared as` view, so it has no `Equal`. Either give the captured type the trait, capture a value that already has it (such as `let v = s.value;` before the closure), or keep such closures out of values that reach the trait, since calling, passing and storing a closure needs nothing from what it captures.
 
-## 'fold_fields' and 'build_case' take apart a record, a union or a function value, and ... is none of them
-
-```qdx
-trait Counted {
-  fn count(self) -> i64
-}
-
-impl Counted for i64 {
-  fn count(self: i64) -> i64 { self.fold_fields(0, |n, field| n + 1) }
-}
-
-fn main() -> i64 { 5.count() }
-```
-
-```error
-'fold' and 'build' only work on records, unions and function values, not 'i64'
-```
-
-An integer, `bool`, `string` or `bytes` has no fields to walk, so its `impl` reads the value itself.
-
 ## ... looks at the cases of ..., which is opaque
 
 ```qdx
-fn counted[T](value: T) -> i64 { case_count[T]() }
+fn counted[T](value: T) -> i64 { value.case_index() }
 
 fn main() -> i64 {
   let m: Map[i64, i64] = empty_map();
@@ -559,128 +495,7 @@ fn main() -> i64 {
 ```
 
 ```error
-'case_count' looks at the cases of 'Map[i64, i64]', which is opaque, so its cases are hidden
+'case_index' looks at the cases of 'Map[i64, i64]', which is opaque, so its cases are hidden
 ```
 
 A shape function in a generic function is worked out for each type it is copied for, and an opaque type keeps its cases to its own directory. `type_name` and `type_notes` are still allowed. Ask the type's directory for what you need, or compare it through its view.
-
-## 'fold_fields' goes through the fields of a value of the type being derived
-
-```qdx
-trait Sized {
-  fn size(self) -> i64 derived {
-    5.fold_fields(0, |total, field| total)
-  }
-}
-
-fn main() -> i64 { 0 }
-```
-
-```error
-'fold' goes through the fields of a value of the type being derived, but this is i64
-```
-
-## 'field' here has ...
-
-```qdx
-trait Sized {
-  fn size(self) -> i64 derived {
-    self.fold_fields(0, |total, field| field.width)
-  }
-}
-
-fn main() -> i64 { 0 }
-```
-
-```error
-'field' here has name, index, notes and value, not 'width'
-```
-
-`fold_fields`, `map_fields` and `map_fields_with` give `name`, `index`, `notes` and `value`, `fold_fields_with` gives `left` and `right` in place of `value`, and `build_case` gives `name`, `index` and `notes`. `field.type` is a type, written where a type goes.
-
-## 'field.type' is a type, so it is written where a type goes
-
-```qdx
-trait Read {
-  fn read_from(input: string) -> Part[self, string] derived {
-    build_case[self](0, input, |rest, field| {
-      let t = field.type;
-      Part(value: decode[i64](rest, 0).unwrap().value, state: rest)
-    }, || panic("no case"))
-  }
-}
-
-fn main() -> i64 { 0 }
-```
-
-```error
-'field.type' is a type, so it is written where a type goes, as in decode[field.type](input, at)
-```
-
-`field.type` names the type of the field a reflection closure is walking or building, so it goes only in type brackets or annotations, not as a value.
-
-## '...' is known only in the closure of a form like 'fold_fields'
-
-```qdx
-record Pair { a: i64, b: f.type }
-
-fn main() -> i64 { 0 }
-```
-
-```error
-'f.type' is known only in the closure of a form like 'fold_fields', where 'f' is the field it is given
-```
-
-A type such as `f.type` exists only where a reflection closure of a derived body has the field `f`. A macro names the type of a field with a [type parameter]({{< relref "/language/macros#going-through-a-type" >}}) of its closure.
-
-## 'others' is only the last arm of a match in an impl
-
-```qdx
-trait Renamed {
-  fn rename(self) -> self derived {
-    self.map_fields(|field| field.value.rename())
-  }
-}
-
-impl Renamed for i64 {
-  fn rename(self: i64) -> i64 { self }
-}
-
-union Term { Name(value: i64), Number(value: i64) }
-
-impl Renamed for Term {
-  fn rename(self: Term) -> Term {
-    match self {
-      others => derived self.rename(),
-      Name(value) => self
-    }
-  }
-}
-
-fn main() -> i64 { 0 }
-```
-
-```error
-'others' is only the last arm of a match in an impl, where it calls the derived version of the function
-```
-
-## an 'others' arm calls the derived version of its function
-
-```qdx
-union Term { Name(text: string), Number(value: i64) }
-
-fn first(t: Term) -> i64 {
-  match t {
-    Number(value) => value,
-    others => derived t.first()
-  }
-}
-
-fn main() -> i64 { 0 }
-```
-
-```error
-an 'others' arm calls the derived version of its function, but only a function in an impl has one
-```
-
-The same message, with its own reason, comes when `derived` is not followed by a call of the same function, when the type cannot have the derived version, for example because a field type lacks the trait, or when the `match` is on neither `self` nor a field of `self` whose type is a union.

@@ -34,7 +34,7 @@ pub fn impl_names_by_trait_func(self: Context@compiler/check/context, impls: Lis
   -> Map[string, List[string]] {
   match impls {
     Nil() => table,
-    Cons(head, tail) => self.impl_names_by_trait_func(tail, match self.find_trait_decl@compiler/check/derive(head.trait) {
+    Cons(head, tail) => self.impl_names_by_trait_func(tail, match self.find_trait_decl@compiler/check/impls(head.trait) {
       None() => table,
       Some(t) => if self.is_function_sentinel(head.for_type) { table } else { head.funcs.impl_parts_into(t, table) }
     })
@@ -62,7 +62,6 @@ pub record Demand {
 
 pub record Checking {
   done: OrderedMap@std/collections/ordered_map[string, bool], made: OrderedMap@std/collections/ordered_map[string, bool],
-  traits: OrderedMap@std/collections/ordered_map[string, bool],
   checked: List[Generic@compiler/check/context], tests: List[CheckedTest@compiler/check/checked], errors: List[string]
 }
 
@@ -102,32 +101,13 @@ fn pick_funcs(self: List[string], ctx: Context@compiler/check/context, d: Demand
   }
 }
 
-fn traits_wanted(self: List[Wanted@compiler/check/context], seen: OrderedMap@std/collections/ordered_map[string, bool]) -> List[TraitDecl@compiler/source] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) =>
-      if seen.contains(head.t.name) { tail.traits_wanted(seen) }
-      else { Cons(head: head.t, tail: tail.traits_wanted(seen.with_entry(head.t.name, true))) }
-  }
-}
-
-fn trait_names(self: List[TraitDecl@compiler/source]) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head.name, tail: tail.trait_names())
-  }
-}
-
 pub fn check_rounds(self: Context@compiler/check/context, d: Demand, fresh: List[Generic@compiler/check/context], state: Checking) -> Checking {
   let named = fresh.names_in_generics([]).call_impls(d.impls_of).pick_funcs(self, d, state.done);
   let wants = self.want_in_funcs(fresh, d.by_func, []).fresh@compiler/check/context(state.made);
-  let new_traits = wants.traits_wanted(state.traits);
-  let derived_errors = region { self.check_derived_bodies(new_traits, []) };
-  let batch = self.check_funcs(named.funcs ++ self.wanted_funcs(wants, d.funcs));
+  let batch = self.check_funcs(named.funcs ++ wants.wanted_funcs(d.funcs));
   let next = batch.funcs ++ named.wrappers;
-  let now = Checking(done: named.done, made: wants.wanted_keys().done_table(state.made),
-    traits: new_traits.trait_names().done_table(state.traits), checked: state.checked ++ fresh, tests: state.tests,
-    errors: state.errors ++ derived_errors ++ batch.errors);
+  let now = Checking(done: named.done, made: wants.wanted_keys().done_table(state.made), checked: state.checked ++ fresh, tests: state.tests,
+    errors: state.errors ++ batch.errors);
   match next {
     Nil() => now,
     Cons(..) => self.check_rounds(d, next, now)
@@ -139,27 +119,22 @@ pub fn check_wants(self: Context@compiler/check/context, d: Demand, raw_wants: L
   match wants {
     Nil() => { let mut updated = state; updated.checked = []; updated },
     Cons(..) => {
-      let new_traits = wants.traits_wanted(state.traits);
-      let derived_errors = region { self.check_derived_bodies(new_traits, []) };
-      let batch = self.check_funcs(self.wanted_funcs(wants, d.funcs));
-      let now = Checking(done: state.done, made: wants.wanted_keys().done_table(state.made),
-        traits: new_traits.trait_names().done_table(state.traits), checked: [], tests: state.tests,
-        errors: state.errors ++ derived_errors ++ batch.errors);
+      let batch = self.check_funcs(wants.wanted_funcs(d.funcs));
+      let now = Checking(done: state.done, made: wants.wanted_keys().done_table(state.made), checked: [], tests: state.tests,
+        errors: state.errors ++ batch.errors);
       self.check_rounds(d, batch.funcs, now)
     }
   }
 }
 
 pub fn check_reached(self: Context@compiler/check/context, d: Demand, written: List[Func@compiler/source], program_module: string,
-  traits: List[TraitDecl@compiler/source], views: List[string], root_name: string) -> Checking {
+  views: List[string], root_name: string) -> Checking {
   let roots = written.compile_funcs_here(program_module);
   let first = Cons(head: root_name, tail: views).pick_funcs(self, d, roots.func_names().done_table(empty_ordered_map@std/collections/ordered_map()));
-  let local_traits = traits.compile_traits_here(program_module);
-  let derived_errors = region { self.check_derived_bodies(local_traits, []) };
   let initial = self.check_funcs(roots ++ first.funcs);
   let res = self.check_rounds(d, initial.funcs,
-    Checking(done: first.done, made: empty_ordered_map@std/collections/ordered_map(), traits: local_traits.trait_names().done_table(empty_ordered_map@std/collections/ordered_map()),
-      checked: [], tests: [], errors: derived_errors ++ initial.errors));
+    Checking(done: first.done, made: empty_ordered_map@std/collections/ordered_map(), 
+      checked: [], tests: [], errors: initial.errors));
   if res.errors != [] { fail_all@compiler/report(res.errors) } else { res }
 }
 
@@ -175,15 +150,5 @@ fn done_table(self: List[string], table: OrderedMap@std/collections/ordered_map[
   match self {
     Nil() => table,
     Cons(head, tail) => tail.done_table(table.with_entry(head, true))
-  }
-}
-
-fn compile_traits_here(self: List[TraitDecl@compiler/source], program_module: string) -> List[TraitDecl@compiler/source] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) =>
-      if head.at.file.module_of@compiler/source().is_compiled_here@compiler/source(program_module) {
-        Cons(head: head, tail: tail.compile_traits_here(program_module))
-      } else { tail.compile_traits_here(program_module) }
   }
 }
