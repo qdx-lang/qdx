@@ -131,6 +131,12 @@ fn is_short(self: Expr@compiler/check/checked) -> bool {
   }
 }
 
+const largest_repeated_step: i64 = 24
+
+fn size(self: Expr@compiler/check/checked) -> i64 { self.kind.fold_parts[Expr@compiler/check/checked](1, |count, e| count + e.size()) }
+
+fn is_small(self: Expr@compiler/check/checked) -> bool { self.is_short() or self.size() <= largest_repeated_step }
+
 fn is_nothing(self: Expr@compiler/check/checked) -> bool { self.kind == KInt(value: 0) }
 
 fn ends_by_choosing(self: Expr@compiler/check/checked) -> bool {
@@ -163,11 +169,11 @@ fn leave_through(self: Expr@compiler/check/checked, exits: Leaving, after: Expr@
     KLeave(again) => if again { exits.again } else { exits.leave },
     KBlock(body, _) => self.with_kind(KBlock(body: body.go_through(exits, after), made: exits.ret)),
     KIf(cond, then_block, else_block, _) =>
-      if then_block.block_leaves() or else_block.block_leaves() or after.is_short() {
+      if then_block.block_leaves() or else_block.block_leaves() or after.is_small() {
         self.with_kind(KIf(cond: cond, then_block: then_block.go_through(exits, after), else_block: else_block.go_through(exits, after), made: exits.ret))
       } else { self.leave_by_mark(exits, after) },
     KSwitch(scrutinee, arms, of, _) =>
-      if arms.filter(|a| not a.body.always_leaves()).len() < 2 or after.is_short() {
+      if arms.filter(|a| not a.body.always_leaves()).len() < 2 or after.is_small() {
         self.with_kind(KSwitch(scrutinee: scrutinee, arms: arms.map(|a| {
           let mut updated = a;
           updated.body = Expr@compiler/check/checked(at: a.body.at, kind: KBlock(body: a.body.only().go_through(exits, after), made: exits.ret));
@@ -305,6 +311,16 @@ fn names_used(self: Expr@compiler/check/checked, found: OrderedMap@std/collectio
   }
 }
 
+fn names_in_loop(self: ExprKind@compiler/check/checked) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  self.fold_parts[Expr@compiler/check/checked](empty_ordered_map@std/collections/ordered_map(), |found, e| e.names_assigned(e.names_used(found)))
+}
+
+fn used_names(self: List[NamedType@compiler/check/checked], used: OrderedMap@std/collections/ordered_map[string, bool]) -> List[NamedType@compiler/check/checked] {
+  self.filter(|v| used.contains(v.name))
+}
+
+fn declared_order(self: Func@compiler/check/checked) -> List[string] { self.params ++ self.body.names_declared([]).reverse() }
+
 fn block_uses(self: Block@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] { self.fold_parts[Expr@compiler/check/checked](found, |so_far, e| e.names_used(so_far)) }
 
 trait LoopsReplaced {
@@ -354,8 +370,9 @@ impl LoopsReplaced for Expr@compiler/check/checked {
   fn replace_loops(self: Expr@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
     match self.kind {
       KLoop(cond, body, next, reads) => {
-        let again = reads.fold(later, |all, v| all.with_entry(v.name, true));
-        f.as_function(self.at, cond.replace_loops(f, again), body.replace_loops(f, again), next.replace_loops(f, again), reads.as_declared(f.params ++ f.body.names_declared([]).reverse()), later)
+        let used = self.kind.names_in_loop();
+        let again = reads.used_names(used).fold(later, |all, v| all.with_entry(v.name, true));
+        f.as_function(self.at, cond.replace_loops(f, again), body.replace_loops(f, again), next.replace_loops(f, again), reads.used_names(used).as_declared(f.declared_order()), later)
       },
       KIf(cond, then_block, else_block, made) => self.with_kind(KIf(cond: cond.replace_loops(f, else_block.block_uses(then_block.block_uses(later))),
         then_block: then_block.replace_loops(f, later), else_block: else_block.replace_loops(f, later), made: made)),
@@ -388,9 +405,176 @@ fn names_handed_back(self: Func@compiler/check/checked, params: List[string], mo
   }
 }
 
+const most_carried: i64 = 10
+
+fn breaks(self: Expr@compiler/check/checked) -> i64 {
+  match self.kind {
+    KLeave(again) => if again { 0 } else { 1 },
+    KLoop(..) => 0,
+    others => self.kind.fold_parts[Expr@compiler/check/checked](0, |count, e| count + e.breaks())
+  }
+}
+
+fn leaves_early(self: Block@compiler/check/checked) -> bool {
+  self.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.breaks() > 0 or e.first_try() != None())
+}
+
+fn unfolded(self: List[Stmt@compiler/check/checked]) -> List[Stmt@compiler/check/checked] {
+  let mut done: List[Stmt@compiler/check/checked] = [];
+  for s in self {
+    let inside = match s {
+      SRun(value) => value.stmts_around_a_loop(),
+      SBind(..) => []
+    };
+    if inside == [] { done = Cons(head: s, tail: done); } else { for one in inside.unfolded() { done = Cons(head: one, tail: done); } }
+  }
+  done.reverse()
+}
+
+fn stmts_around_a_loop(self: Expr@compiler/check/checked) -> List[Stmt@compiler/check/checked] {
+  match self.kind {
+    KBlock(body, _) => if body.result.is_nothing() and body.stmts.any(|s| s.runs_a_loop()) { body.stmts } else { [] },
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
+      | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
+      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => []
+  }
+}
+
+fn runs_a_loop(self: Stmt@compiler/check/checked) -> bool {
+  match self {
+    SRun(value) => value.is_loop() or value.stmts_around_a_loop() != [],
+    SBind(..) => false
+  }
+}
+
+fn is_loop(self: Expr@compiler/check/checked) -> bool {
+  match self.kind {
+    KLoop(..) => true,
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
+      | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
+      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLeave(_) => false
+  }
+}
+
+fn finish(self: Func@compiler/check/checked, b: Block@compiler/check/checked) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
+  self.finish_stmts(b.stmts.unfolded(), [], b.result)
+}
+
+fn finish_stmts(self: Func@compiler/check/checked, stmts: List[Stmt@compiler/check/checked], done: List[Stmt@compiler/check/checked], result: Expr@compiler/check/checked)
+  -> Block@compiler/check/checked using (loop_funcs, loops_made) {
+  let kept = self.names_handed_back(self.params, self.modes);
+  match stmts {
+    Nil() => Block@compiler/check/checked(stmts: done.reverse(), result: self.finish_result(result)),
+    Cons(head, tail) => {
+      let rest = Block@compiler/check/checked(stmts: tail, result: result);
+      let ending = match head {
+        SRun(value) => self.loop_that_ends(value, rest),
+        SBind(..) => None()
+      };
+      match ending {
+        Some(last) => Block@compiler/check/checked(stmts: done.reverse(), result: last),
+        None() => self.finish_stmts(tail, Cons(head: head.replace_in_stmt(self, rest.block_uses(kept)), tail: done), result)
+      }
+    }
+  }
+}
+
+fn finish_result(self: Func@compiler/check/checked, e: Expr@compiler/check/checked) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+  let kept = self.names_handed_back(self.params, self.modes);
+  match e.kind {
+    KBlock(body, made) => e.with_kind(KBlock(body: self.finish(body), made: made)),
+    KIf(cond, then_block, else_block, made) =>
+      e.with_kind(KIf(cond: cond.replace_loops(self, else_block.block_uses(then_block.block_uses(kept))), then_block: self.finish(then_block), else_block: self.finish(else_block), made: made)),
+    KSwitch(scrutinee, arms, of, made) => e.with_kind(KSwitch(scrutinee: scrutinee.replace_loops(self, e.names_used(kept)), arms: self.finish_arms(arms), of: of, made: made)),
+    others => e.replace_loops(self, kept)
+  }
+}
+
+fn finish_arms(self: Func@compiler/check/checked, arms: List[Arm@compiler/check/checked]) -> List[Arm@compiler/check/checked] using (loop_funcs, loops_made) {
+  let mut done: List[Arm@compiler/check/checked] = [];
+  for arm in arms {
+    let mut updated = arm;
+    updated.body = self.finish_result(arm.body);
+    done = Cons(head: updated, tail: done);
+  }
+  done.reverse()
+}
+
+fn loop_that_ends(self: Func@compiler/check/checked, value: Expr@compiler/check/checked, rest: Block@compiler/check/checked) -> Option[Expr@compiler/check/checked] using (loop_funcs, loops_made) {
+  match value.kind {
+    KLoop(cond, body, next, scope) => {
+      let kept = self.names_handed_back(self.params, self.modes);
+      let in_loop = value.kind.names_in_loop();
+      let carried = scope.used_names(in_loop.entries().fold(rest.fold_parts[Expr@compiler/check/checked](kept, |found, e| e.names_assigned(e.names_used(found))),
+        |all, e| all.with_entry(e.key, true)));
+      if not body.leaves_early() or carried.len() > most_carried { None() } else {
+        let after = self.finish(rest);
+        let again = scope.used_names(in_loop).fold(rest.block_uses(kept), |all, v| all.with_entry(v.name, true));
+        Some(value: self.as_ending(value.at, cond.replace_loops(self, again), body.replace_loops(self, again), next.replace_loops(self, again),
+          carried.as_declared(self.declared_order()), after))
+      }
+    },
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
+      | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
+      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLeave(_) => None()
+  }
+}
+
+record Part { name: string, params: List[NamedType@compiler/check/checked], fresh: OrderedMap@std/collections/ordered_map[string, string] }
+
+fn new_part(self: Func@compiler/check/checked, params: List[NamedType@compiler/check/checked]) -> Part using (loops_made) {
+  let mark = loop_mark ++ loops_made.to_text();
+  loops_made = loops_made + 1;
+  Part(name: self.name ++ mark, params: params, fresh: params.fold(empty_ordered_map@std/collections/ordered_map[string, string](), |all, p| all.with_entry(p.name, p.name ++ mark)))
+}
+
+fn call_part(self: Func@compiler/check/checked, part: Part, at: Pos@compiler/source, from: OrderedMap@std/collections/ordered_map[string, string]) -> Expr@compiler/check/checked {
+  let kept = self.names_handed_back(self.params, self.modes);
+  Expr@compiler/check/checked(at: at, kind: KCall(name: part.name, type_args: [], args: part.params.map(|p| Expr@compiler/check/checked(at: at,
+    kind: if kept.contains(p.name) { KMutArg(name: from.name_inside(p.name), is_ambient: false, type: p.type) } else { KVar(name: from.name_inside(p.name)) }))))
+}
+
+fn add_part(self: Func@compiler/check/checked, part: Part, body: Expr@compiler/check/checked) -> () using (loop_funcs) {
+  let kept = self.names_handed_back(self.params, self.modes);
+  let mut made = self;
+  made.name = part.name;
+  made.params = part.params.map(|p| part.fresh.name_inside(p.name));
+  made.param_types = part.params.map(|p| p.type);
+  made.modes = if kept.entries() == [] { [] } else { part.params.map(|p| if kept.contains(p.name) { ModeMut() } else { ModeValue() }) };
+  made.assigned_types = self.types_assigned(body, part);
+  made.body = body.only();
+  made.is_const = false;
+  loop_funcs = Cons(head: made, tail: loop_funcs);
+}
+
+fn types_assigned(self: Func@compiler/check/checked, body: Expr@compiler/check/checked, part: Part) -> Map[string, Ty@compiler/source] {
+  let known = part.params.fold(self.assigned_types, |all, p| all.with_entry(part.fresh.name_inside(p.name), p.type));
+  body.names_assigned(empty_ordered_map@std/collections/ordered_map()).entries().fold(known, |all, e| if e.key.starts_with(left_mark) { all.with_entry(e.key, t_i64@compiler/source()) } else { all })
+}
+
+fn as_ending(self: Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, body: Block@compiler/check/checked, next: Block@compiler/check/checked,
+  carried: List[NamedType@compiler/check/checked], after: Block@compiler/check/checked) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+  let part = self.new_part(carried);
+  let whole = Expr@compiler/check/checked(at: at, kind: KBlock(body: after, made: self.ret));
+  let ends = body.fold_parts[Expr@compiler/check/checked](0, |count, e| count + e.breaks()) + if cond.kind == KBool(value: true) { 0 } else { 1 };
+  let leave = if ends < 2 or whole.is_short() { whole.rename_outside(part.fresh) } else {
+    let kept = self.names_handed_back(self.params, self.modes);
+    let used = after.fold_parts[Expr@compiler/check/checked](kept, |found, e| e.names_assigned(e.names_used(found)));
+    let last = self.new_part(carried.used_names(used));
+    self.add_part(last, whole.rename_outside(last.fresh));
+    self.call_part(last, at, part.fresh)
+  };
+  let once_more = Expr@compiler/check/checked(at: at, kind: KBlock(body: Block@compiler/check/checked(stmts: next.rename_outside(part.fresh).as_stmts(),
+    result: self.call_part(part, at, part.fresh)), made: self.ret));
+  let exits = Leaving(leave: leave, again: once_more, ret: self.ret, depth: 0);
+  self.add_part(part, Expr@compiler/check/checked(at: at, kind: KIf(cond: cond.rename_outside(part.fresh), then_block: body.rename_outside(part.fresh).go_through(exits, once_more),
+    else_block: leave.only(), made: self.ret)));
+  self.call_part(part, at, empty_ordered_map@std/collections/ordered_map())
+}
+
 fn with_loops_apart(self: Func@compiler/check/checked) -> List[Func@compiler/check/checked] {
   with mut loop_funcs = [], mut loops_made = 0 {
-    let body = self.body.replace_loops(self, self.names_handed_back(self.params, self.modes));
+    let body = self.finish(self.body);
     let changed = { let mut updated = self; updated.body = body; updated };
     Cons(head: changed, tail: loop_funcs)
   }
