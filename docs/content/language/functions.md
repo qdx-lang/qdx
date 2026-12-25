@@ -411,4 +411,4 @@ fn main() -> i64 { count_down(10000000) }
 7
 ```
 
-Any other call uses stack until it returns. The stack grows as the calls need it, so recursion is limited only by the memory the system gives the program, as the heap is, and when the system has no more, the program writes `error: out of memory` and exits with 1.
+Any other call uses stack until it returns. The stack is 64 MB on every machine, which is about 1.7 million calls of an ordinary function. A recursion that goes deeper stops the program with `error: this recursion is too deep for a stack of 64 MB`.

@@ -203,7 +203,7 @@ Where each allocation goes is decided at compile time. A function gets one varia
 
 ## Lowering
 
-The stack will never move (`stack.md`, 64 MB for each, decided 25 December 2026, not built), so a value on it can be passed by its address.
+The stack never moves (`stack.md`), so a value on it can be passed by its address.
 
 - A `&T` to a small value passes its words, and a `&T` to a large one passes its address, on the stack or on the heap. Nothing can change the value while the borrow is alive, so both mean the same and only speed differs. The size of the type alone decides, so every function has one form. Where the border lies is measured in step 3. Reading a record of 20 fields took 1.83 ns a call by words and 1.36 ns by address, with no difference up to 8 fields (`stack.md`).
 - A block that a borrow points into is kept whole for as long as the borrow is alive.

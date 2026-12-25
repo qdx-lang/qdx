@@ -44,13 +44,12 @@ The `ymm` allocator learns partial losses as the general allocator has, so a fun
 
 ### Leaf functions
 
-A function that calls nothing and needs no frame slot has no frame. It does not push `rbp`, set it, or pop it. The `rbp` chain the growing stack relies on (`reasons.md`) stays whole, because a leaf adds no link to it, and a fault in a leaf is handled as a fault in its caller would be.
+A function that calls nothing and needs no frame slot has no frame. It does not push `rbp`, set it, or pop it.
 
 ### What stays as it is
 
 - General tail calls, and the callee removing its stack arguments.
-- Nothing below `rsp`, so no red zone, since a fault below `rsp` cannot grow the stack.
-- No value placed on the stack and passed by its address.
+- Nothing below `rsp`, so no red zone.
 - `r13` as the runtime block, and `r14` and `r15` for the heap.
 - The fixed convention for calls through function values.
 

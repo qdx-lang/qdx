@@ -30,10 +30,6 @@ pub fn install_handler(signal: i64, handler: Code@compiler/x86[Destination@compi
   jmp_over@compiler/x86(restorer.size() + handler.size()).seq5(restorer, handler, record_pushed, installed)
 }
 
-pub fn install_growth_handler() -> Code@compiler/x86[Destination@compiler/destination] {
-  install_handler(signal_segmentation_fault, growth_handler(), sigaction_has_siginfo)
-}
-
 const sys_mprotect: i64 = 10
 
 const sys_sigaltstack: i64 = 131
@@ -62,7 +58,9 @@ const map_anonymous: i64 = 0x20
 
 const map_anonymous_private: i64 = map_private | map_anonymous
 
-const map_fixed_noreplace: i64 = 0x100000
+const map_no_reserve: i64 = 0x4000
+
+const map_stack: i64 = 0x20000
 
 const no_file: i64 = -1
 
@@ -78,31 +76,15 @@ const fixed_minimum_signal_stack: i64 = 2048
 
 const recommended_signal_stack: i64 = 8192
 
-const sys_getrlimit: i64 = 97
-
-const resource_stack: i64 = 3
-
-const resource_limit_words: i64 = 2
-
-const stack_guard_gap: i64 = 256 * page_size@std/arch
-
-const user_address_space: i64 = 1 << 47
-
 const argument_words_after_count: i64 = 2
 
 const siginfo_address_offset: i64 = 16
 
 const context_r13_offset: i64 = 80
 
-const context_rbp_offset: i64 = 120
-
 const context_rsp_offset: i64 = 160
 
 const stack_bottom_slot: i64 = -(3 * word)
-
-const stack_size_slot: i64 = -(4 * word)
-
-const stack_start_pages: i64 = 2
 
 const signal_stack_words: i64 = 3
 
@@ -112,8 +94,8 @@ const stack_alignment: i64 = 16
 
 fn number_kernel_call(call: i64) -> Code@compiler/x86[Destination@compiler/destination] { mov_register_number@compiler/x86(register_rax@compiler/x86, call).seq(syscall@compiler/x86()) }
 
-fn map(at: i64, length: i64, flags: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  move@compiler/x86(register_rdi@compiler/x86, at).seq7(move@compiler/x86(register_rsi@compiler/x86, length), mov_register_number@compiler/x86(register_rdx@compiler/x86, protect_read_write),
+fn map_anywhere(length: Code@compiler/x86[Destination@compiler/destination], flags: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  length.seq7(mov_register_number@compiler/x86(register_rdi@compiler/x86, 0), mov_register_number@compiler/x86(register_rdx@compiler/x86, protect_read_write),
     mov_register_number@compiler/x86(register_r10@compiler/x86, flags), mov_register_number@compiler/x86(register_r8@compiler/x86, no_file),
     mov_register_number@compiler/x86(register_r9@compiler/x86, 0), number_kernel_call(sys_mmap))
 }
@@ -158,9 +140,8 @@ fn page_count_in_rsi() -> Code@compiler/x86[Destination@compiler/destination] {
 
 pub fn map_pages() -> Code@compiler/x86[Destination@compiler/destination] {
   let none = xor_eax_eax@compiler/x86[Destination@compiler/destination]();
-  page_count_in_rsi().seq6(mov_register_number@compiler/x86(register_rdi@compiler/x86, 0),
-    map(register_rdi@compiler/x86, register_rsi@compiler/x86, map_anonymous_private),
-    is_kernel_error(register_rax@compiler/x86), jump_over@compiler/x86(if_below@compiler/x86, none.size()), none)
+  map_anywhere(page_count_in_rsi(), map_anonymous_private)
+    .seq4(is_kernel_error(register_rax@compiler/x86), jump_over@compiler/x86(if_below@compiler/x86, none.size()), none)
 }
 
 pub fn unmap_pages() -> Code@compiler/x86[Destination@compiler/destination] {
@@ -168,72 +149,11 @@ pub fn unmap_pages() -> Code@compiler/x86[Destination@compiler/destination] {
     xor_eax_eax@compiler/x86())
 }
 
-fn inside_old(address: i64, scratch: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  move@compiler/x86(scratch, address).seq3(minus@compiler/x86(scratch, register_r14@compiler/x86), compare_to@compiler/x86(scratch, register_rbp@compiler/x86))
-}
-
-fn record_stack() -> Code@compiler/x86[Destination@compiler/destination] {
-  store@compiler/x86(register_r15@compiler/x86, stack_bottom_slot, register_r13@compiler/x86).seq4(plus@compiler/x86(register_rbp@compiler/x86, register_rbp@compiler/x86),
-    store@compiler/x86(register_r15@compiler/x86, stack_size_slot, register_rbp@compiler/x86), ret@compiler/x86())
-}
-
 fn restore_default() -> Code@compiler/x86[Destination@compiler/destination] {
   push_zero@compiler/x86().seq4(push_zero@compiler/x86(), push_zero@compiler/x86(), push_zero@compiler/x86())
     .seq4(mov_register_number@compiler/x86(register_rdi@compiler/x86, signal_segmentation_fault), move@compiler/x86(register_rsi@compiler/x86, register_rsp@compiler/x86), xor_edx_edx@compiler/x86())
     .seq4(mov_register_number@compiler/x86(register_r10@compiler/x86, kernel_signal_set_size), number_kernel_call(sys_rt_sigaction),
     pop_words@compiler/x86(sigaction_words)).seq(ret@compiler/x86())
-}
-
-fn move_frames() -> Code@compiler/x86[Destination@compiler/destination] {
-  let moved_one = plus@compiler/x86(register_rdx@compiler/x86, register_r12@compiler/x86).seq3(store@compiler/x86(register_rax@compiler/x86, 0, register_rdx@compiler/x86), move@compiler/x86(register_rax@compiler/x86, register_rdx@compiler/x86));
-  let step = load@compiler/x86(register_rdx@compiler/x86, register_rax@compiler/x86, 0).seq(inside_old(register_rdx@compiler/x86, register_rcx@compiler/x86));
-  step.seq3(jump_over@compiler/x86(if_above_or_equal@compiler/x86, moved_one.size() + jmp_over@compiler/x86[Destination@compiler/destination](0).size()), moved_one).jump_back(jump_opcode@compiler/x86)
-}
-
-fn copy_stack() -> Code@compiler/x86[Destination@compiler/destination] {
-  let fresh = mov_register_number@compiler/x86(register_rdi@compiler/x86, 0).seq(move@compiler/x86(register_rsi@compiler/x86, register_rbp@compiler/x86)).seq(plus@compiler/x86(register_rsi@compiler/x86, register_rbp@compiler/x86))
-    .seq7(mov_register_number@compiler/x86(register_rdx@compiler/x86, protect_read_write), mov_register_number@compiler/x86(register_r10@compiler/x86, map_anonymous_private),
-    mov_register_number@compiler/x86(register_r8@compiler/x86, no_file), mov_register_number@compiler/x86(register_r9@compiler/x86, 0), number_kernel_call(sys_mmap),
-    is_kernel_error(register_rax@compiler/x86));
-  let out_of_memory = stop_saying@compiler/runtime/start("error: out of memory\n");
-  let delta = move@compiler/x86(register_r12@compiler/x86, register_r13@compiler/x86).seq5(plus@compiler/x86(register_r12@compiler/x86, register_rbp@compiler/x86), plus@compiler/x86(register_r12@compiler/x86, register_rbp@compiler/x86),
-    minus@compiler/x86(register_r12@compiler/x86, register_r14@compiler/x86), minus@compiler/x86(register_r12@compiler/x86, register_rbp@compiler/x86));
-  let from_guard_top = move@compiler/x86(register_rsi@compiler/x86, register_rdx@compiler/x86);
-  let copy = load@compiler/x86(register_rsi@compiler/x86, register_rbx@compiler/x86, context_rsp_offset)
-    .seq5(move@compiler/x86(register_rdx@compiler/x86, register_r14@compiler/x86), plus_number@compiler/x86(register_rdx@compiler/x86, page_size@std/arch), compare_to@compiler/x86(register_rsi@compiler/x86, register_rdx@compiler/x86),
-    jump_over@compiler/x86(if_above_or_equal@compiler/x86, from_guard_top.size()))
-    .seq(from_guard_top)
-    .seq7(move@compiler/x86(register_rcx@compiler/x86, register_r14@compiler/x86), plus@compiler/x86(register_rcx@compiler/x86, register_rbp@compiler/x86), minus@compiler/x86(register_rcx@compiler/x86, register_rsi@compiler/x86),
-    move@compiler/x86(register_rdi@compiler/x86, register_rsi@compiler/x86), plus@compiler/x86(register_rdi@compiler/x86, register_r12@compiler/x86), rep_movsb@compiler/x86());
-  let rsp_moved = load@compiler/x86(register_rax@compiler/x86, register_rbx@compiler/x86, context_rsp_offset)
-    .seq3(plus@compiler/x86(register_rax@compiler/x86, register_r12@compiler/x86), store@compiler/x86(register_rbx@compiler/x86, context_rsp_offset, register_rax@compiler/x86));
-  let rbp_moved = plus@compiler/x86(register_rax@compiler/x86, register_r12@compiler/x86).seq3(store@compiler/x86(register_rbx@compiler/x86, context_rbp_offset, register_rax@compiler/x86), move_frames());
-  let rbp_check = load@compiler/x86(register_rax@compiler/x86, register_rbx@compiler/x86, context_rbp_offset)
-    .seq3(inside_old(register_rax@compiler/x86, register_rcx@compiler/x86), jump_over@compiler/x86(if_above_or_equal@compiler/x86, rbp_moved.size()));
-  fresh.seq5(jump_over@compiler/x86(if_below@compiler/x86, out_of_memory.size()), out_of_memory, move@compiler/x86(register_r13@compiler/x86, register_rax@compiler/x86),
-    protect(register_r13@compiler/x86, protect_none))
-    .seq7(delta, copy, rsp_moved, rbp_check, rbp_moved, unmap(register_r14@compiler/x86, register_rbp@compiler/x86)).seq(record_stack())
-}
-
-fn growth_handler() -> Code@compiler/x86[Destination@compiler/destination] {
-  let not_ours = restore_default();
-  let in_place = protect(register_r13@compiler/x86, protect_none).seq3(protect(register_r14@compiler/x86, protect_read_write), record_stack());
-  let stray_unmapped = unmap(register_rax@compiler/x86, register_rbp@compiler/x86);
-  let copy = is_kernel_error(register_rax@compiler/x86).seq4(jump_over@compiler/x86(if_above_or_equal@compiler/x86, stray_unmapped.size()), stray_unmapped,
-    copy_stack());
-  let attempt = move@compiler/x86(register_r13@compiler/x86, register_r14@compiler/x86)
-    .seq7(minus@compiler/x86(register_r13@compiler/x86, register_rbp@compiler/x86), map(register_r13@compiler/x86, register_rbp@compiler/x86, map_anonymous_private | map_fixed_noreplace),
-    compare_to@compiler/x86(register_rax@compiler/x86, register_r13@compiler/x86), jump_over@compiler/x86(if_not_zero@compiler/x86, in_place.size()), in_place, copy);
-  let in_window = load@compiler/x86(register_r9@compiler/x86, register_rbx@compiler/x86, context_rsp_offset)
-    .seq6(move@compiler/x86(register_rax@compiler/x86, register_r12@compiler/x86), minus@compiler/x86(register_rax@compiler/x86, register_r9@compiler/x86), plus_number@compiler/x86(register_rax@compiler/x86, word),
-    compare_with_number@compiler/x86(register_rax@compiler/x86, page_size@std/arch + word), jump_over@compiler/x86(if_above_or_equal@compiler/x86, attempt.size()));
-  let in_guard = move@compiler/x86(register_rax@compiler/x86, register_r12@compiler/x86)
-    .seq5(minus@compiler/x86(register_rax@compiler/x86, register_r14@compiler/x86), compare_with_number@compiler/x86(register_rax@compiler/x86, page_size@std/arch),
-    jump_over@compiler/x86(if_above_or_equal@compiler/x86, in_window.size() + attempt.size()), in_window);
-  move@compiler/x86(register_rbx@compiler/x86, register_rdx@compiler/x86)
-    .seq5(load@compiler/x86(register_r12@compiler/x86, register_rsi@compiler/x86, siginfo_address_offset), load@compiler/x86(register_r15@compiler/x86, register_rbx@compiler/x86, context_r13_offset),
-    load@compiler/x86(register_r14@compiler/x86, register_r15@compiler/x86, stack_bottom_slot), load@compiler/x86(register_rbp@compiler/x86, register_r15@compiler/x86, stack_size_slot))
-    .seq4(in_guard, attempt, not_ours)
 }
 
 pub fn signal_stack_set() -> Code@compiler/x86[Destination@compiler/destination] {
@@ -261,29 +181,30 @@ pub fn signal_stack_set() -> Code@compiler/x86[Destination@compiler/destination]
   at_environment.seq4(past_environment, search, reserved)
 }
 
-pub fn main_stack_made() -> Code@compiler/x86[Destination@compiler/destination] {
-  let smallest = page_size@std/arch * stack_start_pages;
-  let limit_asked = push_zero@compiler/x86().seq(push_zero@compiler/x86())
-    .seq6(mov_register_number@compiler/x86(register_rdi@compiler/x86, resource_stack), move@compiler/x86(register_rsi@compiler/x86, register_rsp@compiler/x86), number_kernel_call(sys_getrlimit),
-    load@compiler/x86(register_rcx@compiler/x86, register_rsp@compiler/x86, 0), pop_words@compiler/x86(resource_limit_words));
-  let at_smallest = mov_register_number@compiler/x86(register_r12@compiler/x86, smallest);
-  let sized = move@compiler/x86(register_r12@compiler/x86, register_rcx@compiler/x86)
-    .seq5(masking@compiler/x86().apply_immediate(register_r12@compiler/x86, -page_size@std/arch), compare_with_number@compiler/x86(register_r12@compiler/x86, smallest),
-    jump_over@compiler/x86(if_above_or_equal@compiler/x86, at_smallest.size()), at_smallest)
-    .seq5(mov_register_number@compiler/x86(register_rax@compiler/x86, user_address_space), compare_to@compiler/x86(register_rcx@compiler/x86, register_rax@compiler/x86),
-    jump_over@compiler/x86(if_below@compiler/x86, at_smallest.size()), at_smallest);
-  let hint = move@compiler/x86(register_rdi@compiler/x86, register_r13@compiler/x86)
-    .seq5(masking@compiler/x86().apply_immediate(register_rdi@compiler/x86, -page_size@std/arch), minus@compiler/x86(register_rdi@compiler/x86, register_rcx@compiler/x86),
-    minus@compiler/x86(register_rdi@compiler/x86, register_r12@compiler/x86), plus_number@compiler/x86(register_rdi@compiler/x86, -stack_guard_gap));
-  limit_asked.seq3(sized, hint)
-    .seq7(move@compiler/x86(register_rsi@compiler/x86, register_r12@compiler/x86), mov_register_number@compiler/x86(register_rdx@compiler/x86, protect_read_write),
-    mov_register_number@compiler/x86(register_r10@compiler/x86, map_anonymous_private), mov_register_number@compiler/x86(register_r8@compiler/x86, no_file),
-    mov_register_number@compiler/x86(register_r9@compiler/x86, 0), number_kernel_call(sys_mmap)).seq(is_kernel_error(register_rax@compiler/x86))
-    .seq5(stop_when@compiler/runtime/start(if_above_or_equal@compiler/x86, "error: out of memory\n"), move@compiler/x86(register_rbx@compiler/x86, register_rax@compiler/x86),
-    protect(register_rbx@compiler/x86, protect_none), store@compiler/x86(register_r13@compiler/x86, stack_bottom_slot, register_rbx@compiler/x86))
-    .seq4(store@compiler/x86(register_r13@compiler/x86, stack_size_slot, register_r12@compiler/x86), plus@compiler/x86(register_rbx@compiler/x86, register_r12@compiler/x86), move@compiler/x86(register_rsp@compiler/x86, register_rbx@compiler/x86))
-}
-
 pub fn heap_made() -> Code@compiler/x86[Destination@compiler/destination] {
   xor_edi_edi@compiler/x86().seq5(mov_eax_imm32@compiler/x86(sys_brk), syscall@compiler/x86(), mov_r15_rax@compiler/x86(), mov_r14_rax@compiler/x86())
+}
+
+pub fn install_depth_handler() -> Code@compiler/x86[Destination@compiler/destination] {
+  install_handler(signal_segmentation_fault, depth_handler(), sigaction_has_siginfo)
+}
+
+fn depth_handler() -> Code@compiler/x86[Destination@compiler/destination] {
+  let too_deep = stop_saying@compiler/runtime/start(too_deep@compiler/runtime/start);
+  let in_window = load@compiler/x86(register_r9@compiler/x86, register_rdx@compiler/x86, context_rsp_offset)
+    .seq6(move@compiler/x86(register_rax@compiler/x86, register_r12@compiler/x86), minus@compiler/x86(register_rax@compiler/x86, register_r9@compiler/x86), plus_number@compiler/x86(register_rax@compiler/x86, word),
+    compare_with_number@compiler/x86(register_rax@compiler/x86, page_size@std/arch + word), jump_over@compiler/x86(if_above_or_equal@compiler/x86, too_deep.size()));
+  load@compiler/x86(register_r12@compiler/x86, register_rsi@compiler/x86, siginfo_address_offset)
+    .seq6(load@compiler/x86(register_r15@compiler/x86, register_rdx@compiler/x86, context_r13_offset), load@compiler/x86(register_r14@compiler/x86, register_r15@compiler/x86, stack_bottom_slot),
+    move@compiler/x86(register_rax@compiler/x86, register_r12@compiler/x86), minus@compiler/x86(register_rax@compiler/x86, register_r14@compiler/x86), compare_with_number@compiler/x86(register_rax@compiler/x86, page_size@std/arch))
+    .seq5(jump_over@compiler/x86(if_above_or_equal@compiler/x86, in_window.size() + too_deep.size()), in_window, too_deep, restore_default())
+}
+
+pub fn make_main_stack() -> Code@compiler/x86[Destination@compiler/destination] {
+  let refused = stop_saying@compiler/runtime/start(no_room_for_stack@compiler/runtime/start);
+  map_anywhere(mov_register_number@compiler/x86(register_rsi@compiler/x86, stack_bytes@compiler/runtime/start), map_anonymous_private | map_no_reserve | map_stack)
+    .seq7(is_kernel_error(register_rax@compiler/x86), jump_over@compiler/x86(if_below@compiler/x86, refused.size()).seq(refused),
+    move@compiler/x86(register_rbx@compiler/x86, register_rax@compiler/x86), store@compiler/x86(register_r13@compiler/x86, stack_bottom_slot, register_rbx@compiler/x86),
+    protect(register_rbx@compiler/x86, protect_none), move@compiler/x86(register_rsp@compiler/x86, register_rbx@compiler/x86))
+    .seq(plus_number@compiler/x86(register_rsp@compiler/x86, stack_bytes@compiler/runtime/start))
 }

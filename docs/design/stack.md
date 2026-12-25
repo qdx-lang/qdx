@@ -1,6 +1,6 @@
 # The stack
 
-Status: decided 25 December 2026, not built. It replaces the decision of 23 December 2026 to reserve as many addresses as the machine has memory. The stack built today grows on a fault and moves when it cannot grow in place. It is documented in `docs/content/internals/generated-code.md`, with its rules in `docs/content/internals/reasons.md`.
+Status: decided 25 December 2026. The stack of the main thread is built on Linux and Windows and documented in `docs/content/internals/generated-code.md`, with the reasons in `docs/content/internals/reasons.md`. Left are the stacks of branches and tasks, and the return for more than 8,191 stack arguments.
 
 ## One size everywhere
 
@@ -28,20 +28,15 @@ A program has 128 TB of addresses, so the size decides how many tasks can exist 
 
 ### When it ends
 
-The lowest page of a stack may not be touched. A call deep enough to reach it stops the program with an error that says the recursion is too deep, and the program exits with 1. Endless recursion reaches it in a fraction of a second.
+The lowest page of a stack may not be touched. A call deep enough to reach it stops the program with `error: this recursion is too deep for a stack of 64 MB`, and the program exits with 1. Endless recursion reached it in 15 ms on Linux and 313 ms on Windows, start of the program included.
 
 - **On Linux** the `SIGSEGV` handler writes the message. It runs on a small stack of its own, one for each thread.
 - **On Windows** the system raises `STATUS_STACK_OVERFLOW` and the handler writes the same message.
 - **When the OS refuses 64 MB** at the start, the program stops with an error that says so. It does not go on with a smaller stack, since the same program would then stop somewhere else.
 
-### Refused when compiling
+### What the code generator keeps
 
-A function whose every path calls itself before its last step can never finish, so it is refused, as in `fn count(n: i64) -> i64 { 1 + count(n - 1) }`. A call in last position is not counted, since a server may loop that way for ever. The compiler accepts such a function today.
-
-### What stays and what goes
-
-- **Goes.** Growing in place, copying to a larger stack, following the chain of saved `rbp`, and the rule that no address points into the stack.
-- **Stays.** A frame of a page or more is reserved a page at a time, so the lowest page cannot be stepped over, and nothing is written below `rsp`.
+A frame of a page or more is reserved a page at a time, so the lowest page cannot be stepped over, and nothing is written below `rsp`.
 
 ## What others do
 
@@ -62,16 +57,18 @@ Measured on 25 December 2026 with a C program on Linux 6.18 under WSL2.
 
 Linux with strict overcommit is not tested. It may count reserved addresses as used memory.
 
+## Rejected
+
+- **Refusing a function whose every path calls itself before its last step.** It would refuse a correct program whose recursion ends because a function it calls ends the program. It would also miss two functions that call each other and a condition that is never met, which are the usual mistakes.
+
 ## Many stack arguments
 
 The callee removes its stack arguments with `ret 8n`, which takes 16 bits, so a function with more than 8,191 stack arguments will return with `pop rcx`, `add rsp, 8n`, `jmp rcx`. That is the machine's limit, not a number of qdx's, and no function has that many.
 
 ## Order of work
 
-1. The fixed stack for the main thread on Linux and Windows, with its message, right before `O1`.
-2. The refusal of a function that can never finish.
-3. Stacks for branches and tasks, with `P11`.
-4. The return for more than 8,191 stack arguments, when a program first needs it.
+1. Stacks for branches and tasks, with `P11`. On a kernel before 6.7, `MAP_STACK` does not keep huge pages away, so a stack may need `madvise` to stay at one page of memory.
+2. The return for more than 8,191 stack arguments, when a program first needs it.
 
 ## Sources
 

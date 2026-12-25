@@ -159,6 +159,46 @@ error: out of memory
 
 Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. A `vec_with_capacity` whose items would not fit in the addresses a program has raises it without asking the kernel. Wrap temporary work in a [region]({{< relref "/language/regions" >}}) so its memory is given back.
 
+## this recursion is too deep for a stack of 64 MB
+
+```qdx
+fn len_of(items: List[i64]) -> i64 {
+  match items { Nil() => 0, Cons(_, tail) => 1 + len_of(tail) }
+}
+
+fn numbers(n: i64, rest: List[i64]) -> List[i64] { if n == 0 { rest } else { numbers(n - 1, Cons(head: n, tail: rest)) } }
+
+fn main() -> i64 { len_of(numbers(5000000, [])) }
+```
+
+```stops
+error: this recursion is too deep for a stack of 64 MB
+```
+
+A function that still has work to do after it calls itself keeps its place on the stack until that call returns. `len_of` adds 1 after each call, so 5,000,000 items need 5,000,000 places. Carry the result in a parameter, so that the call is the last thing the function does. It then uses no stack, however long the list is.
+
+```qdx
+fn len_of(items: List[i64], sum: i64) -> i64 {
+  match items { Nil() => sum, Cons(_, tail) => len_of(tail, sum + 1) }
+}
+
+fn main() -> i64 { len_of([4, 5, 6], 0) }
+```
+
+```status
+3
+```
+
+A recursion that never ends stops with the same message. See [repetition]({{< relref "/language/functions#repetition" >}}).
+
+## the system has no room for a stack of 64 MB
+
+```text
+error: the system has no room for a stack of 64 MB
+```
+
+A program reserves the addresses of its stack when it starts. The system refuses them when a limit such as `ulimit -v` is below that. The addresses take no memory by themselves, so raise the limit.
+
 ## this program needs an x86-64-v3 processor and Linux 5.14 or later
 
 ```text
@@ -198,7 +238,4 @@ unwrap on err: InvalidDigit(at: 2)
 
 ## Stopping with no message
 
-Two mistakes end a program without a message, because the operating system stops it first.
-
-- **A call chain too deep for the stack.** A function that calls itself other than in last position, a very large number of times. Carry the result in a parameter so the call is last. See [repetition]({{< relref "/language/functions#repetition" >}}).
-- **A wrong address given to a `raw_` function.**
+A wrong address given to a `raw_` function ends a program without a message, because the operating system stops it first.
