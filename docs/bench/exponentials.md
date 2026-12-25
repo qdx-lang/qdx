@@ -1,7 +1,7 @@
 # Exponentials
 
-- **Source:** [`benches/exponentials`](../../benches/exponentials/exponentials.qdx)
-- **Run:** `bootstrap/qdx bench benches/exponentials` (deterministic) / `bootstrap/qdx bench benches/exponentials --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/exponentials`](../../bench/exponentials/exponentials.qdx)
+- **Run:** `bootstrap/qdx bench bench/exponentials` (deterministic) / `bootstrap/qdx bench bench/exponentials --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

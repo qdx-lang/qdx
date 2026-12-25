@@ -1,7 +1,7 @@
 # Strings
 
-- **Source:** [`benches/strings`](../../benches/strings/strings.qdx)
-- **Run:** `bootstrap/qdx bench benches/strings` (deterministic) / `bootstrap/qdx bench benches/strings --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/strings`](../../bench/strings/strings.qdx)
+- **Run:** `bootstrap/qdx bench bench/strings` (deterministic) / `bootstrap/qdx bench bench/strings --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

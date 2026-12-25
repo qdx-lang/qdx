@@ -1,7 +1,7 @@
 # BLAKE3
 
-- **Source:** [`benches/blake3`](../../benches/blake3/blake3.qdx)
-- **Run:** `bootstrap/qdx bench benches/blake3` (deterministic) / `bootstrap/qdx bench benches/blake3 --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/blake3`](../../bench/blake3/blake3.qdx)
+- **Run:** `bootstrap/qdx bench bench/blake3` (deterministic) / `bootstrap/qdx bench bench/blake3 --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 
@@ -45,4 +45,4 @@ Recorded at `67b8b7da`. Re-run `qdx bench` to refresh.
 
 - Uses 8-way AVX2 (`u32x8`) for inputs `>= 8 KiB` and scalar compression for smaller chunks. The constant `48 B` heap is the returned 32-byte digest header and payload.
 - **Cross-language:** All three implementations use the same 8-way AVX2 chunk-hashing algorithm with scalar parent merges (~3.5 GB/s on `qdx` vs ~3.7 GB/s on C and ~4.1 GB/s on Rust), chaining `buf[0] ^= digest[0]` per iteration so each 64 KiB pass hashes a distinct input.
-- Run larger sizes on demand with `bootstrap/qdx bench benches/blake3 --size 1048576 --time --pin-cpu <core>`.
+- Run larger sizes on demand with `bootstrap/qdx bench bench/blake3 --size 1048576 --time --pin-cpu <core>`.

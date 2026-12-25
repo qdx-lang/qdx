@@ -1,7 +1,7 @@
 # Allocation
 
-- **Source:** [`benches/allocation`](../../benches/allocation/allocation.qdx)
-- **Run:** `bootstrap/qdx bench benches/allocation` (deterministic) / `bootstrap/qdx bench benches/allocation --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/allocation`](../../bench/allocation/allocation.qdx)
+- **Run:** `bootstrap/qdx bench bench/allocation` (deterministic) / `bootstrap/qdx bench bench/allocation --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

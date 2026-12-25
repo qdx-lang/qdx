@@ -1,7 +1,7 @@
 # Recursion
 
-- **Source:** [`benches/recursion`](../../benches/recursion/recursion.qdx)
-- **Run:** `bootstrap/qdx bench benches/recursion` (deterministic) / `bootstrap/qdx bench benches/recursion --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/recursion`](../../bench/recursion/recursion.qdx)
+- **Run:** `bootstrap/qdx bench bench/recursion` (deterministic) / `bootstrap/qdx bench bench/recursion --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

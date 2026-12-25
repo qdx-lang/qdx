@@ -174,7 +174,7 @@ What is left is the cost of the records and calls of clear code, and the library
 
 `f32x8` and `f64x4` are built as the design said, documented in `docs/content/language/lists.md`. A vector's type is `TSimd` with a lane that is an integer or a float kind, and its operations are one `SoFloat` case of the vector operations. Two details follow from Requirements 2 and 3. A reader gives an `Option`, since bytes can hold the bits of an infinity or a NaN, and `cmpeq` and `cmpgt` give an integer mask, since a lane of all ones is a NaN. The bit operators and the bitcasts are left out for the same reasons. `f16` and `bf16` vectors are left for later, since they would be converted to `f32x8` for every step.
 
-Measured on 23 December 2026 with `benches/float_vectors`, in instructions for each vector, against the same loops written with AVX2 and FMA intrinsics in C and built by gcc 13 with `-O2 -mavx2 -mfma -ffp-contract=off`, counted by callgrind:
+Measured on 23 December 2026 with `bench/float_vectors`, in instructions for each vector, against the same loops written with AVX2 and FMA intrinsics in C and built by gcc 13 with `-O2 -mavx2 -mfma -ffp-contract=off`, counted by callgrind:
 
 | Loop | qdx | gcc |
 | --- | --- | --- |

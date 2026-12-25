@@ -1,7 +1,7 @@
 # Small floats
 
-- **Source:** [`benches/small_floats`](../../benches/small_floats/small_floats.qdx)
-- **Run:** `bootstrap/qdx bench benches/small_floats` (deterministic) / `bootstrap/qdx bench benches/small_floats --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/small_floats`](../../bench/small_floats/small_floats.qdx)
+- **Run:** `bootstrap/qdx bench bench/small_floats` (deterministic) / `bootstrap/qdx bench bench/small_floats --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

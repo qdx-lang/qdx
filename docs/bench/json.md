@@ -1,7 +1,7 @@
 # JSON
 
-- **Source:** [`benches/json`](../../benches/json/json.qdx)
-- **Run:** `bootstrap/qdx bench benches/json` (deterministic) / `bootstrap/qdx bench benches/json --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/json`](../../bench/json/json.qdx)
+- **Run:** `bootstrap/qdx bench bench/json` (deterministic) / `bootstrap/qdx bench bench/json --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

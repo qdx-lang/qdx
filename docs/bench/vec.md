@@ -1,7 +1,7 @@
 # Vec
 
-- **Source:** [`benches/vec`](../../benches/vec/vec.qdx)
-- **Run:** `bootstrap/qdx bench benches/vec` (deterministic) / `bootstrap/qdx bench benches/vec --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/vec`](../../bench/vec/vec.qdx)
+- **Run:** `bootstrap/qdx bench bench/vec` (deterministic) / `bootstrap/qdx bench bench/vec --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 
@@ -71,4 +71,4 @@ Measured on 25 December 2026 on an Intel Core i7-14650HX (WSL2) with `python3 do
 ## Notes
 
 - Static uniqueness (`compiler/ir/unique`) lowers `vec_push` in `push_loop` to amortized O(1) in-place growth (2× doubling) and `sum_vec` to `0 B` heap.
-- Run larger sizes on demand with `bootstrap/qdx bench benches/vec --size 1000000 --time --pin-cpu <core>`.
+- Run larger sizes on demand with `bootstrap/qdx bench bench/vec --size 1000000 --time --pin-cpu <core>`.

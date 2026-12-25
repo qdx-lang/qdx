@@ -1,7 +1,7 @@
 # Closures
 
-- **Source:** [`benches/closures`](../../benches/closures/closures.qdx)
-- **Run:** `bootstrap/qdx bench benches/closures` (deterministic) / `bootstrap/qdx bench benches/closures --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/closures`](../../bench/closures/closures.qdx)
+- **Run:** `bootstrap/qdx bench bench/closures` (deterministic) / `bootstrap/qdx bench bench/closures --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

@@ -98,7 +98,7 @@ Removing checks alone does not pay for the feature. The larger gain would be wha
 After `B2` (`lir.md`), whose values carry the facts.
 
 1. The judge, with branches 1 and 2 over wrapping integers.
-2. `Proof[P]`, `prove(P)` and the removal of checks, measured on `benches/`.
+2. `Proof[P]`, `prove(P)` and the removal of checks, measured on `bench/`.
 3. Proven forms of the functions of `std` that hot code uses.
 4. The next branch, when code needs it.
 

@@ -1,7 +1,7 @@
 # N-body
 
-- **Source:** [`benches/nbody`](../../benches/nbody/nbody.qdx)
-- **Run:** `bootstrap/qdx bench benches/nbody` (deterministic) / `bootstrap/qdx bench benches/nbody --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/nbody`](../../bench/nbody/nbody.qdx)
+- **Run:** `bootstrap/qdx bench bench/nbody` (deterministic) / `bootstrap/qdx bench bench/nbody --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

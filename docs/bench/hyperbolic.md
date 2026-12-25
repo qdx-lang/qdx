@@ -1,7 +1,7 @@
 # Hyperbolic
 
-- **Source:** [`benches/hyperbolic`](../../benches/hyperbolic/hyperbolic.qdx)
-- **Run:** `bootstrap/qdx bench benches/hyperbolic` (deterministic) / `bootstrap/qdx bench benches/hyperbolic --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/hyperbolic`](../../bench/hyperbolic/hyperbolic.qdx)
+- **Run:** `bootstrap/qdx bench bench/hyperbolic` (deterministic) / `bootstrap/qdx bench bench/hyperbolic --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

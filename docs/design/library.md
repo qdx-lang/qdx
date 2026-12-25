@@ -233,7 +233,7 @@ Checking the rest of the library for the same "specialized/slow type owning a ba
    - Implement a fast 64-bit non-cryptographic `Hasher` in `std/hash/` with unit tests, benchmarks, and docs in `docs/content/library/traits.md`.
 4. **Rename AVL to `OrderedMap` and implement hash `Map` (`std/collections/`)**:
    - Move/rename current `core/map.qdx` → `std/collections/ordered_map` (`OrderedMap[K, V]`, explicitly addressed).
-   - Implement `Vec`-backed `IndexMap`-style `Map[K, V]` in `std/collections/map` (bare in the curated prelude), add unit tests + `benches/` microbenchmarks, and update `docs/content/library/collections.md`.
+   - Implement `Vec`-backed `IndexMap`-style `Map[K, V]` in `std/collections/map` (bare in the curated prelude), add unit tests + `bench/` microbenchmarks, and update `docs/content/library/collections.md`.
 5. **Migrate hot linear tables in `compiler/`**:
    - Convert high-traffic linear/build-once `OrderedMap[bytes, ...]` tables in `compiler/` to `Map[bytes, ...]` incrementally, gating each batch with `time compare -n 5 -w 1 --pin-cpu 0 -v` and `tasks -- seed`.
    - Re-profile `qdx build compiler` afterward to decide whether a persistent CHAMP/HAMT map is needed.

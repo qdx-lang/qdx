@@ -1,7 +1,7 @@
 # Map
 
-- **Source:** [`benches/map`](../../benches/map/map.qdx)
-- **Run:** `bootstrap/qdx bench benches/map` (deterministic) / `bootstrap/qdx bench benches/map --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/map`](../../bench/map/map.qdx)
+- **Run:** `bootstrap/qdx bench bench/map` (deterministic) / `bootstrap/qdx bench bench/map --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

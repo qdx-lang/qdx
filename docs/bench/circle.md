@@ -1,7 +1,7 @@
 # Circle
 
-- **Source:** [`benches/circle`](../../benches/circle/circle.qdx)
-- **Run:** `bootstrap/qdx bench benches/circle` (deterministic) / `bootstrap/qdx bench benches/circle --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/circle`](../../bench/circle/circle.qdx)
+- **Run:** `bootstrap/qdx bench bench/circle` (deterministic) / `bootstrap/qdx bench bench/circle --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

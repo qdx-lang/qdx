@@ -1,7 +1,7 @@
 # Powers
 
-- **Source:** [`benches/powers`](../../benches/powers/powers.qdx)
-- **Run:** `bootstrap/qdx bench benches/powers` (deterministic) / `bootstrap/qdx bench benches/powers --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`bench/powers`](../../bench/powers/powers.qdx)
+- **Run:** `bootstrap/qdx bench bench/powers` (deterministic) / `bootstrap/qdx bench bench/powers --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 

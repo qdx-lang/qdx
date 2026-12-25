@@ -28,10 +28,10 @@ bootstrap/qdx run tasks -- seed
 
 Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "/internals/bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
-Benchmarks live in `benches/`, each a program in a directory of its own (`allocation`, `blake3`, `floats`, `map`, `sha256`, `vec`), and are run directly with [`qdx bench`]({{< relref "/tools/commands#run-benchmarks" >}}):
+Benchmarks live in `bench/`, each a program in a directory of its own (`allocation`, `blake3`, `floats`, `map`, `sha256`, `vec`), and are run directly with [`qdx bench`]({{< relref "/tools/commands#run-benchmarks" >}}):
 
 ```sh
-bootstrap/qdx bench benches/
+bootstrap/qdx bench bench/
 ```
 
 Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exact instruction/heap gates, or `--time --pin-cpu <core> --layout-seeds <k>` for interleaved A/B timing with 95% confidence intervals, at least 30 pairs total and 6 per seed) to compare compiler or library changes before reseeding.

@@ -696,7 +696,7 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 
 ## Order of work
 
-Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/ --compare` against the step before. The time to build the compiler is compared with `command time compare`.
+Each step ends with the whole suite, coverage, and `bootstrap/qdx bench bench/ --compare` against the step before. The time to build the compiler is compared with `command time compare`.
 
 1. **Syntax.** `const fn`, `code { ... }` and `$`.
 2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `Code[T]`.
