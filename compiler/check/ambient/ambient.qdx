@@ -568,7 +568,7 @@ fn mut_args_read(self: List[Expr@compiler/check/checked]) -> List[Expr@compiler/
     KMutArg(name, is_ambient, _) => { let mut updated = a; updated.kind = if is_ambient { KAmbient(name: name) } else { KVar(name: name) }; updated },
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..)
       | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..)
-      | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) => a
+      | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => a
   })
 }
 
@@ -582,7 +582,7 @@ fn mut_args_found(self: List[Expr@compiler/check/checked]) -> List[MutArgFound] 
         Cons(head: MutArgFound(key: if is_ambient { amb_key(name) } else { name }, type: type), tail: tail.mut_args_found()),
       KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..)
         | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..)
-        | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) => tail.mut_args_found()
+        | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => tail.mut_args_found()
     }
   }
 }
@@ -780,7 +780,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
         args.mut_arg_keys(), c.stmts ++ a.stmts, a.env, a.next)
     },
     KMutArg(..) => panic("an argument passed '&mut' reached lowering outside a call"),
-    KCode(..) | KPut(..) => panic("code of a macro reached the lowering of ambients"),
+    KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => panic("code of a macro reached the lowering of ambients"),
     KBuiltin(which, args) => {
       let a = self.lower_amb_exprs(args, env, next);
       AmbRwExpr(stmts: a.stmts, expr: Expr@compiler/check/checked(at: e.at, kind: KBuiltin(which: which, args: a.exprs)),
@@ -945,7 +945,7 @@ fn pack_arms(arms: List[AmbRwArmOne], tup_ty: Ty@compiler/source, keys: List[str
           | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
           | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..)
           | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
-          | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) =>
+          | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) =>
           pack_result_with_keys(head.arm.body, tup_ty, keys, head.env)
       };
       Cons(head: { let mut updated = head.arm; updated.body = packed; updated }, tail: pack_arms(tail, tup_ty, keys))
@@ -1001,6 +1001,68 @@ fn lower_amb_block(self: AmbLowerCtx, b: Block@compiler/check/checked, env: Map[
   let r = self.lower_amb_expr(b.result, ss.env, ss.next);
   let restored = restore_shadows(stmt_bound_names(b.stmts, []), env, r.env);
   AmbRwBlock(body: Block@compiler/check/checked(stmts: ss.stmts ++ r.stmts, result: r.expr), env: restored, next: r.next)
+}
+
+record Shadowed { names: List[string], outside: Map[string, string] }
+
+record AmbTail { made: Ty@compiler/source, shadowed: List[Shadowed] }
+
+fn within(self: AmbTail, names: List[string], outside: Map[string, string]) -> AmbTail {
+  let mut updated = self; updated.shadowed = Cons(head: Shadowed(names: names, outside: outside), tail: self.shadowed); updated
+}
+
+fn pack_at_end(self: AmbLowerCtx, tail: AmbTail, r: AmbRwExpr) -> AmbRwBlock {
+  let env = tail.shadowed.fold(r.env, |inside, s| restore_shadows(s.names, s.outside, inside));
+  AmbRwBlock(body: Block@compiler/check/checked(stmts: r.stmts, result: pack_result_with_keys(r.expr, tail.made, self.packed, env)), env: env, next: r.next)
+}
+
+fn hands_back_the_same(self: AmbLowerCtx, name: string, type_args: List[Ty@compiler/source], args: List[Expr@compiler/check/checked], tail: AmbTail) -> bool {
+  let label = name.instance_label@compiler/source(type_args);
+  let changed = args.mut_arg_keys() ++ amb_keys_of(runtime_ambs(self.info.muts.value_of(label).unwrap_or([]), self.types), []);
+  changed == self.packed and tail.shadowed.all(|s| not s.names.any(|n| changed.contains(n))) and match self.rets.value_of(label) {
+    Some(ret) => TTuple@compiler/source(items: Cons(head: ret, tail: self.key_types(changed))) == tail.made,
+    None() => false
+  }
+}
+
+fn lower_amb_tail(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[string, string], next: i64, tail: AmbTail) -> AmbRwBlock {
+  match e.kind {
+    KIf(cond, then_block, else_block, _) => {
+      let c = self.lower_amb_expr(cond, env, next);
+      let t = self.lower_amb_tail_block(then_block, c.env, c.next, tail);
+      let el = self.lower_amb_tail_block(else_block, c.env, t.next, tail);
+      AmbRwBlock(body: Block@compiler/check/checked(stmts: c.stmts, result: Expr@compiler/check/checked(at: e.at,
+        kind: KIf(cond: c.expr, then_block: t.body, else_block: el.body, made: tail.made))), env: c.env, next: el.next)
+    },
+    KSwitch(scrutinee, arms, of, _) => {
+      let s = self.lower_amb_expr(scrutinee, env, next);
+      let (done, last) = arms.fold(([], s.next), |so_far, arm| {
+        let binders = arm.cases.fold([], |names, c| names ++ c.binders);
+        let inside = binders.fold(s.env, |inner, b| inner.without(b));
+        let one = self.lower_amb_tail(arm.body, inside, so_far.1, tail.within(binders, s.env));
+        let body = Expr@compiler/check/checked(at: arm.body.at, kind: KBlock(body: one.body, made: tail.made));
+        (Cons(head: { let mut updated = arm; updated.body = body; updated }, tail: so_far.0), one.next)
+      });
+      AmbRwBlock(body: Block@compiler/check/checked(stmts: s.stmts, result: Expr@compiler/check/checked(at: e.at,
+        kind: KSwitch(scrutinee: s.expr, arms: done.reverse(), of: of, made: tail.made))), env: s.env, next: last)
+    },
+    KBlock(body, _) => self.lower_amb_tail_block(body, env, next, tail),
+    KCall(name, type_args, args) => if not self.hands_back_the_same(name, type_args, args, tail) { self.pack_at_end(tail, self.lower_amb_expr(e, env, next)) } else {
+      let a = self.lower_amb_exprs(args.mut_args_read(), env, next);
+      let rs = runtime_ambs(self.info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), self.types);
+      AmbRwBlock(body: Block@compiler/check/checked(stmts: a.stmts, result: Expr@compiler/check/checked(at: e.at,
+        kind: KCall(name: name, type_args: type_args, args: a.exprs ++ extra_amb_args(rs, e.at, a.env)))), env: a.env, next: a.next)
+    },
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KCallIndirect(..)
+      | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..)
+      | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => self.pack_at_end(tail, self.lower_amb_expr(e, env, next))
+  }
+}
+
+fn lower_amb_tail_block(self: AmbLowerCtx, b: Block@compiler/check/checked, env: Map[string, string], next: i64, tail: AmbTail) -> AmbRwBlock {
+  let ss = self.lower_amb_stmts(b.stmts, env, next);
+  let r = self.lower_amb_tail(b.result, ss.env, ss.next, tail.within(stmt_bound_names(b.stmts, []), env));
+  AmbRwBlock(body: Block@compiler/check/checked(stmts: ss.stmts ++ r.body.stmts, result: r.body.result), env: r.env, next: r.next)
 }
 
 fn initial_amb_bound(ambs: List[string], acc: Map[string, string]) -> Map[string, string] {
@@ -1073,20 +1135,18 @@ fn lower_amb_funcs(self: AmbLowerCtx, funcs: List[Func@compiler/check/checked]) 
         updated
       };
       let env0 = head.params.filter(|p| local_muts.contains(p)).fold(initial_amb_bound(rs, empty_map()), |env, p| env.with_entry(p, p));
-      let rw = fn_ctx.lower_amb_block(head.body, env0, 0);
       let updated = match fn_ctx.packed {
         Nil() => {
           let mut updated = head;
           updated.params = head.params ++ amb_param_names(rs);
           updated.param_types = head.param_types ++ amb_param_types(rs, self.types);
-          updated.body = rw.body;
+          updated.body = fn_ctx.lower_amb_block(head.body, env0, 0).body;
           updated
         },
         Cons(..) => {
           let m_keys = fn_ctx.packed;
           let tup_ty = TTuple@compiler/source(items: Cons(head: head.concrete_ret(), tail: fn_ctx.key_types(m_keys)));
-          let packed = Block@compiler/check/checked(stmts: rw.body.stmts,
-            result: pack_result_with_keys(rw.body.result, tup_ty, m_keys, rw.env));
+          let packed = fn_ctx.lower_amb_tail_block(head.body, env0, 0, AmbTail(made: tup_ty, shadowed: [])).body;
           {
             let mut updated = head;
             updated.params = head.params ++ amb_param_names(rs);
@@ -1124,7 +1184,7 @@ fn list_capabilities(self: List[Func@compiler/check/checked], written: Map[strin
 pub fn lower_ambients(self: Context@compiler/check/context, prog: Program@compiler/source,
   funcs: List[Func@compiler/check/checked], root: string) -> List[Func@compiler/check/checked] {
   let any_mut = funcs.any(|f| f.modes != []);
-  if prog.ambients.len() == 0 and not any_func_has_set(funcs) and not any_mut { funcs }
+  if prog.ambients.len() == 0 and not any_func_has_set(funcs) and not any_mut { funcs.without_loops@compiler/check/loops() }
   else {
     let types = prog.ambients.ambient_type_table(empty_map());
     let written = prog.funcs.func_table@compiler/check/rounds(empty_map());
@@ -1136,10 +1196,11 @@ pub fn lower_ambients(self: Context@compiler/check/context, prog: Program@compil
     let used_by_orig = use_by_orig_table(funcs, info.reads, empty_map());
     let reached = reach_func_set(funcs, empty_map());
     verify_no_unused_using(prog.funcs, prog, used_by_orig, reached);
-    if not info.has_syntax and not any_mut { funcs } else {
-      let lctx = AmbLowerCtx(info: info, types: types,
-        rets: func_ret_table(funcs, empty_map()), tracked: [], local_muts: empty_map(), locals: empty_map(), packed: []);
-      lctx.lower_amb_funcs(funcs)
+    let apart = funcs.without_loops@compiler/check/loops();
+    if not info.has_syntax and not any_mut { apart } else {
+      let lctx = AmbLowerCtx(info: if apart.len() == funcs.len() { info } else { infer_ambients(apart, info) }, types: types,
+        rets: func_ret_table(apart, empty_map()), tracked: [], local_muts: empty_map(), locals: empty_map(), packed: []);
+      lctx.lower_amb_funcs(apart)
     }
   }
 }

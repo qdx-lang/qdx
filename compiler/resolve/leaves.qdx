@@ -1,0 +1,60 @@
+#[derive(Equal)]
+union LeavePlace { OutsideLoops(), InLoop(), InClosure(), InValue() }
+
+fn as_value(self: LeavePlace) -> LeavePlace { if self == InLoop() { InValue() } else { self } }
+
+fn as_closure(self: LeavePlace) -> LeavePlace { if self == OutsideLoops() { self } else { InClosure() } }
+
+trait ChecksLeaves {
+  fn check_leaves(self, place: LeavePlace) -> () {
+    $(fold_holding[Expr@compiler/source](code { self }, code { () }, fn[F: ChecksLeaves]|before, part| code { { $before; $part.check_leaves(place) } }))
+  }
+}
+
+impl ChecksLeaves for ExprKind@compiler/source {}
+
+impl ChecksLeaves for Init@compiler/source {}
+
+impl ChecksLeaves for AmbientBind@compiler/source {}
+
+impl[T: ChecksLeaves] ChecksLeaves for List[T] {}
+
+impl ChecksLeaves for Arm@compiler/source {
+  fn check_leaves(self: Arm@compiler/source, place: LeavePlace) -> () { self.body.check_leaves(place) }
+}
+
+impl ChecksLeaves for Block@compiler/source {
+  fn check_leaves(self: Block@compiler/source, place: LeavePlace) -> () {
+    self.stmts.fold((), |_, s| match s {
+      SLet(_, _, _, value) | SLetMut(_, _, _, value) | SLetTuple(_, _, _, value) => value.check_leaves(place.as_value()),
+      SExpr(value) | SBlock(value) => value.check_leaves(place)
+    });
+    self.result.check_leaves(place)
+  }
+}
+
+impl ChecksLeaves for Expr@compiler/source {
+  fn check_leaves(self: Expr@compiler/source, place: LeavePlace) -> () {
+    match self.kind {
+      ELeave(again) => self.at.check_leave(if again { "continue" } else { "break" }, place),
+      EWhile(cond, body) => { cond.check_leaves(place.as_value()); body.check_leaves(InLoop()) },
+      EClosure(_, _, body, _) => body.check_leaves(place.as_closure()),
+      EIf(cond, then_block, else_block) => { cond.check_leaves(place.as_value()); then_block.check_leaves(place); else_block.check_leaves(place) },
+      EMatch(scrutinee, arms) => { scrutinee.check_leaves(place.as_value()); arms.check_leaves(place) },
+      EBlock(body) | ERegion(body) => body.check_leaves(place),
+      EWith(bindings, body) => { bindings.check_leaves(place.as_value()); body.check_leaves(place) },
+      others => self.kind.check_leaves(place.as_value())
+    }
+  }
+}
+
+fn check_leave(self: Pos@compiler/source, word: string, place: LeavePlace) -> () {
+  match place {
+    InLoop() => (),
+    OutsideLoops() => fail@compiler/report(self, "'" ++ word ++ "' has no loop to leave"),
+    InClosure() => fail@compiler/report(self, "'" ++ word ++ "' cannot leave a loop from inside a closure"),
+    InValue() => fail@compiler/report(self, "'" ++ word ++ "' cannot leave a loop from inside a value, so work the value out before it")
+  }
+}
+
+fn with_leaves_checked(self: Block@compiler/source) -> Block@compiler/source { self.check_leaves(OutsideLoops()); self }

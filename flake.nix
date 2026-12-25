@@ -69,6 +69,7 @@
         "errors/closures"
         "errors/os"
         "errors/runtime"
+        "errors/loops"
         "tools/_index"
         "tools/commands"
         "internals/_index"

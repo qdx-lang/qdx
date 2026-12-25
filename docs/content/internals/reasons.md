@@ -5,7 +5,7 @@ weight: 5
 
 **While a value is changing, only one can see it.** The engine must give the same result every time for the same inputs, and must be able to keep an old state while computing a new one. Both are simple because a change through `let mut`, `ambient mut` or `&mut` is seen only under that name, and every other name keeps the value it had. The `raw_` functions are the exception, and they exist so that the library and the engine can be written in qdx and not in another language.
 
-**No loops.** A loop is only useful with something that changes. A function calling itself in last position costs the same, and the compiler guarantees it.
+**A loop is a statement.** It changes names declared with `let mut` before it and has no value, so everything it does to the function around it is written as an assignment. `break` takes no value and there are no labels, which leaves one way to say what a loop found. A loop costs what a function calling itself in last position costs, because the compiler turns one into the other.
 
 **One form for each construct.** The language is meant to be written by programs as well as people. A writer that has never seen qdx does better when there is exactly one accepted form and the error for any other says what was wanted.
 
@@ -113,4 +113,4 @@ The end of the stack is found by a page that may not be touched, and that needs 
 
 **Everything is built here.** The compiler writes machine code and the executable format itself, the library talks to the kernel itself, and the build is a qdx program. Nothing outside the repository can change how a program behaves.
 
-These choices have costs today: code is longer than it would be with loops, building long text or long lists the obvious way can be slow, and memory is not reclaimed during a run outside regions. [Status]({{< relref "/project/status" >}}) separates the costs that are meant to stay from the ones that are not done yet.
+These choices have costs today: building long text or long lists the obvious way can be slow, and memory is not reclaimed during a run outside regions. [Status]({{< relref "/project/status" >}}) separates the costs that are meant to stay from the ones that are not done yet.

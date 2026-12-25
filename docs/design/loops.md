@@ -147,11 +147,10 @@ Two costs stay until `B2`. A loop inside a loop is a call, which takes the outer
 
 ## Order of work
 
-1. **`while`,** with `break`, `continue` and `?`, through every stage, on Linux and Windows.
+1. **`while`,** with `break`, `continue` and `?`, through every stage, on Linux and Windows, in `const fn` and in macros. Built on 25 December 2026.
 2. **`for`** over ranges, `Vec` and `List`.
-3. **Loops while compiling,** in `const fn` and macros.
-4. **The docs,** with `reasons.md`, the grammar, a page on loops and the error pages.
-5. **A trial.** One directory of `compiler/` and one of `grep` are rewritten and measured. A loop takes no more instructions than the recursion it replaces, and the compiler builds itself in the same time.
+3. **The docs,** with `reasons.md`, the grammar, a page on loops and the error pages.
+4. **A trial.** One directory of `compiler/` and one of `grep` are rewritten and measured. A loop takes no more instructions than the recursion it replaces, and the compiler builds itself in the same time.
 
 ## The options that were weighed
 

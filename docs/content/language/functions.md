@@ -395,7 +395,38 @@ fn main() -> i64 { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
 
 ## Repetition
 
-There are no loops. Repetition is a function that calls itself, with whatever changes passed as a parameter.
+A `while` repeats its block for as long as its condition holds. What changes from one round to the next is a [`let mut`](#let-mut) declared before it.
+
+```qdx
+fn first_gap(marks: Vec[i64]) -> i64 {
+  let mut at = 0;
+  let mut gap = -1;
+  while at < marks.len() {
+    if marks.at(at) < 0 { at = at + 1; continue; }
+    if marks.at(at) == 0 { gap = at; break; }
+    at = at + 1;
+  }
+  gap
+}
+
+fn main() -> i64 { print("{}", first_gap([4, -1, 7, 0, 9].to_vec())); 0 }
+```
+
+```output
+3
+```
+
+- **The condition** is a `bool`, worked out before every round. `while true` repeats until something leaves it.
+- **`break`** leaves the nearest loop and **`continue`** goes on with its next round. Each is the last statement of its block. There are no labels, so leaving two loops at once takes a function.
+- **A loop has no value.** Its block ends with `()`, and what the loop finds goes into a `let mut`.
+- **Leaving early.** A `break` or `continue` also leaves a `region` or a `with` block that stands between it and the loop. A `?` leaves the function. Neither works from inside a closure, and a `break` inside a value, as in `let x = { if done { break; } 1 };`, is refused.
+- **Names.** A `let` or `let mut` in the block is made anew each round, so a closure can capture the `let`.
+- **Memory.** What a round makes stays until the function or the [`region`]({{< relref "/language/regions" >}}) around it ends. A `region` in the block gives it back each round.
+- **While compiling** a loop runs as well, in a `const fn` and in a macro.
+
+A loop takes as many instructions as a function that calls itself. Use a loop to repeat, and a function that calls itself to follow data that holds more of itself, such as a tree. `map`, `filter` and `fold` say more than either when they fit.
+
+### Calls that repeat
 
 A call that is the last thing a function does reuses the caller's stack frame, whichever function it calls, so a function calling itself, or functions calling each other, can repeat without limit. "Last" means the call is the value of the function body, or of an `if` branch, a `match` arm, the final line of a block or the right side of `and` or `or` in that position, since `a or b` is `if a { true } else { b }`. A call inside a `region` is not last, because the region still has the value to copy when the call returns. A function that makes a record or union case directly around the value of its call to itself, such as `Cons(head: x, tail: tail.doubled())`, also runs in constant stack by filling the new cell in place.
 

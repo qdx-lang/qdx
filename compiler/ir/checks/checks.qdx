@@ -871,8 +871,10 @@ fn licm_param_atoms(params: List[string], at: Pos@compiler/source) -> List[Atom@
   }
 }
 
-fn licm_func(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], fields: OrderedMap@std/collections/ordered_map[string, i64]) -> List[IrFunc@compiler/ir/tree] {
-  if f.params.len() > 6 or fields.value_of(f.name) != None() { [f] }
+const most_params_with_a_length: i64 = 10
+
+fn licm_func(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> List[IrFunc@compiler/ir/tree] {
+  if f.params.len() > most_params_with_a_length { [f] }
   else {
     let scan = f.body.scan_licm(f.name, f.params, true, empty_self_scan());
     if scan.tail_count == 0 or scan.non_tail { [f] }
@@ -900,18 +902,16 @@ fn licm_func(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collections/ordere
   }
 }
 
-fn optimize_funcs_p10a(funcs: List[IrFunc@compiler/ir/tree], root: string, fn_refs: OrderedMap@std/collections/ordered_map[string, bool],
-  ext_calls: OrderedMap@std/collections/ordered_map[string, CallArgInfo], fields: OrderedMap@std/collections/ordered_map[string, i64]) -> List[IrFunc@compiler/ir/tree] {
-  match funcs {
-    Nil() => [],
-    Cons(head, tail) => if not head.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.has_checked_work()) { Cons(head: head, tail: optimize_funcs_p10a(tail, root, fn_refs, ext_calls, fields)) } else {
-      let once = head.names_bound_once();
-      let nn = func_nonneg_params(head, once, head.params, 0, root, fn_refs, ext_calls, empty_ordered_map@std/collections/ordered_map());
-      let started = { let mut updated = empty_check_env(); updated.nonneg = nn; updated.once = once; updated };
-      let known = if root == head.name or fn_refs.is_set@compiler/ir/tree(head.name) { started } else { started.with_indexes_within(head, ext_calls) };
-      let checked_fn = { let mut changed = head; changed.body = head.body.eliminate_checks(known); changed };
-      licm_func(checked_fn, once, fields) ++ optimize_funcs_p10a(tail, root, fn_refs, ext_calls, fields)
-    }
+fn without_needless_checks(head: IrFunc@compiler/ir/tree, root: string, fn_refs: OrderedMap@std/collections/ordered_map[string, bool],
+  ext_calls: OrderedMap@std/collections/ordered_map[string, CallArgInfo]) -> List[IrFunc@compiler/ir/tree] {
+  if not head.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.has_checked_work()) { [head] } else {
+    let once = head.names_bound_once();
+    let nn = func_nonneg_params(head, once, head.params, 0, root, fn_refs, ext_calls, empty_ordered_map@std/collections/ordered_map());
+    let started = { let mut updated = empty_check_env(); updated.nonneg = nn; updated.once = once; updated };
+    let known = if root == head.name or fn_refs.is_set@compiler/ir/tree(head.name) { started } else { started.with_indexes_within(head, ext_calls) };
+    let mut changed = head;
+    changed.body = head.body.eliminate_checks(known);
+    licm_func(changed, once)
   }
 }
 
@@ -946,8 +946,8 @@ fn has_checked_work(self: Value@compiler/ir/tree) -> bool {
 pub fn with_checks_and_licm(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
   let fn_refs = self.program_funcs().fold(empty_ordered_map@std/collections/ordered_map(), |refs, f| f.body.fold_parts[Atom@compiler/ir/tree](refs, |seen, a| a.fn_refs(seen)));
   let ext_calls = scan_all_ext_calls(self.program_funcs(), empty_ordered_map@std/collections/ordered_map());
-  self.with_program_funcs(optimize_funcs_p10a(self.program_funcs(), self.program_root(), fn_refs, ext_calls,
-    self.program_fields()))
+  let root = self.program_root();
+  self.split_funcs(|f| without_needless_checks(f, root, fn_refs, ext_calls))
 }
 test with_checks_and_licm_eliminates_bounds_check_and_hoists_len {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);

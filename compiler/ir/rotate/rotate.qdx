@@ -12,12 +12,13 @@ fn calls_self(self: Term@compiler/ir/tree, own: string) -> Option[List[Atom@comp
   }
 }
 
-fn is_exit(self: Term@compiler/ir/tree) -> bool {
+fn is_exit(self: Term@compiler/ir/tree, hands_back_fields: bool) -> bool {
   self.steps == [] and match self.result.kind {
     VAtom(_) => true,
+    VMake(..) => hands_back_fields,
     VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..)
       | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
+      | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
   }
 }
 
@@ -67,15 +68,15 @@ fn loop_of(self: Term@compiler/ir/tree, own: string) -> Option[List[Atom@compile
   if self.steps == [] or not self.steps.all_keep_registers() { None() } else { self.calls_self(own) }
 }
 
-fn shape_of(self: IrFunc@compiler/ir/tree) -> Option[LoopShape] {
+fn shape_of(self: IrFunc@compiler/ir/tree, hands_back_fields: bool) -> Option[LoopShape] {
   match self.body.result.kind {
     VIf(cond, then_term, else_term) =>
       match else_term.loop_of(self.name) {
-        Some(args) => if then_term.is_exit() {
+        Some(args) => if then_term.is_exit(hands_back_fields) {
           Some(value: LoopShape(cond: cond, exit: then_term, body: else_term, args: args, loops_when_true: false))
         } else { None() },
         None() => match then_term.loop_of(self.name) {
-          Some(args) => if else_term.is_exit() {
+          Some(args) => if else_term.is_exit(hands_back_fields) {
             Some(value: LoopShape(cond: cond, exit: else_term, body: then_term, args: args, loops_when_true: true))
           } else { None() },
           None() => None()
@@ -168,18 +169,11 @@ fn rotate(self: IrFunc@compiler/ir/tree, shape: LoopShape, ret_ymm: OrderedMap@s
   [entry, looped]
 }
 
-fn rotate_funcs(self: List[IrFunc@compiler/ir/tree], fields: OrderedMap@std/collections/ordered_map[string, i64], ret_ymm: OrderedMap@std/collections/ordered_map[string, bool]) -> List[IrFunc@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => head.rotate_or_kept(fields, ret_ymm) ++ tail.rotate_funcs(fields, ret_ymm)
-  }
-}
-
-fn rotate_or_kept(self: IrFunc@compiler/ir/tree, fields: OrderedMap@std/collections/ordered_map[string, i64], ret_ymm: OrderedMap@std/collections/ordered_map[string, bool]) -> List[IrFunc@compiler/ir/tree] {
+fn rotate_or_kept(self: IrFunc@compiler/ir/tree, hands_back_fields: bool, ret_ymm: OrderedMap@std/collections/ordered_map[string, bool]) -> List[IrFunc@compiler/ir/tree] {
   let candidate = { let mut updated = self; updated.body = self.body.unwrap(); updated };
   let header = candidate.body.steps;
-  if fields.contains(self.name) or not header.all_flat@compiler/ir/tree() or self.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.has_region()) { [self] } else {
-    match candidate.shape_of() {
+  if not header.all_flat@compiler/ir/tree() or self.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.has_region()) { [self] } else {
+    match candidate.shape_of(hands_back_fields) {
       None() => [self],
       Some(shape) => if (self.params ++ header.names_bound@compiler/ir/tree([])).all_once(self.names_bound_once()) {
         candidate.rotate(shape, ret_ymm)
@@ -189,5 +183,7 @@ fn rotate_or_kept(self: IrFunc@compiler/ir/tree, fields: OrderedMap@std/collecti
 }
 
 pub fn rotate_loops(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
-  self.with_program_funcs(self.program_funcs().rotate_funcs(self.program_fields(), self.program_funcs().vector_returns@compiler/ir/tree()))
+  let vectors = self.program_funcs().vector_returns@compiler/ir/tree();
+  let fields = self.program_fields();
+  self.split_funcs(|f| f.rotate_or_kept(fields.contains(f.name), vectors))
 }

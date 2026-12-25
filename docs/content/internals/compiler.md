@@ -37,6 +37,7 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 | `compiler/runtime/floats` | `install_float_stops` | Stopping on a float exception with the message of its place, with the `SIGFPE` handler in `floats/linux` and a vectored exception handler in `floats/windows`. |
 | `compiler/runtime/profile` | `counters_made`, `report`, `profile_sites` | The region profile and the instruction count, and the reports a measured run writes. |
 | `compiler/runtime/regions` | `region_parts`, `closure_scan_routine` | The routines that copy each type a program carries out of a region, scan it and move its blocks. |
+| `compiler/check/loops` | `without_loops` | Turning each loop into a function that calls itself, once everything is checked. |
 | `compiler/runtime/bytes` | `new_bytes_code`, `bytes_order_code` | Making a new `bytes` value, and ordering two of them. |
 | `compiler/runtime/closures` | `closure_shape_of`, `closure_entry_code`, `indirect_bridge_code`, `fn_desc_part`, `table_parts` | The descriptor, entry stub and bridge of each function used as a value, and the table of each function type's functions. |
 | `compiler/runtime` | `entry_code` | The code the compiler writes around a program's functions, which compiles no function body, and the start routine every executable begins with, which runs each job's part for the target in turn and then `main`. |
