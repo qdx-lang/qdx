@@ -1,6 +1,6 @@
 # Fuzzing (`T5`)
 
-Status: step 1 of the order of work is built, 25 December 2026. The rest is a draft. A fuzzer makes inputs at random and checks that something holds for each of them. This page adds one engine to `std`, a folder `fuzz/` to every project, and the first fuzzer, which tests the compiler. It is also the base of `T3` in `testing.md`.
+Status: steps 1 and 2 of the order of work are built, 25 December 2026. The rest is a draft. A fuzzer makes inputs at random and checks that something holds for each of them. This page adds one engine to `std`, a folder `fuzz/` to every project, and the first fuzzer, which tests the compiler. It is also the base of `T3` in `testing.md`.
 
 ## Why now
 
@@ -67,13 +67,15 @@ It makes a valid qdx program and gets its answer in more than one way.
 - **It starts with** whole numbers, `if`, `match`, unions, `while`, `region`, `with`, `?`, `&mut` and names that hide other names. The Python script covers these today.
 - **A new feature of the language comes with its part of the generator,** in the same commit. One of the five bugs stayed hidden until the script learnt to use a name twice.
 - **A failure becomes a `.case` file** once it is shrunk.
-- **`tasks -- check` runs a few fixed seeds,** in about 5 seconds. Longer runs are started by hand.
+- **`tasks -- check` makes 40 programs from seed 1,** beside the cases. Longer runs are started by hand, as `bootstrap/qdx run fuzz/compiler -- --seed 7 --tries 1000`.
 
-Two limits are known. The evaluator shares the parser and the checker with the built program, so a mistake there gives the same wrong answer twice. The Python script does not have this limit, and is kept until its programs are covered. How much of `with` and `&mut` the evaluator runs has to be tried first. Where it cannot run a program, the comparison without the optimiser remains.
+Two limits are known. The evaluator shares the parser and the checker with the built program, so a mistake there gives the same wrong answer twice. The Python script does not have this limit, and is kept until its programs are covered. The evaluator runs all of these, `with` and `&mut` included.
+
+In its first two hours it found three bugs. Two gave a `const` a wrong value, and one let a name made in a block replace a parameter after the block.
 
 ## `qdx fuzz`
 
-Built into `qdx`, beside `test` and `bench`, so nobody installs a second tool and it always fits the engine in `std`. It finds the fuzzers of a project, runs them on several cores for as long as asked, takes a seed to repeat, and reports the smallest failure. By the average size of the compiler's code it adds about 2% to the binary. It is built last, once two or three fuzzers have shown what it needs.
+Built into `qdx`, beside `test` and `bench`, so nobody installs a second tool and it always fits the engine in `std`. It finds the fuzzers of a project, runs them on several cores for as long as asked, takes a seed to repeat, and reports the smallest failure. It knows the name of every fuzzer, so it refuses `--repeat` with a name that none has, which a fuzz program on its own cannot tell. By the average size of the compiler's code it adds about 2% to the binary. It is built last, once two or three fuzzers have shown what it needs.
 
 ## Left out
 
@@ -84,7 +86,7 @@ Built into `qdx`, beside `test` and `bench`, so nobody installs a second tool an
 ## Order of work
 
 1. `std/test/fuzz`, with seeds, choices and shrinking. (Built.)
-2. `fuzz/compiler`, with its fixed seeds in `tasks -- check`.
+2. `fuzz/compiler`, with its fixed seeds in `tasks -- check`. (Built, without the comparison of a loop and a function that calls itself.)
 3. A fuzzer for `std/encoding/json` and one for `Vec` against `List`.
 4. `qdx fuzz`.
 5. Tests with generated parameters (`T3`), which need a decision on syntax.
