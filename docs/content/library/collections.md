@@ -137,6 +137,9 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `by_same_case(left: Code[T], right: Code[T], arm: fn(Case[T], Held[T], Held[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `arm` gives for the case both values are of, or `other` when their cases differ. |
 | `c.number()` | `Code[i64]` | The number of the case `c` in the program, which `case_index` gives for a value of that case. |
 | `by_index(index: Code[i64], arm: fn(Case[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `arm` gives for the case numbered `index`, or `other` when there is none. |
+| `by_view[T](seen: fn[V: C](View[T, V]) -> R, plain: fn() -> R)` | `R` | What `seen` gives for the view of `T` when `T` is an [opaque type]({{< relref "/language/macros#opaque-types" >}}) of another directory, and what `plain` gives otherwise. |
+| `view.look(value: Code[T])` | `Code[V]` | The code of the value that stands for `value`. |
+| `view.gives_order()` | `bool` | Whether the type is `ordered as` its view. |
 | `c.fold(start: S, step: fn[F: C](S, Field[T, F]) -> S)` | `S` | What `step` gives for the last field, where each call gets what the one before gave, and the first gets `start`. |
 | `c.map(step: fn[F: C](Field[T, F]) -> R)` | `List[R]` | What `step` gives for each field. |
 | `c.left()` | `FieldsLeft[T]` | All the fields of the case `c`, with none opened. |

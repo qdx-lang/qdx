@@ -229,3 +229,34 @@ In an `impl` for `Function`, a macro can also take a [function value]({{< relref
 ## Opaque types
 
 A macro sees the fields of an [opaque type]({{< relref "/language/modules#opaque-types" >}}) only when it is written in the directory of the type. Elsewhere it sees the value that `compared as` or `ordered as` gives, and it cannot make one.
+
+`by_view[T](seen, plain)` tells the two apart. It calls `seen` with the view when the macro cannot see the fields of `T`, and `plain` otherwise. The view `v` gives `v.look(value)`, the code of the value that stands for `value`, and `v.gives_order()`, which is `true` for `ordered as`.
+
+```qdx
+trait Listed { fn listed(self) -> string { $(listed_code(code { self })) } }
+
+const fn listed_code[T](value: Code[T]) -> Code[string] {
+  by_view[T](fn[V: Show]|v| {
+    let seen = v.look(value);
+    code { "seen as " ++ $seen.show() }
+  }, || code { "open" })
+}
+
+record Point { x: i64 }
+
+impl Listed for Point {}
+
+impl[K: Listed, V: Listed] Listed for OrderedMap@std/collections/ordered_map[K, V] {}
+
+impl Listed for i64 {}
+
+fn main() -> i64 {
+  let ages = empty_ordered_map@std/collections/ordered_map().with_entry(1, 30);
+  print("{}, {}", Point(x: 1).listed(), ages.listed());
+  0
+}
+```
+
+```output
+open, seen as [MapEntry(key: 1, value: 30)]
+```
