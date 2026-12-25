@@ -232,12 +232,17 @@ impl Show for Point {}
 - **An `impl` that leaves a function out takes the default body**, as in Rust. A function the trait does not have is an error, so a misspelled name never takes a default by accident.
 - **A trait can ask for another**, as in `trait Display: Show`. Every type with `Display` then has `Show`, and a default body can call `show`. This replaces `needs`.
 - **`equals`, `order` and `hash` are `const fn` in their traits**, and every `impl` follows. They depend only on the values they are given, and they run in the compiler for every type.
-- **Tuples have one `impl` in `std`**, as in `impl Show for Tuple {}`, which holds for tuples of every size. A tuple has the trait when all its items do. `Function` works the same way today.
+- **Tuples have one `impl` in `std`**, as in `impl Show for Tuple {}`, which holds for tuples of every size. A tuple has the trait when all its items do. The compiler writes the `impl` out once for each size the program uses, as a generic `impl` over the items. A program can do the same for a trait of its own.
 - **A trait without an `impl` for the type is an error** where it is used.
 - **A field without a trait the body needs is an error at the `impl`**, naming the field.
 - **`derived` goes away everywhere**, with `derived needs`, `const derived`, `others => derived` and derived functions outside traits. Functions that share a name for different types stay.
 
 `is_simple`, `when_missing` and `spelling` in `std` are already default bodies in all but name, since their `derived` bodies look at no field.
+
+Two traits of `std/fmt` exist only because of `derived`, and they go with it.
+
+- **`Format` becomes an ordinary function.** `fill` goes through the values of a call with a macro, which any generic function can do. The items need `Display` and `Show` and never `Format` itself, so the rule for tuples would not fit the trait.
+- **`Spell` joins `Display`.** Its functions say how options such as `{:>5}` treat a value, and almost every type takes their default bodies. A type that is printed then lists `Show` and `Display`, and never a third trait.
 
 ### `#[derive(...)]`
 

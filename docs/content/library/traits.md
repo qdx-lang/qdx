@@ -188,6 +188,33 @@ fn main() -> i64 {
 0
 ```
 
+## Tuples
+
+In `std/tuple/`. The record `Tuple` stands for every tuple type in an `impl`, so one `impl` serves tuples of every size. A tuple then has the trait when all its items have it. The record is opaque and never made.
+
+```qdx
+trait Priced { fn price(self) -> i64 }
+
+impl Priced for i64 { fn price(self: i64) -> i64 { self } }
+
+impl Priced for Tuple { fn price(self: Tuple) -> i64 { $(price_code(code { self })) } }
+
+const fn price_code[T](value: Code[T]) -> Code[i64] {
+  by_case(value, |c, held| c.fold(code { 0 }, fn[F: Priced]|so_far, f| {
+    let item = held.get(f);
+    code { $so_far + $item.price() }
+  }))
+}
+
+fn main() -> i64 { (1, 2).price() + (3, (4, 5), 6).price() }
+```
+
+```status
+21
+```
+
+The body takes the tuple apart with a [macro]({{< relref "/language/macros#going-through-a-type" >}}), since the items have different types. The `impl` belongs in the directory of the trait.
+
 ## Function values
 
 In `std/function/`. The record `Function` stands for every function type in an `impl`, so `impl Show for Function` gives `show` to `fn(i64) -> i64` and every other [function type]({{< relref "/language/functions#function-values" >}}). It is opaque and never made. Its impls are written over the shape functions, and each function type used gets its own copy.

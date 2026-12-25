@@ -1,0 +1,95 @@
+const tuple_record_name: string = "Tuple"
+
+const item_param_mark: string = "Item"
+
+record TupleSizes { found: Map[i64, bool], fixed_counts: Map[string, i64] }
+
+fn with_size(self: TupleSizes, size: i64) -> TupleSizes {
+  let mut updated = self; updated.found = self.found.with_entry(size, true); updated
+}
+
+fn sizes_in_type(self: Ty@compiler/source, sizes: TupleSizes) -> TupleSizes {
+  match self {
+    TTuple(items) => items.fold(sizes.with_size(items.len()), |s, t| t.sizes_in_type(s)),
+    others => self.fold_parts[Ty@compiler/source](sizes, |s, t| t.sizes_in_type(s))
+  }
+}
+
+fn sizes_in_expr(self: Expr@compiler/source, sizes: TupleSizes) -> TupleSizes {
+  match self.kind {
+    ETuple(items) => items.fold(sizes.with_size(items.len()), |s, e| e.sizes_in_expr(s)),
+    ECall(name, _, args, _, _) => args.fold(sizes.with_rest_size(name, args.len()), |s, e| e.sizes_in_expr(s)),
+    others => self.kind.fold_parts[Expr@compiler/source](sizes, |s, e| e.sizes_in_expr(s))
+  }
+}
+
+fn with_rest_size(self: TupleSizes, name: string, given: i64) -> TupleSizes {
+  match self.fixed_counts.value_of(name.bare_name@compiler/source()) {
+    None() => self,
+    Some(fixed) => if given < fixed { self } else { self.with_size(given - fixed) }
+  }
+}
+
+fn takes_rest(self: Func@compiler/source) -> bool { self.params.any(|p| p.passing == ByRest@compiler/source()) }
+
+fn tuple_sizes(self: Program@compiler/source) -> List[i64] {
+  let fixed_counts = self.funcs.filter(|f| f.takes_rest())
+    .fold(empty_map(), |counts, f| counts.with_entry(f.name.bare_name@compiler/source(), f.params.len() - 1));
+  let unit_only = TupleSizes(found: empty_map().with_entry(0, true), fixed_counts: fixed_counts);
+  let in_types = self.fold_parts[Ty@compiler/source](unit_only, |s, t| t.sizes_in_type(s));
+  self.fold_parts[Expr@compiler/source](in_types, |s, e| e.sizes_in_expr(s)).found.entries().map(|e| e.key).sort()
+}
+
+fn item_params(size: i64) -> List[string] {
+  if size == 0 { [] } else { item_params(size - 1) ++ [item_param_mark ++ size.to_text()] }
+}
+
+fn for_items(self: ImplDecl@compiler/source, stand_in: string, items: List[string]) -> List[TypeConstraint@compiler/source] {
+  items.map(|item| TypeConstraint@compiler/source(param: item, trait: self.trait,
+    args: self.trait_args.replace_all_records@compiler/check/context(empty_map().with_entry(stand_in, TParam(name: item)))))
+}
+
+record SizedImpl { decl: ImplDecl@compiler/source, funcs: List[Func@compiler/source] }
+
+fn for_size(self: ImplDecl@compiler/source, stand_in: string, size: i64, funcs: Map[string, Func@compiler/source],
+  params: Map[string, List[TraitParam@compiler/source]]) -> SizedImpl {
+  let items = item_params(size);
+  let tuple = TTuple@compiler/source(items: items.map(|item| TParam(name: item)));
+  let records = empty_map().with_entry(stand_in, tuple);
+  let needs = self.for_items(stand_in, items);
+  let mut decl = self;
+  decl.type_params = items;
+  decl.constraints = needs;
+  decl.for_type = tuple;
+  decl.trait_args = self.trait_args.replace_all_records@compiler/check/context(records);
+  let inputs = params.value_of(self.trait).unwrap_or([]).input_args@compiler/source(decl.trait_args);
+  let made = self.funcs.map(|part| {
+    let written = funcs.value_of(part.name).unwrap();
+    let c = Closing@compiler/check/context(types: empty_map(), names: empty_map(), params: [],
+      module: written.at.file.module_of@compiler/source(), records: records);
+    let mut sized = written.close_func@compiler/check/context(c, part.name.member_name@compiler/check/declare/closed(tuple, inputs));
+    sized.type_params = items ++ written.type_params;
+    sized.constraints = needs ++ written.constraints;
+    sized
+  });
+  decl.funcs = self.funcs.parts_for@compiler/check/declare/closed(tuple, inputs);
+  SizedImpl(decl: decl, funcs: made)
+}
+
+pub fn expand_tuple_impls(self: Program@compiler/source, program_module: string) -> Program@compiler/source {
+  let stand_in = tuple_module@compiler/source.identity_in@compiler/source(program_module, tuple_record_name);
+  let for_tuples: fn(ImplDecl@compiler/source) -> bool = |i| i.for_type == TRecord(name: stand_in, args: []);
+  if not self.impls.any(for_tuples) { self }
+  else {
+    let written = self.impls.filter(for_tuples);
+    let names = written.fold(empty_map(), |set, i| i.funcs.fold(set, |s, part| s.with_entry(part.name, true)));
+    let funcs = self.funcs.filter(|f| names.contains(f.name)).fold(empty_map(), |table, f| table.with_entry(f.name, f));
+    let params = self.traits.fold(empty_map(), |found, t| found.with_entry(t.name, t.params));
+    let sizes = self.tuple_sizes();
+    let made = written.fold([], |done, i| sizes.fold(done, |sized, size| Cons(head: i.for_size(stand_in, size, funcs, params), tail: sized)));
+    let mut updated = self;
+    updated.impls = self.impls.filter(|i| not for_tuples(i)) ++ made.map(|m| m.decl);
+    updated.funcs = made.fold(self.funcs.filter(|f| not names.contains(f.name)), |all, m| m.funcs ++ all);
+    updated
+  }
+}
