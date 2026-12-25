@@ -35,11 +35,29 @@ Every name belongs to the stage that made it. In `power_code`, `exponent` is a n
 
 - **What `$` takes** is code, or a value made of numbers, `bool`, `char`, `string`, `bytes`, vectors and functions, and records, unions, tuples, lists, `Vec`s and maps of these. A value becomes the code that makes it, and is stored once in the executable where it would otherwise take heap. A `pointer` is refused, since an address in the compiler means nothing in the program.
 - **A piece runs each time it is put in.** A macro that needs a value twice binds it first, as in `code { let v = $value; v * v }`.
+- **A closure can take in a piece**, as `|x| x * $n` does. The piece stands where its `$` is, so it runs at each call of the closure, and the closure holds the variables it names as if it were written by hand. To run a piece once, bind it before the closure, as in `let by = $n;`. A closure cannot hold a variable made with `let mut`, in a piece as anywhere else.
 - **Names keep their meaning.** A name in a `code` block is looked up in the file the block is written in. A name bound in a block never meets one of the caller.
-- **A `const fn` calls only `const fn`s**, and it has no `extern` functions, input or output. The same source therefore gives the same program on every machine.
+- **A `const fn` calls only `const fn`s**, but a closure in a `code` block runs in the program and calls any function. A `const fn` has no `extern` functions, input or output. The same source therefore gives the same program on every machine.
 - **A `const fn` can have a `$` of its own**, outside any `code` block. It is then written like a function that is not `const`, with names of the program and with its `code` blocks inside the `$`. When it runs in the compiler, the code that the `$` gives runs there too.
 - **A `const fn` cannot use `case_number`**, because how a value is stored is known only once the program is finished. `case_index` gives the case of a value in both stages. For a function, the compiler can only compare what it gives with the same of another function.
 - **Functions compare in the compiler as they do in the program**, by the hash of their code. The compiler finishes both functions first, with everything they call, so a function cannot ask this about itself while it is being compiled.
+
+```qdx
+const fn scaled(items: Code[List[i64]], by: Code[i64]) -> Code[List[i64]] { code { $items.map(|x| x * $by) } }
+
+fn main() -> i64 {
+  let x = 10;
+  let items = [1, 2, 3];
+  print("{}", $(scaled(code { items }, code { x })));
+  0
+}
+```
+
+```output
+[10, 20, 30]
+```
+
+The `x` of the caller and the `x` of the closure stay two different names.
 
 A mistake in a `code` block is found where the macro is written, even when nothing uses the macro.
 

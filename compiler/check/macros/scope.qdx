@@ -1,61 +1,78 @@
-trait ChecksScope {
-  fn check_scope(self, bound: List[string], done: i64) -> i64 {
-    $(fold_holding[Expr@compiler/check/checked](code { self }, code { done }, fn[F: ChecksScope]|seen, part| code { $part.check_scope(bound, $seen) }))
+record OutsideName { name: string, at: Pos@compiler/source }
+
+trait FindsOutside {
+  fn find_outside(self, bound: List[string], found: List[OutsideName]) -> List[OutsideName] {
+    $(fold_holding[Expr@compiler/check/checked](code { self }, code { found }, fn[F: FindsOutside]|so_far, part| code { $part.find_outside(bound, $so_far) }))
   }
 }
 
-impl ChecksScope for ExprKind@compiler/check/checked {}
+impl FindsOutside for ExprKind@compiler/check/checked {}
 
-impl ChecksScope for Captured@compiler/check/checked {}
+impl FindsOutside for Captured@compiler/check/checked {}
 
-impl ChecksScope for Placed@compiler/check/checked {}
+impl FindsOutside for Placed@compiler/check/checked {}
 
-impl ChecksScope for AmbientBind@compiler/check/checked {}
+impl FindsOutside for AmbientBind@compiler/check/checked {}
 
-impl ChecksScope for TryShape@compiler/check/checked {}
+impl FindsOutside for TryShape@compiler/check/checked {}
 
-impl[T: ChecksScope] ChecksScope for List[T] {}
+impl[T: FindsOutside] FindsOutside for List[T] {}
 
-fn check_name(at: Pos@compiler/source, bound: List[string], name: string) -> i64 {
-  if bound.contains(name) { 0 } else {
-    let written = match name.index_of(written_mark, 0) {
-      Some(end) => name.slice(0, end),
-      None() => name
-    };
-    fail@compiler/report(at, "a macro put '" ++ written ++ "' outside the block that binds it")
-  }
+fn add_outside(self: List[OutsideName], at: Pos@compiler/source, bound: List[string], name: string) -> List[OutsideName] {
+  if bound.contains(name) or self.any(|o| o.name == name) { self } else { Cons(head: OutsideName(name: name, at: at), tail: self) }
 }
 
-impl ChecksScope for Expr@compiler/check/checked {
-  fn check_scope(self: Expr@compiler/check/checked, bound: List[string], done: i64) -> i64 {
+impl FindsOutside for Expr@compiler/check/checked {
+  fn find_outside(self: Expr@compiler/check/checked, bound: List[string], found: List[OutsideName]) -> List[OutsideName] {
     match self.kind {
-      KVar(name) => check_name(self.at, bound, name),
-      KSet(name, is_ambient, value) => {
-        if not is_ambient { check_name(self.at, bound, name); };
-        value.check_scope(bound, done)
-      },
-      others => self.kind.check_scope(bound, done)
+      KVar(name) => found.add_outside(self.at, bound, name),
+      KSet(name, is_ambient, value) => value.find_outside(bound, if is_ambient { found } else { found.add_outside(self.at, bound, name) }),
+      KMutArg(name, is_ambient, _) => if is_ambient { found } else { found.add_outside(self.at, bound, name) },
+      others => self.kind.find_outside(bound, found)
     }
   }
 }
 
-impl ChecksScope for Arm@compiler/check/checked {
-  fn check_scope(self: Arm@compiler/check/checked, bound: List[string], done: i64) -> i64 {
-    self.body.check_scope(self.cases.fold(bound, |names, c| c.binders ++ names), done)
+impl FindsOutside for Arm@compiler/check/checked {
+  fn find_outside(self: Arm@compiler/check/checked, bound: List[string], found: List[OutsideName]) -> List[OutsideName] {
+    self.body.find_outside(self.cases.fold(bound, |names, c| c.binders ++ names), found)
   }
 }
 
-impl ChecksScope for Block@compiler/check/checked {
-  fn check_scope(self: Block@compiler/check/checked, bound: List[string], done: i64) -> i64 {
+impl FindsOutside for Block@compiler/check/checked {
+  fn find_outside(self: Block@compiler/check/checked, bound: List[string], found: List[OutsideName]) -> List[OutsideName] {
     match self.stmts {
-      Nil() => self.result.check_scope(bound, done),
+      Nil() => self.result.find_outside(bound, found),
       Cons(head, tail) => {
         let rest = { let mut updated = self; updated.stmts = tail; updated };
         match head {
-          SBind(name, value) => { value.check_scope(bound, done); rest.check_scope(Cons(head: name, tail: bound), done) },
-          SRun(value) => { value.check_scope(bound, done); rest.check_scope(bound, done) }
+          SBind(name, value) => rest.find_outside(Cons(head: name, tail: bound), value.find_outside(bound, found)),
+          SRun(value) => rest.find_outside(bound, value.find_outside(bound, found))
         }
       }
     }
+  }
+}
+
+fn names_outside(self: Block@compiler/check/checked, bound: List[string]) -> List[OutsideName] { self.find_outside(bound, []).reverse() }
+
+const made_name_mark: string = "%"
+
+fn name_as_written(self: string) -> string {
+  match self.index_of(made_name_mark, 0) {
+    Some(end) => self.slice(0, end),
+    None() => self
+  }
+}
+test name_as_written_leaves_out_the_mark_of_the_compiler { "sum%code3".name_as_written() == "sum" and "sum%m0".name_as_written() == "sum" and "sum".name_as_written() == "sum" }
+
+fn refuse_outside(self: OutsideName) -> never {
+  fail@compiler/report(self.at, "a macro put '" ++ self.name.name_as_written() ++ "' outside the block that binds it")
+}
+
+fn check_scope(self: Block@compiler/check/checked, bound: List[string]) -> () {
+  match self.names_outside(bound) {
+    Nil() => (),
+    Cons(first, _) => first.refuse_outside()
   }
 }

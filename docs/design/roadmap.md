@@ -12,7 +12,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `S3` | Partial | Records held inside a `Vec`, the open step of compact storage, folded into step 3 of `O1` | `storage.md`, `ownership.md` | `O1` | Records side by side in memory |
 | `N2` | Proposal | A number held as two `f64`, with about 31 digits, as a type of the library | none yet | none | More digits than `f64` at a small part of the cost of `f128` |
 | `K1` | Paused | `const fn`, whose body is part of its interface, as the only functions a compile-time refusal may call, with guards checked where they are written and running out of calls reported as its own error | `const-fn.md` | none | Replaced by `K2` |
-| `K2` | Active | What is left of typed macros, which is pieces inside closures, the place of an error in a test and the cost of a derived `==`. Reading the code given to a macro (step 8) is deferred | `macros.md` | none | `R2`, claims of `V1` about known values |
+| `K2` | Active | What is left of typed macros, which is the cost of a derived `==`. Reading the code given to a macro (step 8) is deferred | `macros.md` | none | `R2`, claims of `V1` about known values |
 | `G1` | Partial | Traits as parameters, `trait C`, so that one function can take a function that works for every type with any trait (built, with `std/reflect` on it), and the static and `dyn` forms of stored ones | `trait-parameters.md` | `O1` | Calls of stored functions through a table instead of a `match` |
 | `O1` | Open | Ownership and deterministic freeing (written `T`/`&T`/`&mut T` modes, first-class borrows with written lifetimes, explicit `.clone()`, regions placed at compile time with no copy-out, inline per-thread freelists, plain verb names, opt-in `Rc[T]`/`Arc[T]`, zero GC) | `ownership.md` | `K2` for step 5 | General-purpose long-lived programs without leaks, final memory model for `B2` (`lir.md`) |
 | `O2` | Open | Owned regions (frame and request arenas as values) and a bump heap for each `P11` task | `ownership.md` (outline, own doc to come) | `O1`, `P11` for task regions | Freeing a frame's or request's memory in one reset, parallel memory without `arc` |
@@ -42,7 +42,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **The rest of macros (`K2`).** The place of an error in a test, then pieces inside closures, then the cost of a derived `==`.
+1. **The rest of macros (`K2`).** The cost of a derived `==`.
 2. **Tests in traits and impls (`T4`).** The first half of `T4`, which needs nothing else.
 3. **A stack that never moves (`D2`).** Right before `O1`, whose records on the stack are passed by address.
 4. **Ownership and memory (`O1`).** The audit and the representation, then the allocator, written modes and lifetimes, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `Rc[T]`/`Arc[T]`. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`.
