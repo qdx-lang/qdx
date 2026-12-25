@@ -13,7 +13,7 @@ Threads add one thing to check, which is whether a value can be changed without 
 - **A type has `Send`** when everything it holds has it. The compiler works this out, and nobody writes it on a type. It is the one trait a type has without an `impl`, because it follows from what the type holds.
 - **`Rc[T]` has no `Send`,** since copying one changes a count that others use. `Arc[T]` has it when `T` does.
 - **A closure has `Send`** when all it holds has it and it uses no `static mut`.
-- **A generic function asks for it,** as in `par_map[T: Send]`, so its signature shows that it passes values to other threads.
+- **A generic function asks for it,** as in `par[T: Send]`, so its signature shows that it passes values to other threads.
 - **Rust needs a second trait, `Sync`,** for types such as `Cell` that change while others only read them. qdx has none, so what can move to another thread can also be read by several.
 
 ## Requirements
@@ -41,9 +41,28 @@ let (low, high) = join(|| sum(&prices.slice(0, half)), || sum(&prices.slice(half
 
 ### In `std`
 
-- **`par_map`** gives the items in their order.
-- **`par_fold`** combines in a tree whose shape depends only on the number of items, so the result is the same even when combining is not associative, as with `+` on floats.
-- **No size to choose.** Both split their work further only while some worker has nothing to do, so a caller never says how small a piece should be.
+The target is everything Rayon does. All of it is written in `std` over `join`.
+
+```text
+let total = prices.par().map(|p| p.with_tax()).filter(|p| p > 100).sum();
+```
+
+- **`.par()` starts a chain** that runs in parallel. Nothing runs until the last step, and the items are then gone through once, with no list made between two steps. Each step keeps the type of its closure, so the whole chain can be inlined.
+- **Steps** are `map`, `filter`, `flat_map`, `zip`, `enumerate` and `chunks`.
+- **Ends** are `to_vec`, `fold`, `reduce`, `sum`, `min`, `max`, `count`, `any`, `all`, `find` and `each`.
+- **In place** it starts with `.par_mut()`, which gives each item or chunk to one branch as `&mut`, through `split_at_mut`. `par_sort` and `par_sort_by` work in place too.
+- **The order is kept.** `to_vec` gives the items in their order, and `find` gives the first match.
+- **Adding floats gives the same sum every time,** because the tree in which parts are combined depends only on the number of items. It can differ from a `fold` on one thread, which adds from left to right.
+- **Stopping early.** Once `find`, `any` or `all` has its answer in one part, the parts after it end. The parts before it still finish, since one thread would have gone through them first.
+- **No size to choose.** Work is split further only while some worker has nothing to do.
+
+These are for tuning or for special programs, and come last.
+
+- **`at_least(n)`** in a chain keeps parts from getting smaller than `n` items. It changes speed and no result.
+- **`find_any`** gives whichever match comes first, which can be faster than `find`. Its result differs between runs, so it needs the permission `tasks` (`tasks.md`), and a function without permissions keeps its promise.
+- **A pool of its own.** `workers(4).run(|| ...)` runs everything inside on four workers of its own, so that one part of a program cannot take all of them.
+
+Starting any number of jobs that are not items of a list is what the groups of `tasks.md` are for. Rayon has `scope` and `spawn` for it.
 
 ## Stopping
 
@@ -99,7 +118,9 @@ A branch that another worker takes runs on a fresh stack, and it starts at the d
 
 - **Counting instructions and `qdx bench`** need a count for each worker, added at the end.
 - **Memory of many regions.** How large the bump heap of a stack starts.
-- **What a `join` costs when nobody takes the branch.** It is measured first, because `par_map` depends on it.
+- **What a `join` costs when nobody takes the branch.** It is measured first, because `.par()` depends on it.
+- **A chain on one thread.** The same steps without `.par()` would serve ordinary code too. Whether `std` gets them, and in place of what, is for `library.md`.
+- **The names** of the steps, ends and special forms.
 
 ## Order of work
 
@@ -108,7 +129,9 @@ After `O1` and `C2`.
 1. Several stacks and moving between them, on Linux and Windows, in the runtime.
 2. Workers, their queues, sleeping and waking, and freelists for each worker.
 3. `join`, with the rule for stopping. Its test runs every program with 1, 2 and many workers and with a schedule that is shuffled on purpose, and compares value, message and exit status.
-4. `par_map` and `par_fold`, then BLAKE3 (`tree_cv`) and `tasks -- check`, measured from 1 to 24 threads, with 10 GiB/s or more for BLAKE3 as the target.
+4. `.par()` with `map`, `filter`, `fold`, `sum` and `to_vec`, then BLAKE3 (`tree_cv`) and `tasks -- check`, measured from 1 to 24 threads, with 10 GiB/s or more for BLAKE3 as the target.
+5. The other steps and ends, `.par_mut()` and sorting, each measured against Rayon on the same work.
+6. `at_least`, `find_any` and pools.
 
 ## Sources
 
@@ -116,3 +139,4 @@ After `O1` and `C2`.
 - Blelloch et al., *Internally Deterministic Parallel Algorithms Can Be Fast* (PPoPP 2012), <https://jshun.csail.mit.edu/determ.pdf>
 - Chase and Lev, *Dynamic Circular Work-Stealing Deque* (SPAA 2005)
 - Tzannes et al., *Lazy Binary-Splitting* (PPoPP 2010), for splitting without a size
+- [Rayon](https://github.com/rayon-rs/rayon), for the target
