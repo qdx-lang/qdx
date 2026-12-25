@@ -116,6 +116,71 @@ fn switch(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/coll
 
 fn emit_if(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64, tail: bool, p: Pending@compiler/codegen/function/operators, cond: Atom@compiler/ir/tree,
   then_term: Term@compiler/ir/tree, else_term: Term@compiler/ir/tree, into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
+  match env.choose_without_jump(p, cond, then_term, else_term, into) {
+    Some(chosen) => chosen,
+    None() => self.emit_if_with_jump(env, depth, tail, p, cond, then_term, else_term, into)
+  }
+}
+
+fn only_atom(self: Term@compiler/ir/tree) -> Option[Atom@compiler/ir/tree] {
+  if self.steps != [] { None() } else {
+    match self.result.kind {
+      VAtom(a) => Some(value: a),
+      VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+        | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+    }
+  }
+}
+
+fn move_atom_when(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], condition: bytes, target: i64, a: Atom@compiler/ir/tree) -> Option[Code@compiler/x86[Destination@compiler/destination]] {
+  match self.source_of@compiler/codegen/function/operators(a)? {
+    FromRegister(number) => if number == target { None() } else { Some(value: move_when@compiler/x86(condition, target, number)) },
+    FromFrame(disp) => Some(value: move_from_frame_when@compiler/x86(condition, target, disp)),
+    FromImmediate(_) => None()
+  }
+}
+
+record Tested { flags: Code@compiler/x86[Destination@compiler/destination], holds: bytes }
+
+fn tested(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], p: Pending@compiler/codegen/function/operators, cond: Atom@compiler/ir/tree) -> Option[Tested] {
+  let name = cond.atom_name@compiler/places()?;
+  match p.compares.value_of(name) {
+    Some(v) => match v.kind {
+      VCompare(op, compared, left, right) => if compared.is_held_as_bytes() or compared.is_float_type() { None() } else {
+        Some(value: Tested(flags: self.atom_flags@compiler/codegen/function/operators(op, compared, left, right), holds: op.condition_of@compiler/codegen/function/operators(compared)))
+      },
+      VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+        | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+    },
+    None() => if p.shorts.contains(name) { None() } else {
+      Some(value: Tested(flags: compare_with_number@compiler/x86(self.register_holding@compiler/codegen/function/operators(cond)?, 0), holds: if_not_equal@compiler/x86))
+    }
+  }
+}
+
+fn choose_without_jump(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], p: Pending@compiler/codegen/function/operators, cond: Atom@compiler/ir/tree,
+  then_term: Term@compiler/ir/tree, else_term: Term@compiler/ir/tree, into: IntoTarget) -> Option[Code@compiler/x86[Destination@compiler/destination]] {
+  match into {
+    IntoGpr(target) => {
+      let then_atom = then_term.only_atom()?;
+      let else_atom = else_term.only_atom()?;
+      if self.is_in_rax(then_atom) or self.is_in_rax(else_atom) { None() } else {
+        let test = self.tested(p, cond)?;
+        match self.move_atom_when(test.holds, target, then_atom) {
+          Some(moved) => Some(value: test.flags.seq3(self.load_into@compiler/places(target, else_atom), moved)),
+          None() => {
+            let moved = self.move_atom_when(opposite_set@compiler/x86(test.holds), target, else_atom)?;
+            Some(value: test.flags.seq3(self.load_into@compiler/places(target, then_atom), moved))
+          }
+        }
+      }
+    },
+    IntoAcc() | IntoYmm(_) => None()
+  }
+}
+
+fn emit_if_with_jump(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64, tail: bool, p: Pending@compiler/codegen/function/operators, cond: Atom@compiler/ir/tree,
+  then_term: Term@compiler/ir/tree, else_term: Term@compiler/ir/tree, into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
   let else_code = self.emit_term_to(env, depth, tail, else_term, into);
   if else_code.only_loops_back() and env.compare_of(p, cond) != None() {
     env.loop_back(p, cond, false).seq(self.emit_term_to(env, depth, tail, then_term, into))

@@ -96,7 +96,7 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.fold(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
 | `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
 | `v.first_where(holds: fn(T) -> bool)` | `Option[T]` | The first item satisfying `holds`, or `None()`. | |
-| `v.sort()`, `v.sort_by(key: fn(T) -> K)` | `Vec[T]` | Stable merge sort by item order or by `key`. | O(n log n). |
+| `v.sort()`, `v.sort_by(key: fn(T) -> K)` | `Vec[T]` | Sorted by item order or by `key`, with equal items kept in their order. Items already in order are given back as they are. | O(n log n). Uses room for `2n` items while it works. |
 
 ## SIMD vectors
 

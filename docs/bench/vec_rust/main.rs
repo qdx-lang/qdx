@@ -8,12 +8,13 @@ use std::hint::black_box as bb;
 #[inline(never)] fn set_all(v: &[i64], r: i64) -> Vec<i64> { let mut w = v.to_vec(); for x in w.iter_mut() { *x += r } w }
 #[inline(never)] fn push8(n: i64) -> Vec<u8> { let mut v = Vec::new(); for i in 0..n { v.push(i as u8) } v }
 #[inline(never)] fn walk8(v: &[u8], mut s: i64) -> i64 { for x in v { s += *x as i64 } s }
+fn random_numbers(n: i64, below: i64) -> Vec<i64> { let mut seed = 42i64; (0..n).map(|_| { let x = (seed >> 8) % below; seed = (seed.wrapping_mul(1103515245) + 12345) & 0x7FFFFFFF; x }).collect() }
 fn again(k: i64, once: &dyn Fn(i64) -> i64) -> i64 { let mut s = 0i64; let mut k = k; while k > 0 { s = s.wrapping_add(once(k)); k -= 1 } s }
 fn l<T>(v: Vec<T>) -> i64 { bb(&v); v.len() as i64 }
 fn main() {
   let a: Vec<String> = std::env::args().collect(); let op = a[1].as_str(); let n: i64 = a[2].parse().unwrap(); let k: i64 = a[3].parse().unwrap();
   let vec = push(n, vec![]); let vec2 = push(n, vec![]); let pv = pmake(n); let w: Vec<String> = (0..n).map(|i| format!("word{i}")).collect();
-  let v8 = push8(n); let mix: Vec<i64> = (0..n).map(|i| (i * 7919 + 13) % 10007).collect();
+  let v8 = push8(n); let mix = random_numbers(n, 1000000); let few = random_numbers(n, 8);
   let _ = pv.iter().map(|p| p.b).sum::<i64>();
   let o = match op {
     "none" => again(k, &|r| r & n),
@@ -34,7 +35,9 @@ fn main() {
     "equal" => again(k, &|r| if bb(&vec) == bb(&vec2) { r } else { 1 }),
     "bytes push" => again(k, &|_| l(push8(n))),
     "bytes walk" => again(k, &|r| walk8(bb(&v8), r)),
-    "sort" => again(k, &|r| { let mut m = bb(&mix).clone(); m.sort(); l(m) + r }),
+    "sort random" => again(k, &|r| { let mut m = bb(&mix).clone(); m.sort(); l(m) + r }),
+    "sort sorted" => again(k, &|r| { let mut m = bb(&vec).clone(); m.sort(); l(m) + r }),
+    "sort repeated" => again(k, &|r| { let mut m = bb(&few).clone(); m.sort(); l(m) + r }),
     _ => panic!("unknown") };
   println!("{o}");
 }

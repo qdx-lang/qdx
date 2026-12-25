@@ -16,13 +16,14 @@ record CheckEnv {
   add_def: OrderedMap@std/collections/ordered_map[string, AddFact],
   below: OrderedMap@std/collections/ordered_map[string, List[string]],
   within: OrderedMap@std/collections/ordered_map[string, List[string]],
+  as_long: OrderedMap@std/collections/ordered_map[string, string],
   nonzero: OrderedMap@std/collections/ordered_map[string, bool],
   once: OrderedMap@std/collections/ordered_map[string, bool]
 }
 
 fn empty_check_env() -> CheckEnv {
   CheckEnv(nonneg: empty_ordered_map@std/collections/ordered_map(), len_of: empty_ordered_map@std/collections/ordered_map(), cmp_def: empty_ordered_map@std/collections/ordered_map(),
-    add_def: empty_ordered_map@std/collections/ordered_map(), below: empty_ordered_map@std/collections/ordered_map(), within: empty_ordered_map@std/collections/ordered_map(), nonzero: empty_ordered_map@std/collections/ordered_map(), once: empty_ordered_map@std/collections/ordered_map())
+    add_def: empty_ordered_map@std/collections/ordered_map(), below: empty_ordered_map@std/collections/ordered_map(), within: empty_ordered_map@std/collections/ordered_map(), as_long: empty_ordered_map@std/collections/ordered_map(), nonzero: empty_ordered_map@std/collections/ordered_map(), once: empty_ordered_map@std/collections/ordered_map())
 }
 
 fn knows(self: CheckEnv, name: string) -> bool { self.once.is_set@compiler/ir/tree(name) }
@@ -261,9 +262,20 @@ fn reads_known_names(self: CheckEnv, val: Value@compiler/ir/tree) -> bool {
   }
 }
 
-fn record_step_facts(env: CheckEnv, name: string, val: Value@compiler/ir/tree) -> CheckEnv {
-  if env.knows(name) and env.reads_known_names(val) { record_facts(env, name, val) } else { env }
+fn with_length_of(self: CheckEnv, name: string, value: Value@compiler/ir/tree) -> CheckEnv {
+  match value.changed_in_place_from() {
+    Some(source) => if not (self.knows(name) and self.knows(source)) { self } else { let mut updated = self; updated.as_long = self.as_long.with_entry(name, self.first_as_long(source)); updated },
+    None() => self
+  }
 }
+
+fn first_as_long(self: CheckEnv, name: string) -> string { self.as_long.value_of(name).unwrap_or(name) }
+
+fn record_step_facts(env: CheckEnv, name: string, val: Value@compiler/ir/tree) -> CheckEnv {
+  let measured = env.with_length_of(name, val);
+  if env.knows(name) and env.reads_known_names(val) { record_facts(measured, name, val) } else { measured }
+}
+
 test record_step_facts_ignores_a_name_bound_twice {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
   let length = Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MLen@compiler/check/builtins(), args: [Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "v"))]));
@@ -288,7 +300,7 @@ fn record_facts(env: CheckEnv, name: string, val: Value@compiler/ir/tree) -> Che
           AVar(seq) => {
             let mut updated = env;
             updated.nonneg = env.nonneg.with_entry(name, true);
-            updated.len_of = env.len_of.with_entry(name, seq);
+            updated.len_of = env.len_of.with_entry(name, env.first_as_long(seq));
             updated
           },
           AInt(_) | ABool(_) | ABytes(_) | AFn(_) => { let mut updated = env; updated.nonneg = env.nonneg.with_entry(name, true); updated }
@@ -502,7 +514,15 @@ fn func_nonneg_params(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collectio
   }
 }
 
-fn is_named(self: Option[Atom@compiler/ir/tree], name: string) -> bool { self.map(|a| a.kind == AVar(name: name)).unwrap_or(false) }
+fn is_as_long_as(self: Option[Atom@compiler/ir/tree], env: CheckEnv, name: string) -> bool {
+  match self {
+    Some(a) => match a.kind {
+      AVar(own) => env.first_as_long(own) == name,
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
+    },
+    None() => false
+  }
+}
 
 fn steps_within(self: CheckEnv, arg: Option[Atom@compiler/ir/tree], param: string, seq: string) -> bool {
   match arg {
@@ -552,7 +572,7 @@ fn with_indexes_within(self: CheckEnv, f: IrFunc@compiler/ir/tree, ext_calls: Or
     starting.fold(self, |known, index| seqs.fold(known, |env, seq| {
       let assumed = env.with_within(index.1, seq.1);
       let holds = f.body.self_calls_pass(f.name, assumed, |args, inner|
-        atom_at_opt(args, seq.0).is_named(seq.1) and inner.steps_within(atom_at_opt(args, index.0), index.1, seq.1));
+        atom_at_opt(args, seq.0).is_as_long_as(inner, seq.1) and inner.steps_within(atom_at_opt(args, index.0), index.1, seq.1));
       if holds { ({ let mut updated = assumed; updated.nonneg = assumed.nonneg.with_entry(index.1, true); updated }) } else { env }
     }))
   }
@@ -563,7 +583,7 @@ fn index_below(self: CheckEnv, args: List[Atom@compiler/ir/tree]) -> bool {
     Cons(seq_a, rest) => match rest {
       Cons(idx_a, _) => match seq_a.kind {
         AVar(seq) => match idx_a.kind {
-          AVar(idx) => self.nonneg.value_of(idx) == Some(value: true) and self.is_below_seq(idx, seq),
+          AVar(idx) => self.nonneg.value_of(idx) == Some(value: true) and self.is_below_seq(idx, self.first_as_long(seq)),
           AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
         },
         AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
@@ -645,25 +665,26 @@ record SelfCallScan {
   tail_count: i64,
   non_tail: bool,
   mutated: OrderedMap@std/collections/ordered_map[string, bool],
-  varied: OrderedMap@std/collections/ordered_map[string, bool]
+  varied: OrderedMap@std/collections/ordered_map[string, bool],
+  as_long: OrderedMap@std/collections/ordered_map[string, string]
 }
 
 fn empty_self_scan() -> SelfCallScan {
-  SelfCallScan(tail_count: 0, non_tail: false, mutated: empty_ordered_map@std/collections/ordered_map(), varied: empty_ordered_map@std/collections/ordered_map())
+  SelfCallScan(tail_count: 0, non_tail: false, mutated: empty_ordered_map@std/collections/ordered_map(), varied: empty_ordered_map@std/collections/ordered_map(), as_long: empty_ordered_map@std/collections/ordered_map())
 }
 
 fn mark_varied_params(params: List[string], args: List[Atom@compiler/ir/tree],
-  varied: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  varied: OrderedMap@std/collections/ordered_map[string, bool], as_long: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   match params {
     Nil() => varied,
     Cons(p, ptail) => match args {
       Nil() => varied.with_entry(p, true),
       Cons(a, atail) => {
         let same = match a.kind {
-          AVar(n) => n == p,
+          AVar(n) => n == p or as_long.value_of(n) == Some(value: p),
           AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
         };
-        mark_varied_params(ptail, atail, if same { varied } else { varied.with_entry(p, true) })
+        mark_varied_params(ptail, atail, if same { varied } else { varied.with_entry(p, true) }, as_long)
       }
     }
   }
@@ -688,11 +709,11 @@ impl LicmScanned for Value@compiler/ir/tree {
         if name.instance_label@compiler/source(type_args) != fn_name { acc }
         else if not in_tail { let mut updated = acc; updated.non_tail = true; updated }
         else {
-          let mut updated = acc; updated.tail_count = acc.tail_count + 1; updated.varied = mark_varied_params(params, args, acc.varied); updated
+          let mut updated = acc; updated.tail_count = acc.tail_count + 1; updated.varied = mark_varied_params(params, args, acc.varied, acc.as_long); updated
         },
       VBuiltin(which, args) => match which {
         MVec(op) => match op {
-          VoWithAtInPlace(_) | VoPutRange(_) | VoPushedInPlace(_) | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) =>
+          VoPutRange(_) | VoPushedInPlace(_) | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) =>
             match args {
               Cons(first, _) => match first.kind {
                 AVar(n) => { let mut updated = acc; updated.mutated = acc.mutated.with_entry(n, true); updated },
@@ -700,7 +721,7 @@ impl LicmScanned for Value@compiler/ir/tree {
               },
               Nil() => acc
             },
-          VoEmpty() | VoWithCapacity(_) | VoOfLength(_) | VoAt(_) | VoAtUnchecked(_) | VoWithAt(_) | VoPushed(_) | VoTruncated(_) => acc
+          VoWithAtInPlace(_) | VoEmpty() | VoWithCapacity(_) | VoOfLength(_) | VoAt(_) | VoAtUnchecked(_) | VoWithAt(_) | VoPushed(_) | VoTruncated(_) => acc
         },
         MHalt() | MStop() | MLen() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte()
           | MByteAt() | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_)
@@ -721,12 +742,42 @@ impl LicmScanned for Term@compiler/ir/tree {
   }
 }
 
+fn changed_in_place_from(self: Value@compiler/ir/tree) -> Option[string] {
+  match self.kind {
+    VBuiltin(which, args) => {
+      let elem = which.vec_item()?;
+      if which != MVec@compiler/check/builtins(op: VoWithAtInPlace@compiler/check/builtins(elem: elem)) { None() } else {
+        match atom_at_opt(args, 0)?.kind {
+          AVar(name) => Some(value: name),
+          AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
+        }
+      }
+    },
+    VBlock(body) => if body.steps == [] { body.result.changed_in_place_from() } else { None() },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  }
+}
+
+fn with_same_length(self: SelfCallScan, step: Step@compiler/ir/tree) -> SelfCallScan {
+  match step {
+    StLet(name, _, value) => match value.changed_in_place_from() {
+      Some(source) => {
+        let first = self.as_long.value_of(source).unwrap_or(source);
+        let mut updated = self; updated.as_long = self.as_long.with_entry(name, first); updated
+      },
+      None() => self
+    },
+    StRun(_) | StFields(..) => self
+  }
+}
+
 fn scan_licm_steps(fn_name: string, params: List[string], steps: List[Step@compiler/ir/tree], acc: SelfCallScan) -> SelfCallScan {
   match steps {
     Nil() => acc,
     Cons(head, tail) => {
       let v = match head { StLet(_, _, val) | StRun(val) | StFields(_, _, val) => val };
-      scan_licm_steps(fn_name, params, tail, v.scan_licm(fn_name, params, false, acc))
+      scan_licm_steps(fn_name, params, tail, v.scan_licm(fn_name, params, false, acc).with_same_length(head))
     }
   }
 }

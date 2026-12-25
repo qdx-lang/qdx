@@ -53,6 +53,73 @@ impl BranchesOrCalls for Value@compiler/ir/tree {
   }
 }
 
+fn last_calls(self: Term@compiler/ir/tree, found: List[string]) -> List[string] {
+  match self.result.kind {
+    VCall(name, type_args, _) => Cons(head: name.call_label@compiler/ir/tree(type_args), tail: found),
+    VIf(_, then_term, else_term) => then_term.last_calls(else_term.last_calls(found)),
+    VSwitch(_, arms) => arms.fold(found, |all, arm| arm.body.last_calls(all)),
+    VBlock(body) => body.last_calls(found),
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VGet(..)
+      | VRegion(..) => found
+  }
+}
+
+fn calls_before_the_end(self: Term@compiler/ir/tree) -> bool {
+  self.steps.any(|s| s.calls_anything()) or match self.result.kind {
+    VCall(..) => false,
+    VIf(_, then_term, else_term) => then_term.calls_before_the_end() or else_term.calls_before_the_end(),
+    VSwitch(_, arms) => arms.any(|arm| arm.body.calls_before_the_end()),
+    VBlock(body) => body.calls_before_the_end(),
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VGet(..)
+      | VRegion(..) => self.result.calls_anything()
+  }
+}
+test calls_before_the_end_leaves_out_the_last_call {
+  let program = program_calling_pick([1, 0]).program_funcs();
+  let pick = program.first_where(|f| f.name == "pick").unwrap();
+  let last = { let mut updated = pick.body; updated.result = program.first_where(|f| f.name == "main").unwrap().body.steps.fold(pick.body.result, |found, s| match s {
+    StLet(_, _, v) | StRun(v) | StFields(_, _, v) => v
+  }); updated };
+  program.first_where(|f| f.name == "main").unwrap().body.calls_before_the_end() and not last.calls_before_the_end() and last.last_calls([]) == ["pick"]
+}
+
+trait CallsAnything {
+  fn calls_anything(self) -> bool {
+    $(fold_holding[Value@compiler/ir/tree](code { self }, code { false }, fn[F: CallsAnything]|seen, part| code { $seen or $part.calls_anything() }))
+  }
+}
+
+impl CallsAnything for ValueKind@compiler/ir/tree {}
+
+impl CallsAnything for Term@compiler/ir/tree {}
+
+impl CallsAnything for Step@compiler/ir/tree {}
+
+impl CallsAnything for IrArm@compiler/ir/tree {}
+
+impl[T: CallsAnything] CallsAnything for List[T] {}
+
+impl CallsAnything for Value@compiler/ir/tree {
+  fn calls_anything(self: Value@compiler/ir/tree) -> bool {
+    match self.kind {
+      VCall(..) | VCallIndirect(..) => true,
+      others => self.kind.calls_anything()
+    }
+  }
+}
+
+fn left_by_loops(self: List[IrFunc@compiler/ir/tree], table: Map[string, IrFunc@compiler/ir/tree]) -> Map[string, bool] {
+  self.fold(empty_map(), |found, f| {
+    let last = f.body.last_calls([]);
+    if not last.contains(f.name) { found } else {
+      last.fold(found, |apart, name| match table.value_of(name) {
+        Some(next) => if name != f.name and next.body.calls_before_the_end() { apart.with_entry(name, true) } else { apart },
+        None() => apart
+      })
+    }
+  })
+}
+
 fn inlinable(self: Inlining, label: string, active: List[string]) -> Option[IrFunc@compiler/ir/tree] {
   match self.candidates.value_of(label) {
     None() => None(),
@@ -61,11 +128,11 @@ fn inlinable(self: Inlining, label: string, active: List[string]) -> Option[IrFu
 }
 
 fn candidates_of(self: List[MapEntry[string, i64]], table: Map[string, IrFunc@compiler/ir/tree], root: string,
-  chosen: Map[string, IrFunc@compiler/ir/tree]) -> Map[string, IrFunc@compiler/ir/tree] {
+  apart: Map[string, bool], chosen: Map[string, IrFunc@compiler/ir/tree]) -> Map[string, IrFunc@compiler/ir/tree] {
   match self {
     Nil() => chosen,
-    Cons(head, tail) => tail.candidates_of(table, root,
-      if head.key == root { chosen } else {
+    Cons(head, tail) => tail.candidates_of(table, root, apart,
+      if head.key == root or apart.contains(head.key) { chosen } else {
         match table.value_of(head.key) {
           None() => chosen,
           Some(f) =>
@@ -173,7 +240,7 @@ fn inline_once(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
   let table = self.program_funcs().funcs_by_label@compiler/ir/tree(empty_map());
   let found_reached = self.reach@compiler/ir/reach(table, true);
   let context = Inlining(
-    candidates: found_reached.counts.counting_calls_through_wrappers(table).entries().candidates_of(table, self.program_root(), empty_map()),
+    candidates: found_reached.counts.counting_calls_through_wrappers(table).entries().candidates_of(table, self.program_root(), self.program_funcs().left_by_loops(table), empty_map()),
     fn_refs: self.program_funcs().fn_refs_in_funcs@compiler/ir/tree([]).labels_set(empty_ordered_map@std/collections/ordered_map()));
   self.with_program_funcs(context.inline_funcs(found_reached.seen, self.program_funcs()))
 }
