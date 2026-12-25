@@ -282,6 +282,7 @@ A copy of the compiler had the functions above and six of the walks in `compiler
 | Does the compiler still give the same result? | Yes. It built itself to the same bytes twice, and built the unconverted source to the same bytes as before |
 | Does the new form take longer to compile? | Not measurably, for six walks |
 | Does a walk that treats several types in its own way fit? | Not with `fold_parts`, which gave a wrong answer without an error. As a trait it gave the right one, and leaving out an `impl` was an error |
+| Does a derived `==` cost more than one written by hand? | No. On a union of 5 cases both ran 1,544,759,871 instructions, and their times differed by less than the layout of the code changes them, measured over 8 layouts on 25 December 2026 |
 | Can a macro look inside a closure? | Yes, in an `impl` for `Function`. Comparing, ordering, hashing, showing, saving and loading in `std/function` ran as macros and gave the same output as before |
 | What if a macro makes a new closure of the type it looks inside? | It works. The compiler sees the new closure after macros have run and goes round again |
 
@@ -689,7 +690,6 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 
 ## Open
 
-- **A derived `==` against one written by hand.** On a union of 5 cases the derived one was about 4% slower on 25 December 2026, and on 20 cases no difference was measured. The cause is not known.
 - **Testing a macro** needs no form of its own. A test can use a macro through `$`, the decision to refuse can be a function that gives an `Option` or a `Result`, and a case of `testing.md` shows the refusal itself.
 - **Names.** `case`, `Field`, `Held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
 - **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
