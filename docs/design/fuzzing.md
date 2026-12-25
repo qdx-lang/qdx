@@ -1,6 +1,6 @@
 # Fuzzing (`T5`)
 
-Status: draft, 25 December 2026. A fuzzer makes inputs at random and checks that something holds for each of them. This page adds one engine to `std`, a folder `fuzz/` to every project, and the first fuzzer, which tests the compiler. It is also the base of `T3` in `testing.md`.
+Status: step 1 of the order of work is built, 25 December 2026. The rest is a draft. A fuzzer makes inputs at random and checks that something holds for each of them. This page adds one engine to `std`, a folder `fuzz/` to every project, and the first fuzzer, which tests the compiler. It is also the base of `T3` in `testing.md`.
 
 ## Why now
 
@@ -18,14 +18,11 @@ A script of random programs, written to check `while`, found five bugs in one da
 
 ## The engine, `std/test/fuzz`
 
-A fuzz program is an ordinary program, as a benchmark is. The names below are a sketch.
+Built on 25 December 2026 and documented in `docs/content/library/testing.md`. A fuzz program is an ordinary program, as a benchmark is. Making the input and checking it are two functions, so a failure shows the input itself.
 
 ```text
 fn main() -> i64 {
-  fuzz("sort keeps every item", |random| {
-    let items = random.vec_of(|r| r.number(0, 100));
-    items.sort().len() == items.len()
-  })
+  fuzz@std/test/fuzz("sort keeps every item", 1000, |r| r.vec_of(20, |s| s.number(0, 100)), |v| v.sort().len() == v.len())
 }
 ```
 
@@ -86,7 +83,7 @@ Built into `qdx`, beside `test` and `bench`, so nobody installs a second tool an
 
 ## Order of work
 
-1. `std/test/fuzz`, with seeds, choices and shrinking.
+1. `std/test/fuzz`, with seeds, choices and shrinking. (Built.)
 2. `fuzz/compiler`, with its fixed seeds in `tasks -- check`.
 3. A fuzzer for `std/encoding/json` and one for `Vec` against `List`.
 4. `qdx fuzz`.

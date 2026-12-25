@@ -1,5 +1,5 @@
 ---
-title: Testing and benchmarking
+title: Testing, benchmarking and fuzzing
 weight: 6
 ---
 
@@ -31,3 +31,45 @@ record BenchSnap { insns: i64, push_pop: i64, mem: i64, branch: i64, call: i64, 
 | `pattern_bytes@std/test/bench(n: i64)` | `bytes` | Deterministic `n`-byte input buffer for benchmarks. |
 | `random_i64_vec@std/test/bench(n: i64, seed: i64)` | `Vec[i64]` | Deterministic `Vec[i64]` of `n` pseudo-random numbers from `seed`. |
 | `random_i64_list@std/test/bench(n: i64, seed: i64)` | `List[i64]` | Deterministic `List[i64]` of `n` pseudo-random numbers from `seed`. |
+
+## Fuzzing
+
+In `std/test/fuzz/`. A fuzzer makes inputs at random and checks that something holds for each of them. It is an ordinary program, run with `qdx run`.
+
+```qdx
+fn numbers(random: &mut Random@std/test/fuzz) -> Vec[i64] {
+  random.vec_of(20, |r| r.number(-1000, 1000))
+}
+
+fn main() -> i64 {
+  fuzz@std/test/fuzz("sort keeps every item", 1000, numbers, |items| items.sort().len() == items.len())
+}
+```
+
+```output
+sort keeps every item held for 1000 tries from seed 1
+```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `fuzz@std/test/fuzz[T: Show](name: string, tries: i64, make: fn(&mut Random) -> T, holds: fn(T) -> bool)` | `i64` | Makes `tries` inputs with `make` and gives each to `holds`. Returns 0 when it is `true` for all, and 1 after reporting a failure. Uses `io` and `arguments`. |
+| `random.number(low, high)` | `i64` | A number from `low` to `high`, both included. |
+| `random.chance(part, whole)` | `bool` | `true` in `part` of `whole` cases. |
+| `random.one_of(items: Vec[T])` | `T` | One of the items. |
+| `random.vec_of(most, make)` | `Vec[T]` | At most `most` items, each from `make`. |
+| `random.choice(most: u64)` | `u64` | A number from 0 to `most`, which the functions above are built on. |
+
+A failure is shrunk to the simplest input that still fails, and is reported on standard error.
+
+```text
+no number is above 900
+  input: Vec[901]
+  the check is false, found by try 4 of seed 1
+  repeat it with --repeat 1,901,0 "no number is above 900"
+```
+
+- **Seeds.** The same seed gives the same inputs on every computer and OS. A program uses seed 1 unless it is given another, as in `qdx run fuzz/sort -- --seed 7`. `--tries` changes how many inputs are made.
+- **What fails.** A check that is `false`, one that stops the program, and one that runs for more than 10 seconds. The tries run in a process of their own, so a check that stops does not end the fuzzer. That process writes nothing to standard output.
+- **Shrinking.** `Random` keeps every number it gave. Shrinking takes numbers out or makes them smaller, and calls `make` again with what is left, so an input is always one that `make` can give. A smaller number is simpler, so write the simplest option first in `one_of`. `number` counts away from the end of its range nearest to 0, and `chance` is simplest when `false`.
+- **`make` depends only on `random`.** An input that also depends on a clock or a file could not be made again.
+- **Several fuzzers** can stand in one `main`, whose result is then the sum of theirs. `--repeat <choices> <name>` repeats one of them.

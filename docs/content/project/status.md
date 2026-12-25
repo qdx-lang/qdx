@@ -44,6 +44,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - A profile of every region's memory use, with `--profile-regions`.
 - An exact count of the instructions a program runs, with `--count-instructions`.
 - Deterministic benchmarking (`qdx bench`) of ordinary programs through `measure@std/test/bench` and `chosen_size@std/test/bench`, exact instruction, instruction-class and heap baselines (`--save`, `--compare`, `--fail-on-regression`), and pinned wall-clock timing (`--time`, `--layout-seeds`, `--pin-cpu`).
+- Fuzzing (`std/test/fuzz`) of any function, with seeds, shrinking and checks that may stop or never end.
 - Local libraries copied into `build/libs/` and pinned in `qdx.lock` (`qdx add`, `qdx update`, `qdx verify`), and external commands found on `PATH` as `qdx-<name>`.
 - A build program in qdx that rebuilds the compiler, checks it reproduces itself, and runs the tests and every example in these pages.
 

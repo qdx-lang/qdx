@@ -14,6 +14,8 @@ Most numbers in the source are facts: instruction encodings, system call numbers
 | Most iterations in a sample | `auto_scale_iters` in `std/test/bench` | 100,000,000 | Stops the doubling for a body that takes no measurable time. The value has no reason recorded. | A real benchmark reaches it. |
 | Warm-up runs | `default_warmup_runs` in `std/test/bench` | 3 | No reason recorded. | The first timed samples of a run are slower than the rest. |
 | Timed samples | `default_timed_samples` in `std/test/bench` | 15 | No reason recorded. | The median moves between runs by more than a change being measured. |
+| Longest run of a fuzzer's check | `longest_run_ms` in `std/test/fuzz` | 10 s | Far above what one check needs. A part with many tries that takes longer is split, so slow checks still pass. | One try of a real fuzzer comes near it. |
+| Run of a fuzzer's check while an endless one is narrowed down | `short_run_ms` in `std/test/fuzz` | 1 s | With 10 s, shrinking one endless check took 76 s instead of 48 s. The result is run again with the full limit. | A check that ends is reported as endless. |
 | Passes of the axpy benchmark | `axpy_pass_count` in `bench/float_vectors` | 16 | The measured body first copies the `Vec` it updates in place, which counts 32 instructions an item, and 16 passes leave 2 of them in each item's count. | The loop itself costs so little that 2 instructions hide a change. |
 | Rounds of an A/B comparison | `bench_compare_rounds` in `compiler/test/bench` | 30 | No reason recorded. | The interval it gives is too wide to decide a comparison. |
 | Noisy timing | `format_timed_rows` in `compiler/test/bench` | IQR above 5% of the median | No reason recorded. | Results flagged as noisy are steady between runs, or the other way round. |

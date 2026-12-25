@@ -1,0 +1,201 @@
+const part_argument: string = "--fuzz-part"
+
+const check_argument: string = "--fuzz-check"
+
+const repeat_argument: string = "--repeat"
+
+const seed_argument: string = "--seed"
+
+const tries_argument: string = "--tries"
+
+const default_seed: i64 = 1
+
+const longest_run_ms: i64 = 10_000
+
+const short_run_ms: i64 = 1_000
+
+const status_untrue: i64 = 3
+
+#[derive(Equal, Show, Report)]
+union Ending { Held(), Untrue(), Stopped(status: i64), TooLong() }
+
+record Failure { try_index: i64, ending: Ending }
+
+fn ending_of(self: WaitOutcome@std/os/exec) -> Ending {
+  match self {
+    Completed(status) => if status.is_success() { Held() } else if status.code() == status_untrue { Untrue() } else { Stopped(status: status.code()) },
+    TimedOut() | Interrupted() => TooLong()
+  }
+}
+test ending_of_tells_a_false_check_from_a_stop {
+  let ended: fn(i64) -> Ending = |code| Completed@std/os/exec(status: Exited@std/os/exec(code: code)).ending_of();
+  ended(0) == Held() and ended(status_untrue) == Untrue() and ended(1) == Stopped(status: 1) and TimedOut@std/os/exec().ending_of() == TooLong()
+}
+
+fn shown(self: Ending) -> string {
+  match self {
+    Held() => "the check held",
+    Untrue() => "the check is false",
+    Stopped(status) => "the program stopped with exit status " ++ status.to_text(),
+    TooLong() => "the check ran for more than " ++ (longest_run_ms / 1000).to_text() ++ " seconds"
+  }
+}
+test shown_says_how_a_try_ended {
+  Untrue().shown() == "the check is false" and Stopped(status: 1).shown() == "the program stopped with exit status 1"
+}
+
+fn limit_to_narrow(self: Ending) -> i64 { if self == TooLong() { short_run_ms } else { longest_run_ms } }
+test limit_to_narrow_is_short_for_a_check_that_does_not_end {
+  TooLong().limit_to_narrow() < Untrue().limit_to_narrow()
+}
+
+fn choices_text(self: Vec[u64]) -> string { self.map(|c| c.to_text()).to_list().join(",") }
+test choices_text_puts_commas_between_choices {
+  [3, 0, 12].to_vec().choices_text() == "3,0,12" and [].to_vec().choices_text() == ""
+}
+
+fn or_nothing_made(self: string) -> string { if self == "" { "''" } else { self } }
+test or_nothing_made_writes_no_choices_as_an_empty_argument { "".or_nothing_made() == "''" and "1,2".or_nothing_made() == "1,2" }
+
+fn read_choices(self: string) -> Vec[u64] {
+  if self == "" { [].to_vec() } else {
+    self.split(",").map(|part| match part.parse[u64]() {
+      Ok(value) => value,
+      Err(_) => panic("'{}' is not a choice of a fuzzer", part)
+    }).to_vec()
+  }
+}
+test read_choices_reads_what_choices_text_writes {
+  "3,0,12".read_choices() == [3, 0, 12].to_vec() and "".read_choices() == [].to_vec()
+}
+test read_choices_refuses_other_text stops "'x' is not a choice of a fuzzer" { "3,x".read_choices() }
+
+fn value_after(self: List[string], flag: string) -> Option[string] {
+  match self {
+    Nil() => None(),
+    Cons(head, tail) => if head == flag { tail.first_where(|_| true) } else { tail.value_after(flag) }
+  }
+}
+test value_after_gives_what_follows_a_flag {
+  ["--seed", "7"].value_after("--seed") == Some(value: "7") and ["--seed"].value_after("--seed") == None() and [].value_after("--seed") == None()
+}
+
+fn whole_number(self: string) -> i64 {
+  match self.parse[i64]() {
+    Ok(value) => value,
+    Err(_) => panic("a fuzzer needs a whole number but was given '{}'", self)
+  }
+}
+test whole_number_reads_a_number { "42".whole_number() == 42 }
+test whole_number_refuses_other_text stops "a fuzzer needs a whole number but was given 'x'" { "x".whole_number() }
+
+fn run_self(arguments: List[string], input: string, errors: Stdio@std/os/exec, limit_ms: i64) -> Ending using (io) {
+  let command = {
+    let mut updated = image_command@std/os/exec(own_image@std/os/exec().unwrap(), arguments);
+    updated.directory = Some(value: ".");
+    updated.env_mode = InheritEnv@std/os/exec();
+    updated.stdin = Piped@std/os/exec();
+    updated.stdout = Null@std/os/exec();
+    updated.stderr = errors;
+    updated.timeout_ms = Some(value: limit_ms);
+    updated
+  };
+  let child = command.spawn().unwrap();
+  let to_child = child.stdin.unwrap();
+  let written = to_child.write(input.to_bytes());
+  to_child.close().unwrap();
+  let ended = child.wait_and_watch().unwrap().ending_of();
+  if ended == Held() { written.unwrap(); }
+  ended
+}
+
+fn first_failure(name: string, seed: i64, from: i64, count: i64, limit_ms: i64) -> Option[Failure] using (io) {
+  let part = [part_argument, name, seed.to_text(), from.to_text(), count.to_text()];
+  let ended = run_self(part, "", Null@std/os/exec(), limit_ms);
+  if ended == Held() { None() }
+  else if count == 1 {
+    let confirmed = if ended == TooLong() and limit_ms < longest_run_ms { run_self(part, "", Null@std/os/exec(), longest_run_ms) } else { ended };
+    if confirmed == Held() { None() } else { Some(value: Failure(try_index: from, ending: confirmed)) }
+  } else {
+    let half = count / 2;
+    let part_limit_ms = ended.limit_to_narrow();
+    match first_failure(name, seed, from, half, part_limit_ms) {
+      Some(found) => Some(value: found),
+      None() => first_failure(name, seed, from + half, count - half, part_limit_ms)
+    }
+  }
+}
+
+fn hold_in_part[T](seed: i64, from: i64, count: i64, make: fn(&mut Random) -> T, holds: fn(T) -> bool) -> bool {
+  let mut i = 0;
+  let mut held = true;
+  while held and i < count {
+    held = region { let mut random = random_of(seed, from + i); holds(make(&mut random)) };
+    i = i + 1;
+  }
+  held
+}
+test hold_in_part_is_false_when_one_try_is {
+  hold_in_part(1, 0, 50, |r| r.number(0, 9), |n| n < 10) and not hold_in_part(1, 0, 50, |r| r.number(0, 9), |n| n < 5)
+}
+
+fn finish_part(held: bool) -> never using (io) { exit@std/os(if held { 0 } else { status_untrue }) }
+
+fn made_from[T](choices: Vec[u64], make: fn(&mut Random) -> T) -> (T, Vec[u64]) {
+  let mut random = replaying(choices);
+  let made = make(&mut random);
+  (made, random.choices_made())
+}
+test made_from_gives_the_choices_that_were_used {
+  made_from([4, 9].to_vec(), |r| r.number(0, 5)) == (4, [4].to_vec())
+}
+
+fn check_again[T: Show](name: string, choices: Vec[u64], found_by: string, make: fn(&mut Random) -> T) -> i64 using (io) {
+  let (made, used) = made_from(choices, make);
+  print_error("{}\n  input: {}", name, made.show());
+  let ended = run_self([check_argument, name], used.choices_text(), Inherit@std/os/exec(), longest_run_ms);
+  print_error("  {}{}", ended.shown(), found_by);
+  print_error("  repeat it with {} {} {}", repeat_argument, used.choices_text().or_nothing_made(), name.quote());
+  if ended == Held() { 0 } else { status_failure }
+}
+
+fn search[T: Show](name: string, seed: i64, tries: i64, make: fn(&mut Random) -> T) -> i64 using (io) {
+  if tries < 1 { panic("a fuzzer needs at least one try") };
+  match first_failure(name, seed, 0, tries, longest_run_ms) {
+    None() => { print("{} held for {} tries from seed {}", name, tries, seed); 0 },
+    Some(failure) => {
+      let mut random = random_of(seed, failure.try_index);
+      make(&mut random);
+      let limit_ms = failure.ending.limit_to_narrow();
+      let first = random.choices_made();
+      let fails_with: fn(Vec[u64]) -> Option[Vec[u64]] = |tried| region {
+        let used = made_from(tried, make).1;
+        if run_self([check_argument, name], used.choices_text(), Null@std/os/exec(), limit_ms) == failure.ending { Some(value: used) } else { None() }
+      };
+      let simplest = simplest_failure(first, fails_with);
+      let still_fails = limit_ms == longest_run_ms
+        or run_self([check_argument, name], simplest.choices_text(), Null@std/os/exec(), longest_run_ms) == failure.ending;
+      check_again(name, if still_fails { simplest } else { first },
+        ", found by try " ++ failure.try_index.to_text() ++ " of seed " ++ seed.to_text(), make)
+    }
+  }
+}
+
+pub fn fuzz[T: Show](name: string, tries: i64, make: fn(&mut Random) -> T, holds: fn(T) -> bool) -> i64 using (io, arguments) {
+  let given = cli_args@std/test/bench/args().to_vec();
+  let mode = if given.len() == 0 { "" } else { given.at(0) };
+  let is_for_this = given.len() > 1 and given.at(1) == name;
+  if mode == part_argument {
+    if is_for_this { finish_part(hold_in_part(given.at(2).whole_number(), given.at(3).whole_number(), given.at(4).whole_number(), make, holds)) } else { 0 }
+  } else if mode == check_argument {
+    if is_for_this { finish_part(holds(made_from(read_stdin@std/os().unwrap().to_string().unwrap().read_choices(), make).0)) } else { 0 }
+  } else if mode == repeat_argument {
+    if given.len() < 2 { panic("'{}' needs the choices to repeat", repeat_argument) };
+    if given.len() > 2 and given.at(2) != name { print_error("{} was skipped", name); 0 }
+    else { check_again(name, given.at(1).read_choices(), "", make) }
+  } else {
+    let flags = given.to_list();
+    let number: fn(string, i64) -> i64 = |flag, otherwise| flags.value_after(flag).map(|text| text.whole_number()).unwrap_or(otherwise);
+    search(name, number(seed_argument, default_seed), number(tries_argument, tries), make)
+  }
+}
