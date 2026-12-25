@@ -43,15 +43,39 @@ pub fn crossed_before(self: List[Point], reads: List[Point]) -> bool {
   }
 }
 
-pub fn still_active(self: List[Active], start: i64, free: List[i64]) -> GotActives {
-  match self {
-    Nil() => GotActives(actives: [], free: free),
-    Cons(head, tail) => {
-      let rest = tail.still_active(start, free);
-      if head.end < start { GotActives(actives: rest.actives, free: Cons(head: head.number, tail: rest.free)) }
-      else { GotActives(actives: Cons(head: head, tail: rest.actives), free: rest.free) }
-    }
+fn holds(self: List[Active], number: i64) -> bool { self.any(|a| a.number == number) }
+
+fn is_shared(self: List[Active], number: i64) -> bool { self.filter(|a| a.number == number).len() > 1 }
+
+fn is_read_from(self: List[Point], place: Point) -> bool { self.any(|read| read.at > place.at and not place.arms.apart(read.arms)) }
+test is_read_from_leaves_out_reads_of_another_branch {
+  let here = Point(at: 5, arms: [ArmMark(switch: 1, arm: 0)]);
+  let other = Point(at: 9, arms: [ArmMark(switch: 1, arm: 1)]);
+  let joined = Point(at: 12, arms: []);
+  not [other].is_read_from(here) and [other, joined].is_read_from(here) and not [Point(at: 3, arms: [])].is_read_from(here)
+}
+
+fn takes_over(self: List[Active], hint: Option[i64], place: Point, reads: OrderedMap@std/collections/ordered_map[string, List[Point]], ahead: Lost, value_reads: List[Point]) -> Option[i64] {
+  match hint {
+    None() => None(),
+    Some(number) => if self.holds(number) and number.keeps_through(ahead, value_reads)
+      and self.all(|a| a.number != number or not reads.reads_of(a.name).is_read_from(place)) { Some(value: number) } else { None() }
   }
+}
+
+pub fn still_active(self: List[Active], start: i64, free: List[i64]) -> GotActives {
+  let left = self.filter(|a| a.end >= start);
+  let mut now_free = free;
+  for gone in self.filter(|a| a.end < start).reverse() {
+    if not left.holds(gone.number) and not now_free.contains(gone.number) { now_free = Cons(head: gone.number, tail: now_free); }
+  }
+  GotActives(actives: left, free: now_free)
+}
+test still_active_frees_a_shared_register_only_when_nothing_holds_it {
+  let first = Active(end: 9, number: 3, name: "a");
+  let second = Active(end: 4, number: 3, name: "b");
+  [first, second].still_active(5, [1]).free == [1] and [second, first].still_active(5, [1]).free == [1]
+    and [first, second].still_active(10, [1]).free == [3, 1]
 }
 
 pub record GotActives { actives: List[Active], free: List[i64] }
@@ -107,7 +131,7 @@ pub fn latest_ending(self: List[Active], beyond: i64, ahead: Lost, reads: List[P
 pub fn without_active(self: List[Active], gone: Active) -> List[Active] {
   match self {
     Nil() => [],
-    Cons(head, tail) => if head.number == gone.number { tail } else { Cons(head: head, tail: tail.without_active(gone)) }
+    Cons(head, tail) => if head.number == gone.number and head.name == gone.name { tail } else { Cons(head: head, tail: tail.without_active(gone)) }
   }
 }
 
@@ -245,11 +269,16 @@ pub fn assign(self: List[Defined], ends: OrderedMap@std/collections/ordered_map[
       let crossed = ahead.all.first_before(end) and ahead.all.crossed_before(value_reads);
       if crossed or twice.contains(head.name) { tail.assign(ends, reads, ahead, now.actives, now.free, done, twice, hints) }
       else {
-        match now.free.prefer_from(hints.hint_for(head.name, Span(start: head.at, end: end), done), hints.wanted, Span(start: head.at, end: end), ahead, value_reads) {
+        let hint = hints.hint_for(head.name, Span(start: head.at, end: end), done);
+        let taken = match now.actives.takes_over(hint, Point(at: head.at, arms: head.arms), reads, ahead, value_reads) {
+          Some(number) => Some(value: Chosen(number: number, rest: now.free)),
+          None() => now.free.prefer_from(hint, hints.wanted, Span(start: head.at, end: end), ahead, value_reads)
+        };
+        match taken {
           Some(c) => tail.assign(ends, reads, ahead,
             Cons(head: Active(end: end, number: c.number, name: head.name), tail: now.actives), c.rest,
             Placing(registers: done.registers.with_entry(head.name, c.number), evicted: done.evicted), twice, hints),
-          None() => match now.actives.latest_ending(end, ahead, value_reads) {
+          None() => match now.actives.filter(|a| not now.actives.is_shared(a.number)).latest_ending(end, ahead, value_reads) {
             None() => tail.assign(ends, reads, ahead, now.actives, now.free, done, twice, hints),
             Some(longest) => tail.assign(ends, reads, ahead,
               Cons(head: Active(end: end, number: longest.number, name: head.name), tail: now.actives.without_active(longest)),

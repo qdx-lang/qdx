@@ -159,15 +159,16 @@ Two costs stay until `B2`. A loop inside a loop is a call, which takes the outer
 | Lines | 1,532 to 1,440 | 890 to 843 |
 | Functions with 8 or more parameters | 1 to 1 | 10 to none, and the most is 7 where it was 13 |
 | Result | The compiler makes the same bytes | The same output for 36 searches |
-| Cost | The same time and memory | From 2.6% less to 3.8% more instructions in 12 searches |
+| Cost | The same time and memory | From 3.8% less to 3.7% more instructions in 12 searches |
 
-It found three costs, and none was in the loops as written.
+It found four costs, and none was in the loops as written.
 
 - **What follows a loop asked again how the loop had ended.** A loop left early now takes the rest of its function along.
 - **A function ending in an `if` or a `match` that changes a `let mut` handed the change out,** though nothing read it. This was older than loops.
 - **One small step after a nested `break` was guarded by a mark.** It is now written on both paths.
+- **A value kept its register for a read in a branch that could no longer be reached.** Every counting loop copied registers for it. A new value now takes that register over, which also sped up maps and JSON.
 
-Before these, one search cost 9% more. What is left in `grep` comes from two searches that became one, from work moved into the functions that need it, and from short loops followed by a call.
+Before these, one search cost 9% more. What is left in `grep` comes from two searches that became one, from the loop that prints context, and from a mark that is asked about again after a `break`. It stays for now, because the ownership layout and LIR replace the code it would be tuned against.
 
 ## The options that were weighed
 
