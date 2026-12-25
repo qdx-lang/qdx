@@ -1,6 +1,6 @@
 # Tests (`T3`, `T4`)
 
-Status: open. Tests, their reports, `qdx test`, cached results, mutation runs and static coverage are built and documented in `docs/content/language/tests.md`, `docs/content/library/testing.md`, `docs/content/tools/commands.md` and `docs/content/internals/`, with the reasons in `docs/content/internals/reasons.md`. What is left is tests in traits and impls, cases for every project, and generated inputs.
+Status: open. Tests, their reports, `qdx test`, cached results, mutation runs and static coverage are built and documented in `docs/content/language/tests.md`, `docs/content/library/testing.md`, `docs/content/tools/commands.md` and `docs/content/internals/`, with the reasons in `docs/content/internals/reasons.md`. What is left is cases for every project, and generated inputs.
 
 ## Unit tests and cases (`T4`)
 
@@ -15,7 +15,7 @@ A unit test calls a function and claims something about its value. A case runs a
 | Command | `qdx test` | `qdx test --cases` |
 
 - **A unit test already has no permission**, so one that reaches a file, an argument or memory addresses is refused. A test that never ends and a test that runs out of memory still depend on the computer, and need a limit that is the same everywhere.
-- **A test can follow a function of a `trait` or an `impl`**, as it follows any other function. Today it is refused with "expected 'fn' but found name 'test'". The function is its subject, and a test of a default body calls it on a type that takes the body.
+- **A test can follow a function of a `trait` or an `impl`**, and calls it on a type that uses that body. (Built.)
 - **`cases/` stands beside `src/`** in every project, with the manifest of `manifest.md`. It holds only `.case` files, in directories, and `src/` holds none.
 - **A case uses the project from outside**, as `@engine/physics`, so it reaches only what is `pub`.
 - **The format is the one of `tasks/cases`**, and one runner serves this repository and every other project.
@@ -35,7 +35,7 @@ Seeded generated inputs with shrinking, in the style of Hypothesis and determini
 
 ## Order of work
 
-1. Tests after the functions of a `trait` or an `impl`.
+1. Tests after the functions of a `trait` or an `impl`. (Built.)
 2. `cases/` and `qdx test --cases`, in step 2 of the order of work in `manifest.md`.
 3. Generated inputs, once `E1` settles the engine's seeded generator.
 

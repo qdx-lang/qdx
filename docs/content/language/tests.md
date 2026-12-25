@@ -27,6 +27,33 @@ fn main() -> i64 { round_score(1, 2) }
 - **The subject:** the body must call its subject, and the claim must use that call's result, directly or through `let`s. A test that checks only the library or the language is refused.
 - **Capabilities:** a test is given no [capability]({{< relref "/language/ambients" >}}), so one that reaches `print`, a file, another program, `arg` or `arg_count` is refused, and its result never depends on the command line.
 
+A test can also follow a function of an `impl`, or a default body of a `trait`.
+
+```qdx
+trait Sized {
+  fn size(self) -> i64 { 1 }
+  test size_is_one_by_default { Dot().size() == 1 }
+}
+
+#[derive(Sized)]
+record Dot {}
+
+record Line { length: i64 }
+
+impl Sized for Line {
+  fn size(self: Line) -> i64 { self.length }
+  test size_of_a_line_is_its_length { Line(length: 4).size() == 4 }
+}
+
+fn main() -> i64 { Line(length: 4).size() }
+```
+
+```status
+4
+```
+
+Such a test calls the function on a type that uses the body it follows. The first test above needs a type that takes the default body, and the second needs a `Line`. Only then does a mistake in that body make the test fail. A function of a `trait` without a body has no tests there, since each `impl` writes its own.
+
 A test that checks that its subject stops the program writes `stops` and the message, the text after `error:` in what the program writes:
 
 ```text

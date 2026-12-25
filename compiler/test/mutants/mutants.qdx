@@ -398,24 +398,23 @@ impl MutantApplied for Expr@compiler/check/checked {
   }
 }
 
-fn is_target_func(self: Func@compiler/check/checked, target_name: string) -> bool {
-  not self.name.has_address@compiler/source() and self.name.bare_name@compiler/source() == target_name
-    and not self.name.contains("@std/test")
+fn is_target_func(self: Func@compiler/check/checked, targets: List[string]) -> bool {
+  targets.any(|name| self.name == name or self.name.starts_with(name ++ "["))
 }
 
-fn find_target_func(self: List[Func@compiler/check/checked], target_name: string) -> Option[Func@compiler/check/checked] {
-  self.first_where(|f| f.is_target_func(target_name))
+fn find_target_func(self: List[Func@compiler/check/checked], targets: List[string]) -> Option[Func@compiler/check/checked] {
+  self.first_where(|f| f.is_target_func(targets))
 }
 
-fn apply_mutant_to_funcs(self: List[Func@compiler/check/checked], target_name: string,
+fn apply_mutant_to_funcs(self: List[Func@compiler/check/checked], targets: List[string],
   spec: MutantSpec) -> List[Func@compiler/check/checked] {
   match self {
     Nil() => [],
     Cons(head, tail) => {
-      let updated = if head.is_target_func(target_name) {
+      let updated = if head.is_target_func(targets) {
         let mut updated = head; updated.body = head.body.apply(0, spec.site, spec.variant).value; updated
       } else { head };
-      Cons(head: updated, tail: tail.apply_mutant_to_funcs(target_name, spec))
+      Cons(head: updated, tail: tail.apply_mutant_to_funcs(targets, spec))
     }
   }
 }
@@ -542,14 +541,14 @@ fn tce_image_hash(checked: Program@compiler/check/checked, all_test_fns: Map[str
 
 fn eval_mutants(checked: Program@compiler/check/checked, base_hashes: FunctionHashes@compiler/check/hash,
   base_finished: OrderedMap@std/collections/ordered_map[string, bytes], all_test_fns: Map[string, bool], subject_keep: Map[string, bool], base_tce_hash: bytes,
-  target_name: string, tests: List[CheckedTest@compiler/check/checked], specs: List[MutantSpec], base: string,
+  targets: List[string], tests: List[CheckedTest@compiler/check/checked], specs: List[MutantSpec], base: string,
   rcache: ResultsCache@compiler/test/cache, mcache: ResultsCache@compiler/test/cache, no_cache: bool,
   so_far: MutantTally) -> MutantTally {
   match specs {
     Nil() => so_far,
     Cons(head, tail) => {
       let ev = region {
-        let mutated = { let mut updated = checked; updated.funcs = checked.funcs.apply_mutant_to_funcs(target_name, head); updated };
+        let mutated = { let mut updated = checked; updated.funcs = checked.funcs.apply_mutant_to_funcs(targets, head); updated };
         let finished = mutated.hash_finished@compiler/check/hash();
         let hashes = mutated.with_changes@compiler/check/hash(base_finished, finished).hash_functions@compiler/check/hash();
         let cc = check_mutant_caches(tests, finished, rcache, mcache, no_cache);
@@ -588,35 +587,35 @@ fn eval_mutants(checked: Program@compiler/check/checked, base_hashes: FunctionHa
         }
       };
       eval_mutants(checked, base_hashes, base_finished, all_test_fns, subject_keep, base_tce_hash,
-        target_name, tests, tail, base, rcache, mcache, no_cache, next)
+        targets, tests, tail, base, rcache, mcache, no_cache, next)
     }
   }
 }
 
-fn unique_subjects(self: List[CheckedTest@compiler/check/checked], seen: List[string]) -> List[string] {
+fn functions_tested(self: List[CheckedTest@compiler/check/checked], seen: List[List[string]]) -> List[List[string]] {
   match self {
     Nil() => seen.reverse(),
     Cons(head, tail) =>
-      if seen.contains(head.subject) { tail.unique_subjects(seen) }
-      else { tail.unique_subjects(Cons(head: head.subject, tail: seen)) }
+      if seen.contains(head.checks) { tail.functions_tested(seen) }
+      else { tail.functions_tested(Cons(head: head.checks, tail: seen)) }
   }
 }
 
 fn eval_mutants_for_subjects(checked: Program@compiler/check/checked, base_hashes: FunctionHashes@compiler/check/hash,
-  base_finished: OrderedMap@std/collections/ordered_map[string, bytes], all_test_fns: Map[string, bool], subjects: List[string], base: string, rcache: ResultsCache@compiler/test/cache,
+  base_finished: OrderedMap@std/collections/ordered_map[string, bytes], all_test_fns: Map[string, bool], tested: List[List[string]], base: string, rcache: ResultsCache@compiler/test/cache,
   mcache: ResultsCache@compiler/test/cache, no_cache: bool, so_far: MutantTally) -> MutantTally {
-  match subjects {
+  match tested {
     Nil() => so_far,
-    Cons(fn_name, tail) => {
-      let next = match checked.funcs.find_target_func(fn_name) {
+    Cons(targets, tail) => {
+      let next = match checked.funcs.find_target_func(targets) {
         None() => so_far,
         Some(target) => {
-          let tests = checked.tests.subject_tests(fn_name);
+          let tests = checked.tests.filter(|t| t.checks == targets);
           let subject_keep = tests.test_fn_names_set@compiler/test/run(empty_map());
           let base_tce_hash = tce_image_hash(checked, all_test_fns, subject_keep, base_hashes);
           let specs = target.body.collect_in([], CollectedMutants(next_site: 0, items: [])).items.reverse();
           eval_mutants(checked, base_hashes, base_finished, all_test_fns, subject_keep, base_tce_hash,
-            fn_name, tests, specs, base, rcache, mcache, no_cache, so_far)
+            targets, tests, specs, base, rcache, mcache, no_cache, so_far)
         }
       };
       eval_mutants_for_subjects(checked, base_hashes, base_finished, all_test_fns, tail, base, rcache, mcache, no_cache, next)
@@ -635,14 +634,7 @@ pub fn run_mutants_command(program: string, fn_name: string, no_cache: bool) -> 
         0
       } else { panic("no tests for function '{}' in {}", fn_name, program) },
     Cons(..) => {
-      let subjects = if fn_name.len() == 0 {
-        tests.unique_subjects([])
-      } else {
-        match stage.checked.funcs.find_target_func(fn_name) {
-          None() => panic("no function named '{}' in {}", fn_name, program),
-          Some(_) => [fn_name]
-        }
-      };
+      let tested = tests.functions_tested([]);
       let rcache = if no_cache {
         empty_results_cache@compiler/test/cache()
       } else { load_results_cache@compiler/test/cache() };
@@ -671,7 +663,7 @@ pub fn run_mutants_command(program: string, fn_name: string, no_cache: bool) -> 
       } else {
         let mcache = if no_cache { rcache } else { load_mutants_cache@compiler/test/cache() };
         let final_rcache = if no_cache { rcache } else { load_results_cache@compiler/test/cache() };
-        let res = eval_mutants_for_subjects(stage.checked, stage.hashes, finished, all_test_fns, subjects, base,
+        let res = eval_mutants_for_subjects(stage.checked, stage.hashes, finished, all_test_fns, tested, base,
           final_rcache, mcache, no_cache, MutantTally(killed: 0, survived: 0, passed_keys: [], killed_keys: []));
         if not no_cache {
           final_rcache.save_results_cache(res.passed_keys);

@@ -6,9 +6,9 @@ pub fn no_scan() -> Scan {
   Scan(calls_subject: false, names: [], callees: [], expect_at: None())
 }
 
-fn with_call(self: Scan, subject: string, name: string) -> Scan {
+fn with_call(self: Scan, is_subject: bool, name: string) -> Scan {
   let mut updated = self;
-  updated.calls_subject = self.calls_subject or name == subject;
+  updated.calls_subject = self.calls_subject or is_subject;
   updated.callees = if self.callees.contains(name) { self.callees } else { Cons(head: name, tail: self.callees) };
   updated
 }
@@ -22,13 +22,13 @@ fn with_builtin(self: Scan, at: Pos@compiler/source, which: MachineOp@compiler/c
   else { self }
 }
 
-pub fn scan_all(self: Expr@compiler/check/checked, subject: string, s: Scan) -> Scan {
+pub fn scan_all(self: Expr@compiler/check/checked, is_subject: fn(string, List[Ty@compiler/source]) -> bool, s: Scan) -> Scan {
   match self.kind {
     KVar(name) => s.with_name(name),
-    KCall(name, type_args, args) => args.fold_parts[Expr@compiler/check/checked](s.with_call(subject, name), |found, e| e.scan_all(subject, found)),
-    KFn(name, _, _, captures) => captures.fold_parts[Expr@compiler/check/checked](s.with_name(name).with_call(subject, name), |found, e| e.scan_all(subject, found)),
-    KBuiltin(which, args) => args.fold_parts[Expr@compiler/check/checked](s.with_builtin(self.at, which), |found, e| e.scan_all(subject, found)),
-    others => self.kind.fold_parts[Expr@compiler/check/checked](s, |found, e| e.scan_all(subject, found))
+    KCall(name, type_args, args) => args.fold_parts[Expr@compiler/check/checked](s.with_call(is_subject(name, type_args), name), |found, e| e.scan_all(is_subject, found)),
+    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](s.with_name(name).with_call(is_subject(name, type_args), name), |found, e| e.scan_all(is_subject, found)),
+    KBuiltin(which, args) => args.fold_parts[Expr@compiler/check/checked](s.with_builtin(self.at, which), |found, e| e.scan_all(is_subject, found)),
+    others => self.kind.fold_parts[Expr@compiler/check/checked](s, |found, e| e.scan_all(is_subject, found))
   }
 }
 
@@ -39,18 +39,18 @@ fn shares_a_name(self: List[string], wanted: List[string]) -> bool {
   }
 }
 
-fn depends_on_subject(self: Expr@compiler/check/checked, subject: string, carriers: List[string]) -> bool {
-  let s = self.scan_all(subject, no_scan());
+fn depends_on_subject(self: Expr@compiler/check/checked, is_subject: fn(string, List[Ty@compiler/source]) -> bool, carriers: List[string]) -> bool {
+  let s = self.scan_all(is_subject, no_scan());
   s.calls_subject or s.names.shares_a_name(carriers)
 }
 
-fn subject_carriers(self: List[Stmt@compiler/check/checked], subject: string, carriers: List[string])
+fn subject_carriers(self: List[Stmt@compiler/check/checked], is_subject: fn(string, List[Ty@compiler/source]) -> bool, carriers: List[string])
   -> List[string] {
   match self {
     Nil() => carriers,
-    Cons(head, tail) => tail.subject_carriers(subject, match head {
+    Cons(head, tail) => tail.subject_carriers(is_subject, match head {
       SBind(name, value) =>
-        if value.depends_on_subject(subject, carriers) { Cons(head: name, tail: carriers) }
+        if value.depends_on_subject(is_subject, carriers) { Cons(head: name, tail: carriers) }
         else { carriers },
       SRun(value) => carriers
     })
@@ -95,7 +95,39 @@ fn claim_shape(self: Expr@compiler/source, parts: i64) -> i64 {
   }
 }
 
-fn check_test_body(self: Func@compiler/source, t: TestOf@compiler/source, body: Block@compiler/check/checked,
+fn calls_impl_at(self: Context@compiler/check/context, t: TestOf@compiler/source, owner: Pos@compiler/source, name: string, types: List[Ty@compiler/source]) -> bool {
+  let subject = t.subject.bare_name@compiler/source();
+  let trait = match self.find_signature(name) {
+    None() => None(),
+    Some(sig) => match sig.constraints.trait_on_self@compiler/check/context() {
+      None() => None(),
+      Some(own) => self.find_trait_decl@compiler/check/impls(own)
+    }
+  };
+  match trait {
+    None() => false,
+    Some(decl) => match types {
+      Nil() => false,
+      Cons(own, args) => if name.bare_name@compiler/source() != subject or not decl.funcs.any(|f| f.name == name) { false } else {
+        let given = decl.params.map(|p| p.name).bindings_of@compiler/source(args);
+        let inputs = decl.params.filter(|p| not p.output).map(|p| given.value_of(p.name).unwrap());
+        match self.impl_for(decl.name, own, inputs) {
+          None() => false,
+          Some(i) => i.at == owner or (decl.at == owner and i.funcs.any(|part| part.written == subject and part.is_default))
+        }
+      }
+    }
+  }
+}
+
+fn finds_subject(self: Context@compiler/check/context, t: TestOf@compiler/source) -> fn(string, List[Ty@compiler/source]) -> bool {
+  match t.owner {
+    None() => |name, _| name == t.subject,
+    Some(owner) => |name, types| self.calls_impl_at(t, owner, name, types)
+  }
+}
+
+fn check_test_body(self: Func@compiler/source, ctx: Context@compiler/check/context, t: TestOf@compiler/source, body: Block@compiler/check/checked,
   body_type: Ty@compiler/source) -> i64 {
   let test_name = self.name.bare_name@compiler/source();
   let subject_name = t.subject.bare_name@compiler/source();
@@ -109,7 +141,8 @@ fn check_test_body(self: Func@compiler/source, t: TestOf@compiler/source, body: 
     },
     Some(message) => 0
   };
-  let all = body.fold_parts[Expr@compiler/check/checked](no_scan(), |found, e| e.scan_all(t.subject, found));
+  let is_subject = ctx.finds_subject(t);
+  let all = body.fold_parts[Expr@compiler/check/checked](no_scan(), |found, e| e.scan_all(is_subject, found));
   match all.expect_at {
     Some(at) => fail@compiler/report(at,
       "a test's claim is its value. Write the condition as the claim, not inside 'expect'"),
@@ -117,9 +150,8 @@ fn check_test_body(self: Func@compiler/source, t: TestOf@compiler/source, body: 
   };
   if not all.calls_subject {
     fail@compiler/report(self.at, "test '" ++ test_name ++ "' does not call '" ++ subject_name
-      ++ "', the function it belongs to")
-  } else if not body.result.depends_on_subject(t.subject,
-    body.stmts.subject_carriers(t.subject, [])) {
+      ++ if t.owner == None() { "', the function it belongs to" } else { "' on a type that uses the body it follows" })
+  } else if not body.result.depends_on_subject(is_subject, body.stmts.subject_carriers(is_subject, [])) {
     fail@compiler/report(self.body.result.at, "the claim of test '" ++ test_name
       ++ "' does not use the result of '" ++ subject_name ++ "'")
   } else { 0 }

@@ -34,6 +34,52 @@ test 'doubles' does not call 'double', the function it belongs to
 
 A test checks its function, so its body calls it. A test that checks only the library or the language has no place in the program. If the test belongs to another function, move it under that one.
 
+## test ... does not call ... on a type that uses the body it follows
+
+```qdx
+trait Sized { fn size(self) -> i64 }
+
+record Dot { x: i64 }
+
+record Line { x: i64 }
+
+impl Sized for Dot { fn size(self: Dot) -> i64 { 1 } }
+
+impl Sized for Line {
+  fn size(self: Line) -> i64 { self.x }
+  test size_is_one { Dot(x: 3).size() == 1 }
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+test 'size_is_one' does not call 'size' on a type that uses the body it follows
+```
+
+The call goes to the `impl` for `Dot`, so a mistake in the one for `Line` would not make this test fail. Call the function on a type of the `impl` the test stands in, here `Line(x: 3).size() == 3`. A test of a default body in a `trait` calls it on a type whose `impl` leaves the function out.
+
+## ... has no body here, so its tests follow it in the impls
+
+```qdx
+trait Sized {
+  fn size(self) -> i64
+  test size_is_x { Line(x: 3).size() == 3 }
+}
+
+record Line { x: i64 }
+
+impl Sized for Line { fn size(self: Line) -> i64 { self.x } }
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'size' has no body here, so its tests follow it in the impls
+```
+
+Move the test into the `impl`, under the body it checks.
+
 ## the claim of test ... does not use the result of ...
 
 ```qdx

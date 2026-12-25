@@ -33,7 +33,7 @@ extern-fn   = [ "pub" ] "fn" ( name | type-name ) "(" [ typed-names ] ")" [ "->"
 notes       = { "#[" note-item { "," note-item } "]" } ;
 note-item   = name [ "=" expression ] | "derive" "(" type-reference { "," type-reference } ")" ;
 trait       = "trait" type-name ( [ ":" traits ] "{" { trait-function } "}" | "=" type { "|" type } ) ;
-trait-function = [ "const" ] "fn" name [ fn-type-params ] "(" [ trait-params ] ")" "->" type [ using ] [ block ] ;
+trait-function = [ "const" ] "fn" name [ fn-type-params ] "(" [ trait-params ] ")" "->" type [ using ] [ block { test } ] ;
 trait-params   = ( "self" | param ) { "," param } ;
 impl        = "impl" [ fn-type-params ] type-reference "for" type "{" { function } "}" ;
 address     = "@" segment { "/" segment } ;
