@@ -116,23 +116,17 @@ fn with_active_binds(self: Map[string, bool], bindings: List[AmbientBind@compile
   }
 }
 
-fn has_set(self) -> bool derived {
-  self.fold_fields(false, |seen, field| {
-    if seen { seen } else if type_holds[field.type, Expr@compiler/check/checked]() { field.value.has_set() } else { seen }
-  })
-}
-
 fn has_set(self: Expr@compiler/check/checked) -> bool {
   match self.kind {
     KSet(..) | KMutArg(..) => true,
-    others => derived self.has_set()
+    others => self.kind.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_set())
   }
 }
 
 fn any_func_has_set(funcs: List[Func@compiler/check/checked]) -> bool {
   match funcs {
     Nil() => false,
-    Cons(head, tail) => head.body.has_set() or any_func_has_set(tail)
+    Cons(head, tail) => head.body.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_set()) or any_func_has_set(tail)
   }
 }
 
@@ -153,12 +147,6 @@ fn runtime_ambs(ambs: List[string], types: Map[string, Ty@compiler/source]) -> L
   }
 }
 
-fn scan_ambs(self, active: Map[string, bool], info: AmbInfo, acc: AmbSets) -> AmbSets derived {
-  self.fold_fields(acc, |s, field| {
-    if type_holds[field.type, Expr@compiler/check/checked]() { field.value.scan_ambs(active, info, s) } else { s }
-  })
-}
-
 fn scan_ambs(self: Expr@compiler/check/checked, active: Map[string, bool], info: AmbInfo, acc: AmbSets) -> AmbSets {
   match self.kind {
     KAmbient(name) =>
@@ -176,11 +164,12 @@ fn scan_ambs(self: Expr@compiler/check/checked, active: Map[string, bool], info:
         AmbSets(reads: acc.reads.with_unique_ambient(name), muts: acc.muts.with_unique_ambient(name), has_syntax: true)
       } else { let mut updated = acc; updated.has_syntax = true; updated },
     KWith(bindings, body) => {
-      let after_vals = bindings.scan_ambs(active, info, { let mut updated = acc; updated.has_syntax = true; updated });
-      body.scan_ambs(active.with_active_binds(bindings), info, after_vals)
+      let after_vals = bindings.fold_parts[Expr@compiler/check/checked]({ let mut updated = acc; updated.has_syntax = true; updated }, |s, e| e.scan_ambs(active, info, s));
+      let inside = active.with_active_binds(bindings);
+      body.fold_parts[Expr@compiler/check/checked](after_vals, |s, e| e.scan_ambs(inside, info, s))
     },
     KCall(name, type_args, args) => {
-      let after_args = args.scan_ambs(active, info, acc);
+      let after_args = args.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.scan_ambs(active, info, s));
       let label = name.instance_label@compiler/source(type_args);
       let rs = info.reads.value_of(label).unwrap_or([]);
       let ms = info.muts.value_of(label).unwrap_or([]);
@@ -192,11 +181,11 @@ fn scan_ambs(self: Expr@compiler/check/checked, active: Map[string, bool], info:
       }
     },
     KFn(name, type_args, _, captures) => {
-      let after_caps = captures.scan_ambs(active, info, acc);
+      let after_caps = captures.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.scan_ambs(active, info, s));
       let rs = info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]);
       { let mut updated = after_caps; updated.reads = after_caps.reads.merge_ambients(rs, active); updated }
     },
-    others => derived self.scan_ambs(active, info, acc)
+    others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.scan_ambs(active, info, s))
   }
 }
 
@@ -208,7 +197,7 @@ fn infer_amb_round(funcs: List[Func@compiler/check/checked], info: AmbInfo, chan
     Cons(head, tail) => {
       let prev_r = info.reads.value_of(head.name).unwrap_or([]);
       let prev_m = info.muts.value_of(head.name).unwrap_or([]);
-      let now = head.body.scan_ambs(empty_map(), info, AmbSets(reads: prev_r, muts: prev_m, has_syntax: info.has_syntax));
+      let now = head.body.fold_parts[Expr@compiler/check/checked](AmbSets(reads: prev_r, muts: prev_m, has_syntax: info.has_syntax), |s, e| e.scan_ambs(empty_map(), info, s));
       let grew = now.reads.len() != prev_r.len() or now.muts.len() != prev_m.len();
       let next_info = if grew {
         AmbInfo(reads: info.reads.with_entry(head.name, now.reads),
@@ -433,20 +422,14 @@ fn func_ret_table(funcs: List[Func@compiler/check/checked], acc: Map[string, Ty@
   }
 }
 
-fn mut_keys(self, info: AmbInfo, acc: List[string]) -> List[string] derived {
-  self.fold_fields(acc, |s, field| {
-    if type_holds[field.type, Expr@compiler/check/checked]() { field.value.mut_keys(info, s) } else { s }
-  })
-}
-
 fn mut_keys(self: Expr@compiler/check/checked, info: AmbInfo, acc: List[string]) -> List[string] {
   match self.kind {
     KSet(name, is_ambient, value) => value.mut_keys(info, acc.with_unique_ambient(if is_ambient { amb_key(name) } else { name })),
     KMutArg(name, is_ambient, _) => acc.with_unique_ambient(if is_ambient { amb_key(name) } else { name }),
-    KWith(bindings, body) => body.mut_keys(info, amb_keys_of(bind_raw_names(bindings), bindings.mut_keys(info, acc))),
+    KWith(bindings, body) => body.fold_parts[Expr@compiler/check/checked](amb_keys_of(bind_raw_names(bindings), bindings.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.mut_keys(info, s))), |s, e| e.mut_keys(info, s)),
     KCall(name, type_args, args) =>
-      amb_keys_of(info.muts.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), args.mut_keys(info, acc)),
-    others => derived self.mut_keys(info, acc)
+      amb_keys_of(info.muts.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), args.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.mut_keys(info, s))),
+    others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.mut_keys(info, s))
   }
 }
 
@@ -1082,7 +1065,7 @@ fn lower_amb_funcs(self: AmbLowerCtx, funcs: List[Func@compiler/check/checked]) 
       let rs = runtime_ambs(self.info.reads.value_of(head.name).unwrap_or([]), self.types);
       let ms = runtime_ambs(self.info.muts.value_of(head.name).unwrap_or([]), self.types);
       let mut_params = head.mut_params();
-      let tracked = amb_keys_of(ms, head.body.mut_keys(self.info, mut_params.map(|p| p.key)));
+      let tracked = amb_keys_of(ms, head.body.fold_parts[Expr@compiler/check/checked](mut_params.map(|p| p.key), |s, e| e.mut_keys(self.info, s)));
       let local_muts = local_muts_set(tracked, empty_map());
       let fn_ctx = {
         let mut updated = self;

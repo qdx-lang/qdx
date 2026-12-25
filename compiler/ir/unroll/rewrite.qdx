@@ -215,7 +215,7 @@ fn unfold_call(self: Unrolling, sc: Scope, active: List[ActiveUnroll], done: Lis
         let bindings = f.params.param_bindings@compiler/ir/tree(args, suffix, [], empty_ordered_map@std/collections/ordered_map(), []);
         let body = f.body.rename@compiler/ir/tree(bindings.renames, suffix, true);
         let copy = Term@compiler/ir/tree(steps: bindings.steps ++ body.steps, result: body.result);
-        let inner = Scope(env: sc.env, escaped: copy.escape(sc.escaped),
+        let inner = Scope(env: sc.env, escaped: copy.fold_parts[Value@compiler/ir/tree](sc.escaped, |s, v| v.escape(s)),
           rebound: copy.bound_twice(BindsSeen(seen: empty_ordered_map@std/collections/ordered_map(), twice: sc.rebound)).twice);
         unroll_unfolded = true;
         self.simplify_steps(inner, Cons(head: ActiveUnroll(label: label, size: size), tail: active), true, copy.steps, done, copy.result)
@@ -377,10 +377,6 @@ fn unroll_func(self: Unrolling, f: FuncCalls, params: OrderedMap@std/collections
   }
 }
 
-fn count_reads(self, counts: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] derived {
-  self.fold_fields(counts, |s, field| { if type_holds[field.type, Atom@compiler/ir/tree]() { field.value.count_reads(s) } else { s } })
-}
-
 fn count_reads(self: Atom@compiler/ir/tree, counts: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
   match self.var_name() {
     Some(name) => counts.with_entry(name, match counts.value_of(name) {
@@ -391,13 +387,9 @@ fn count_reads(self: Atom@compiler/ir/tree, counts: OrderedMap@std/collections/o
   }
 }
 
-fn keep_live(self, held: OrderedMap@std/collections/ordered_map[string, HeldValue]) -> self derived {
-  self.map_fields(|field| if type_holds[field.type, Term@compiler/ir/tree]() { field.value.keep_live(held) } else { field.value })
-}
-
 fn keep_live(self: Term@compiler/ir/tree, held: OrderedMap@std/collections/ordered_map[string, HeldValue]) -> Term@compiler/ir/tree {
-  let result = self.result.keep_live(held);
-  Term@compiler/ir/tree(steps: self.steps.reverse().keep_live_steps(held, result.names_read@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map()), []), result: result)
+  let result = self.result.map_parts[Term@compiler/ir/tree](|t| t.keep_live(held));
+  Term@compiler/ir/tree(steps: self.steps.reverse().keep_live_steps(held, result.names_read_in(empty_ordered_map@std/collections/ordered_map()), []), result: result)
 }
 
 fn keep_live_steps(self: List[Step@compiler/ir/tree], held: OrderedMap@std/collections/ordered_map[string, HeldValue],
@@ -408,30 +400,23 @@ fn keep_live_steps(self: List[Step@compiler/ir/tree], held: OrderedMap@std/colle
       StLet(name, made, bound) => match bound.find_held(held) {
         Some(waiting) => (if used.contains(name) { waiting.write_last_first(name) ++ tail } else { tail }).keep_live_steps(held, used, kept),
         None() => {
-          let inner = bound.keep_live(held);
+          let inner = bound.map_parts[Term@compiler/ir/tree](|t| t.keep_live(held));
           if inner.is_pure() and not used.contains(name) { tail.keep_live_steps(held, used, kept) }
           else {
-            tail.keep_live_steps(held, inner.names_read@compiler/ir/tree(used), Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: inner), tail: kept))
+            tail.keep_live_steps(held, inner.names_read_in(used), Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: inner), tail: kept))
           }
         }
       },
       StRun(ran) => {
-        let inner = ran.keep_live(held);
-        tail.keep_live_steps(held, inner.names_read@compiler/ir/tree(used), Cons(head: StRun@compiler/ir/tree(value: inner), tail: kept))
+        let inner = ran.map_parts[Term@compiler/ir/tree](|t| t.keep_live(held));
+        tail.keep_live_steps(held, inner.names_read_in(used), Cons(head: StRun@compiler/ir/tree(value: inner), tail: kept))
       },
       StFields(names, vectors, bound) => {
-        let inner = bound.keep_live(held);
-        tail.keep_live_steps(held, inner.names_read@compiler/ir/tree(used), Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: inner), tail: kept))
+        let inner = bound.map_parts[Term@compiler/ir/tree](|t| t.keep_live(held));
+        tail.keep_live_steps(held, inner.names_read_in(used), Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: inner), tail: kept))
       }
     }
   }
-}
-
-fn share_unmade(self, counts: OrderedMap@std/collections/ordered_map[string, i64]) -> self derived {
-  let rebuilt = self.map_fields_with(counts, |state, field| {
-    Part(value: if type_holds[field.type, Step@compiler/ir/tree]() { field.value.share_unmade(state) } else { field.value }, state: state)
-  });
-  rebuilt.value
 }
 
 fn share_unmade(self: Step@compiler/ir/tree, counts: OrderedMap@std/collections/ordered_map[string, i64]) -> Step@compiler/ir/tree {
@@ -440,14 +425,15 @@ fn share_unmade(self: Step@compiler/ir/tree, counts: OrderedMap@std/collections/
       made: made and match counts.value_of(name) {
         Some(reads) => reads <= 1,
         None() => true
-      }, value: bound.share_unmade(counts)),
-    others => derived self.share_unmade(counts)
+      }, value: bound.map_parts[Step@compiler/ir/tree](|s| s.share_unmade(counts))),
+    others => self.map_parts[Step@compiler/ir/tree](|s| s.share_unmade(counts))
   }
 }
 
 fn clean(self: Term@compiler/ir/tree, held: OrderedMap@std/collections/ordered_map[string, HeldValue]) -> Term@compiler/ir/tree {
   let live = self.keep_live(held);
-  live.share_unmade(live.count_reads(empty_ordered_map@std/collections/ordered_map()))
+  let counts = live.fold_parts[Atom@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |found, a| a.count_reads(found));
+  live.map_parts[Step@compiler/ir/tree](|s| s.share_unmade(counts))
 }
 
 record GotUnrolled { funcs: List[IrFunc@compiler/ir/tree], changed: bool }

@@ -113,10 +113,6 @@ fn has_any_below(self: CheckEnv, idx: string) -> bool {
   self.below.value_of(idx).unwrap_or([]) != []
 }
 
-fn fn_refs(self, refs: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] derived {
-  self.fold_fields(refs, |seen, field| { if type_holds[field.type, Atom@compiler/ir/tree]() { field.value.fn_refs(seen) } else { seen } })
-}
-
 fn fn_refs(self: Atom@compiler/ir/tree, refs: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   match self.kind {
     AFn(name) => refs.with_entry(name, true),
@@ -663,20 +659,12 @@ fn extract_invariant_lens(steps: List[Step@compiler/ir/tree], params: List[strin
   }
 }
 
-fn rename_self_calls(self, old_name: string, new_name: string, extra_args: List[Atom@compiler/ir/tree]) -> self derived {
-  let rebuilt = self.map_fields_with(old_name, |state, field| {
-    Part(value: if type_holds[field.type, Value@compiler/ir/tree]() { field.value.rename_self_calls(state, new_name, extra_args) }
-      else { field.value }, state: state)
-  });
-  rebuilt.value
-}
-
 fn rename_self_calls(self: Value@compiler/ir/tree, old_name: string, new_name: string, extra_args: List[Atom@compiler/ir/tree]) -> Value@compiler/ir/tree {
   match self.kind {
     VCall(name, targs, args) =>
       if name == old_name { let mut updated = self; updated.kind = VCall@compiler/ir/tree(name: new_name, type_args: targs, args: args ++ extra_args); updated }
       else { self },
-    others => derived self.rename_self_calls(old_name, new_name, extra_args)
+    others => self.map_parts[Value@compiler/ir/tree](|v| v.rename_self_calls(old_name, new_name, extra_args))
   }
 }
 
@@ -727,7 +715,7 @@ fn licm_func(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collections/ordere
         Cons(first, _) => {
           let inner_name = f.name ++ "$licm";
           let extra_atoms = hoist_atoms(hoisted);
-          let inner_body = Term@compiler/ir/tree(steps: kept, result: f.body.result).rename_self_calls(f.name, inner_name, extra_atoms);
+          let inner_body = Term@compiler/ir/tree(steps: kept, result: f.body.result).map_parts[Value@compiler/ir/tree](|v| v.rename_self_calls(f.name, inner_name, extra_atoms));
           let inner = IrFunc@compiler/ir/tree(name: inner_name,
             params: f.params ++ hoist_names(hoisted),
             param_ymm: f.param_ymm ++ hoist_ymms(hoisted),
@@ -748,7 +736,7 @@ fn optimize_funcs_p10a(funcs: List[IrFunc@compiler/ir/tree], root: string, fn_re
   ext_calls: OrderedMap@std/collections/ordered_map[string, CallArgInfo], fields: OrderedMap@std/collections/ordered_map[string, i64]) -> List[IrFunc@compiler/ir/tree] {
   match funcs {
     Nil() => [],
-    Cons(head, tail) => if not head.body.has_checked_work() { Cons(head: head, tail: optimize_funcs_p10a(tail, root, fn_refs, ext_calls, fields)) } else {
+    Cons(head, tail) => if not head.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.has_checked_work()) { Cons(head: head, tail: optimize_funcs_p10a(tail, root, fn_refs, ext_calls, fields)) } else {
       let once = head.names_bound_once();
       let nn = func_nonneg_params(head, once, head.params, 0, root, fn_refs, ext_calls, empty_ordered_map@std/collections/ordered_map());
       let checked_fn = { let mut changed = head; changed.body = head.body.eliminate_checks({ let mut updated = empty_check_env(); updated.nonneg = nn; updated.once = once; updated }); changed };
@@ -778,21 +766,15 @@ test is_checked_work_names_what_the_pass_can_change {
     and not MVec@compiler/check/builtins(op: VoPushedInPlace@compiler/check/builtins(elem: i64_t)).is_checked_work()
 }
 
-fn has_checked_work(self) -> bool derived {
-  self.fold_fields(false, |seen, field| {
-    if seen { seen } else if type_holds[field.type, Value@compiler/ir/tree]() { field.value.has_checked_work() } else { seen }
-  })
-}
-
 fn has_checked_work(self: Value@compiler/ir/tree) -> bool {
   match self.kind {
     VBuiltin(which, _) => which.is_checked_work(),
-    others => derived self.has_checked_work()
+    others => self.kind.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.has_checked_work())
   }
 }
 
 pub fn with_checks_and_licm(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
-  let fn_refs = self.program_funcs().fold(empty_ordered_map@std/collections/ordered_map(), |refs, f| f.body.fn_refs(refs));
+  let fn_refs = self.program_funcs().fold(empty_ordered_map@std/collections/ordered_map(), |refs, f| f.body.fold_parts[Atom@compiler/ir/tree](refs, |seen, a| a.fn_refs(seen)));
   let ext_calls = scan_all_ext_calls(self.program_funcs(), empty_ordered_map@std/collections/ordered_map());
   self.with_program_funcs(optimize_funcs_p10a(self.program_funcs(), self.program_root(), fn_refs, ext_calls,
     self.program_fields()))

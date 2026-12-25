@@ -655,8 +655,8 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (Built.) If one of them needs something this document does not have, the design is changed before the next.
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one. (Built.)
 7. **Removing `derived`,** in parts that each end as a step does.
-   1. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions.
-   2. The 115 walks of `compiler/` as ordinary functions.
+   1. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions. (Built.)
+   2. The walks of `compiler/` as ordinary functions. (Built for 60 walks that are written for one type.)
    3. `std/function` with macros, and the hash of a function as written above.
    4. Default bodies, and an `impl` for each type that uses a trait.
    5. Removing `derived`, the five forms and the built-ins they need.
