@@ -2,18 +2,19 @@ record Running {
   funcs: Map[string, Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, place: Pos@compiler/source,
   owner: Func@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string], writes_for: string, asker: string,
   called_at: Option[Pos@compiler/source], early: bool, constants: Map[string, Ty@compiler/source], statics: Map[string, string], constant: string,
-  read_file: fn(Pos@compiler/source, string) -> EmbeddedFile@compiler/check/context
+  read_file: fn(Pos@compiler/source, string) -> EmbeddedFile@compiler/check/context, work: Finishing,
+  closures: Option[List[FnCase@compiler/check/context]]
 }
 
 record Copies {
   growth: Growth@compiler/check/mono, added: OrderedMap@std/collections/ordered_map[string, Func@compiler/check/checked],
   fresh: List[Func@compiler/check/checked], open: Map[string, OpenClosure], in_code: List[string], asked_by: Map[string, string],
-  constants: Map[string, Value], embeds: List[string]
+  constants: Map[string, Value], embeds: List[string], hashes: Map[string, bytes]
 }
 
 fn start_copying(growth: Growth@compiler/check/mono) -> Copies {
   Copies(growth: growth, added: empty_ordered_map@std/collections/ordered_map(), fresh: [], open: empty_map(), in_code: growth.copies_in_code(),
-    asked_by: empty_map(), constants: empty_map(), embeds: [])
+    asked_by: empty_map(), constants: empty_map(), embeds: [], hashes: empty_map())
 }
 
 fn add_funcs(self: Copies, funcs: List[Func@compiler/check/checked]) -> Copies {
@@ -219,9 +220,10 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       let r = self.evaluate(env, right);
       match returned {
         Some(_) => unit_value(),
-        None() => match compared.float_kind_of() {
-          Some(kind) => VBool(value: compare_floats(op.float_comparison(), kind, [l].number_at(0), [r].number_at(0))),
-          None() => self.known(e.at, compare_values(op, compared, l, r))
+        None() => match (compared.float_kind_of(), l.label_of_function(), r.label_of_function()) {
+          (Some(kind), _, _) => VBool(value: compare_floats(op.float_comparison(), kind, [l].number_at(0), [r].number_at(0))),
+          (None(), Some(first), Some(second)) => if self.early { give_up() } else { self.compare_numbers(op, first, second) },
+          (None(), _, _) => self.known(e.at, compare_values(op, compared, l, r))
         }
       }
     },
@@ -247,7 +249,10 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       let held = self.evaluate(env, target);
       match returned {
         Some(_) => unit_value(),
-        None() => held.block_fields().field_at(index)
+        None() => match held {
+          VFunction(_, _, captures, _) => captures.field_at(index - closure_header_words@compiler/check/checked),
+          VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => held.block_fields().field_at(index)
+        }
       }
     },
     KBlock(body, _) | KRegion(body, _) => self.evaluate_block(env, body),
@@ -264,7 +269,8 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       match returned {
         Some(_) => unit_value(),
         None() =>
-          if self.early and stays_in_program(which, given) { give_up() }
+          if self.early and (stays_in_program(which, given) or asks_who(which, given)) { give_up() }
+          else if asks_who(which, given) { self.evaluate_identity(which, given) }
           else if which == MStop@compiler/check/builtins() { self.stop_with(given.field_at(0)) }
           else {
             let wrong_count = match which.shifted_lane() {
@@ -522,6 +528,7 @@ fn enter_function(self: Running, label: string, callee: Func@compiler/check/chec
   let mut inside = self;
   inside.owner = callee;
   inside.names = names;
+  if args.starts_with_function() and copied.growth.closures_reaching(label) != None() { inside.closures = Some(value: self.closures_given(args)); };
   inside.asker = if home == reflect_module@compiler/check/context { self.asker } else { home };
   let env = bind_values(callee.params, args, empty_ordered_map@std/collections/ordered_map());
   let here = call_depth + 1;

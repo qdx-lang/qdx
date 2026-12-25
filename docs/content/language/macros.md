@@ -38,7 +38,8 @@ Every name belongs to the stage that made it. In `power_code`, `exponent` is a n
 - **Names keep their meaning.** A name in a `code` block is looked up in the file the block is written in. A name bound in a block never meets one of the caller.
 - **A `const fn` calls only `const fn`s**, and it has no `extern` functions, input or output. The same source therefore gives the same program on every machine.
 - **A `const fn` can have a `$` of its own**, outside any `code` block. It is then written like a function that is not `const`, with names of the program and with its `code` blocks inside the `$`. When it runs in the compiler, the code that the `$` gives runs there too.
-- **A `const fn` cannot use `case_number`**, because how a value is stored is known only once the program is finished. `case_index` gives the case of a value in both stages.
+- **A `const fn` cannot use `case_number`**, because how a value is stored is known only once the program is finished. `case_index` gives the case of a value in both stages. For a function, the compiler can only compare what it gives with the same of another function.
+- **Functions compare in the compiler as they do in the program**, by the hash of their code. The compiler finishes both functions first, with everything they call, so a function cannot ask this about itself while it is being compiled.
 
 A mistake in a `code` block is found where the macro is written, even when nothing uses the macro.
 
