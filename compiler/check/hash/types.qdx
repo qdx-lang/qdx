@@ -32,7 +32,15 @@ const tag_type_ext_ref: i64 = 25
 const tag_type_ext_raw: i64 = 26
 const tag_type_member: i64 = 27
 
-record NamedView { type_key: string, label: string }
+pub record Called { name: string, type_args: List[Ty@compiler/source] }
+
+pub fn label(self: Called) -> string { self.name.instance_label@compiler/source(self.type_args) }
+
+record NamedView { type_key: string, called: Called }
+
+fn named_view(key: string, view: ViewShape@compiler/check/checked, t: Ty@compiler/source) -> NamedView {
+  NamedView(type_key: key, called: Called(name: view.function, type_args: t.args_of@compiler/check/checked()))
+}
 
 fn int_kind_tag(self: IntKind@compiler/source) -> i64 {
   match self {
@@ -159,8 +167,8 @@ fn encode_type_name[H: Hasher](d: H, name: string, scc_index: OrderedMap@std/col
   }
 }
 
-fn encode_decl_ty(d: Digest@std/crypto/blake3, t: Ty@compiler/source, type_params: List[string],
-  scc_index: OrderedMap@std/collections/ordered_map[string, i64], done: OrderedMap@std/collections/ordered_map[string, bytes]) -> Digest@std/crypto/blake3 {
+fn encode_decl_ty[H: Hasher](d: H, t: Ty@compiler/source, type_params: List[string],
+  scc_index: OrderedMap@std/collections/ordered_map[string, i64], done: OrderedMap@std/collections/ordered_map[string, bytes]) -> H {
   match t {
     TInt(kind) => d.mix(tag_ty_int).mix(kind.int_kind_tag()),
     TFloat(kind) => d.mix(tag_ty_float).mix(kind.float_kind_tag()),
@@ -199,8 +207,8 @@ fn mix_modes[H: Hasher](self: H, modes: List[ParamMode@compiler/source]) -> H {
   modes.fold(self.mix(modes.len()), |d, m| d.mix(if m == ModeMut@compiler/source() { 1 } else { 0 }))
 }
 
-fn encode_decl_tys(d: Digest@std/crypto/blake3, tys: List[Ty@compiler/source], type_params: List[string],
-  scc_index: OrderedMap@std/collections/ordered_map[string, i64], done: OrderedMap@std/collections/ordered_map[string, bytes]) -> Digest@std/crypto/blake3 {
+fn encode_decl_tys[H: Hasher](d: H, tys: List[Ty@compiler/source], type_params: List[string],
+  scc_index: OrderedMap@std/collections/ordered_map[string, i64], done: OrderedMap@std/collections/ordered_map[string, bytes]) -> H {
   match tys {
     Nil() => d,
     Cons(head, tail) => encode_decl_tys(
@@ -302,38 +310,12 @@ fn type_decl_hashes(shapes: Shapes@compiler/check/checked, root_types: List[Ty@c
 
 fn encode_concrete_ty[H: Hasher](d: H, t: Ty@compiler/source,
   type_hashes: OrderedMap@std/collections/ordered_map[string, bytes]) -> H {
-  match t {
-    TInt(kind) => d.mix(tag_ty_int).mix(kind.int_kind_tag()),
-    TFloat(kind) => d.mix(tag_ty_float).mix(kind.float_kind_tag()),
-    TBool() => d.mix(tag_ty_bool),
-    TBytes() => d.mix(tag_ty_bytes),
-    TString() => d.mix(tag_ty_string),
-    TChar() => d.mix(tag_ty_char),
-    TVec(elem) => encode_concrete_ty(d.mix(tag_ty_vec), elem, type_hashes),
-    TSimd(elem) => d.mix_lane(elem),
-    TTuple(items) => encode_concrete_tys(d.mix(tag_ty_tuple).mix(items.len()), items, type_hashes),
-    TNever() => d.mix(tag_ty_never),
-    TPointer() => d.mix(tag_ty_pointer),
-    TTraits(traits) => d.mix(tag_ty_traits).mix_bytes(trait_set_text@compiler/source(traits).to_bytes()),
-    TParam(p) => d.mix(tag_ty_param_free).mix_bytes(p.to_bytes()),
-    TFn(params, ret, modes) | TPolyFn(_, _, params, ret, modes) => encode_concrete_ty(
-      encode_concrete_tys(d.mix(tag_ty_fn).mix_modes(modes).mix(params.len()), params, type_hashes),
-      ret, type_hashes),
-    TRecord(name, args) => encode_concrete_tys(
-      encode_type_name(d.mix(tag_ty_record), name, empty_ordered_map@std/collections/ordered_map(), type_hashes).mix(args.len()),
-      args, type_hashes),
-    TUnion(name, args) => encode_concrete_tys(
-      encode_type_name(d.mix(tag_ty_union), name, empty_ordered_map@std/collections/ordered_map(), type_hashes).mix(args.len()),
-      args, type_hashes)
-  }
+  encode_decl_ty(d, t, [], empty_ordered_map@std/collections/ordered_map(), type_hashes)
 }
 
 fn encode_concrete_tys[H: Hasher](d: H, tys: List[Ty@compiler/source],
   type_hashes: OrderedMap@std/collections/ordered_map[string, bytes]) -> H {
-  match tys {
-    Nil() => d,
-    Cons(head, tail) => encode_concrete_tys(encode_concrete_ty(d, head, type_hashes), tail, type_hashes)
-  }
+  encode_decl_tys(d, tys, [], empty_ordered_map@std/collections/ordered_map(), type_hashes)
 }
 
 record ViewWalk {
@@ -374,7 +356,7 @@ fn walk_views_ty(t: Ty@compiler/source, shapes: Shapes@compiler/check/checked, s
         let with_v = { let mut updated = st; updated.visited = st.visited.with_entry(key, true); updated };
         let with_view = match shapes.view_of(t) {
           Some(v) => {
-            let nv = NamedView(type_key: key, label: v.view_label(t));
+            let nv = named_view(key, v, t);
             let res_t = v.view_result(t);
             walk_views_ty(res_t, shapes,
               { let mut updated = with_v; updated.found_views = with_v.found_views.with_entry(key, nv); updated })
@@ -393,7 +375,7 @@ fn walk_views_ty(t: Ty@compiler/source, shapes: Shapes@compiler/check/checked, s
         let with_v = { let mut updated = st; updated.visited = st.visited.with_entry(key, true); updated };
         let with_view = match shapes.view_of(t) {
           Some(v) => {
-            let nv = NamedView(type_key: key, label: v.view_label(t));
+            let nv = named_view(key, v, t);
             let res_t = v.view_result(t);
             walk_views_ty(res_t, shapes,
               { let mut updated = with_v; updated.found_views = with_v.found_views.with_entry(key, nv); updated })

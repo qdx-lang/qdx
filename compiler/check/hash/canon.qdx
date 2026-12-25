@@ -34,6 +34,15 @@ const tag_k_region: i64 = 69
 const tag_k_switch: i64 = 70
 const tag_k_try: i64 = 71
 const tag_k_closure: i64 = 72
+const tag_k_shape: i64 = 73
+const tag_k_ambient: i64 = 74
+const tag_k_with: i64 = 75
+const tag_k_set: i64 = 76
+const tag_k_mut_arg: i64 = 77
+const tag_k_call_poly: i64 = 78
+const tag_k_code: i64 = 90
+const tag_k_put: i64 = 91
+const tag_k_by_type: i64 = 92
 
 union SccPiece {
   SpBytes(data: bytes),
@@ -124,7 +133,10 @@ fn root_types(self: Expr@compiler/check/checked, acc: List[Ty@compiler/source]) 
     KTry(operand, shape) => operand.root_types(
       Cons(head: TUnion@compiler/source(name: shape.ret_union, args: []),
         tail: Cons(head: shape.error_type, tail: acc))),
-    KShape(..) | KByType(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => panic("a shape or by-type expression reached hashing"),
+    KShape(_, types, args) => args.fold(types ++ acc, |found, e| e.root_types(found)),
+    KCallPoly(callee, _, types, args, _) => args.fold(callee.root_types(types ++ acc), |found, e| e.root_types(found)),
+    KMutArg(_, _, type) => Cons(head: type, tail: acc),
+    KByType(of, machine, other) => other.root_types(machine.root_types(Cons(head: of, tail: acc))),
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |found, e| e.root_types(found))
   }
 }
@@ -133,32 +145,21 @@ fn func_root_types(self: Func@compiler/check/checked, acc: List[Ty@compiler/sour
   self.body.fold_parts[Expr@compiler/check/checked](Cons(head: self.concrete_ret(), tail: self.concrete_param_types() ++ acc), |found, e| e.root_types(found))
 }
 
-fn deps(self: Expr@compiler/check/checked, acc: List[string]) -> List[string] {
+fn deps(self: Expr@compiler/check/checked, acc: List[Called]) -> List[Called] {
   match self.kind {
-    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](Cons(head: name.instance_label@compiler/source(type_args), tail: acc), |found, e| e.deps(found)),
-    KCall(name, type_args, args) => args.fold_parts[Expr@compiler/check/checked](Cons(head: name.instance_label@compiler/source(type_args), tail: acc), |found, e| e.deps(found)),
-    KBuiltin(which, args) => args.fold_parts[Expr@compiler/check/checked](match which.builtin_label() {
-      Some(label) => Cons(head: label, tail: acc),
+    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](Cons(head: Called(name: name, type_args: type_args), tail: acc), |found, e| e.deps(found)),
+    KCall(name, type_args, args) => args.fold(Cons(head: Called(name: name, type_args: type_args), tail: acc), |found, e| e.deps(found)),
+    KBuiltin(which, args) => args.fold(match which.builtin_label() {
+      Some(label) => Cons(head: Called(name: label, type_args: []), tail: acc),
       None() => acc
     }, |found, e| e.deps(found)),
-    KShape(..) | KByType(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => panic("a shape or by-type expression reached dependency walk"),
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |found, e| e.deps(found))
   }
 }
 
-fn view_labels_into(self: List[NamedView], funcs: Map[string, Func@compiler/check/checked],
-  acc: List[string]) -> List[string] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.view_labels_into(funcs,
-      if funcs.contains(head.label) { Cons(head: head.label, tail: acc) } else { acc })
-  }
-}
-
-fn func_deps(self: Func@compiler/check/checked, shapes: Shapes@compiler/check/checked,
-  funcs: Map[string, Func@compiler/check/checked]) -> List[string] {
-  let view_labels = reachable_views(self.func_root_types([]), shapes).view_labels_into(funcs, []);
-  self.body.fold_parts[Expr@compiler/check/checked](view_labels, |found, e| e.deps(found))
+fn func_deps(self: Func@compiler/check/checked, shapes: Shapes@compiler/check/checked) -> List[Called] {
+  let views = reachable_views(self.func_root_types([]), shapes).map(|v| v.called);
+  self.body.fold_parts[Expr@compiler/check/checked](views, |found, e| e.deps(found))
 }
 
 fn arith_op_tag(self: ArithOp@compiler/check/checked) -> i64 {
@@ -527,7 +528,11 @@ fn encode_expr(d: HashSink, ctx: HashCtx, e: Expr@compiler/check/checked,
       let d1 = encode_fn_ref(d.mix(tag_k_call), ctx, label, mode).mix(args.len());
       encode_exprs(d1, ctx, args, env, mode)
     },
-    KCallIndirect(callee, args, _) | KCallPoly(callee, _, _, args, _) => {
+    KCallPoly(callee, _, types, args, _) => {
+      let d1 = encode_concrete_tys(d.mix(tag_k_call_poly).mix(types.len()), types, ctx.type_hashes);
+      encode_exprs(encode_expr(d1, ctx, callee, env, mode).mix(args.len()), ctx, args, env, mode)
+    },
+    KCallIndirect(callee, args, _) => {
       let d1 = encode_expr(d.mix(tag_k_call_indirect), ctx, callee, env, mode).mix(args.len());
       encode_exprs(d1, ctx, args, env, mode)
     },
@@ -563,8 +568,28 @@ fn encode_expr(d: HashSink, ctx: HashCtx, e: Expr@compiler/check/checked,
       let d3 = encode_concrete_ty(d2, shape.error_type, ctx.type_hashes);
       encode_expr(d3, ctx, operand, env, mode)
     },
-    KShape(..) | KByType(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => panic("a shape or by-type expression reached encoding")
+    KShape(name, types, args) => {
+      let d1 = encode_concrete_tys(d.mix(tag_k_shape).mix_bytes(name.to_bytes()).mix(types.len()), types, ctx.type_hashes);
+      encode_exprs(d1.mix(args.len()), ctx, args, env, mode)
+    },
+    KAmbient(name) => d.mix(tag_k_ambient).mix_bytes(name.to_bytes()),
+    KWith(bindings, body) => {
+      let begun = bindings.fold(d.mix(tag_k_with).mix(bindings.len()), |done, b| encode_expr(done.mix_bytes(b.name.to_bytes()), ctx, b.value, env, mode));
+      encode_block(begun, ctx, body, env, mode)
+    },
+    KSet(name, is_ambient, value) => encode_expr(encode_place(d.mix(tag_k_set), name, is_ambient, env), ctx, value, env, mode),
+    KMutArg(name, is_ambient, type) => encode_concrete_ty(encode_place(d.mix(tag_k_mut_arg), name, is_ambient, env), type, ctx.type_hashes),
+    KCode(body, _) => encode_block(d.mix(tag_k_code), ctx, body, env, mode),
+    KPut(value, _) => encode_expr(d.mix(tag_k_put), ctx, value, env, mode),
+    KByType(of, machine, other) => {
+      let d1 = encode_concrete_ty(d.mix(tag_k_by_type), of, ctx.type_hashes);
+      encode_expr(encode_expr(d1, ctx, machine, env, mode), ctx, other, env, mode)
+    }
   }
+}
+
+fn encode_place(d: HashSink, name: string, is_ambient: bool, env: List[string]) -> HashSink {
+  if is_ambient { d.mix(1).mix_bytes(name.to_bytes()) } else { d.mix(0).mix(env.index_of_name(name, 0).unwrap_or(-1)) }
 }
 
 fn encode_views(d: HashSink, ctx: HashCtx, views: List[NamedView],
@@ -572,10 +597,11 @@ fn encode_views(d: HashSink, ctx: HashCtx, views: List[NamedView],
   match views {
     Nil() => d,
     Cons(head, tail) => {
-      let next = if ctx.funcs.contains(head.label) {
-        encode_fn_ref(d.mix(tag_view_ref).mix_bytes(head.type_key.to_bytes()), ctx, head.label, mode)
+      let label = head.called.label();
+      let next = if ctx.funcs.contains(label) {
+        encode_fn_ref(d.mix(tag_view_ref).mix_bytes(head.type_key.to_bytes()), ctx, label, mode)
       } else {
-        d.mix(tag_view_uninst).mix_bytes(head.type_key.to_bytes()).mix_bytes(head.label.to_bytes())
+        d.mix(tag_view_uninst).mix_bytes(head.type_key.to_bytes()).mix_bytes(label.to_bytes())
       };
       encode_views(next, ctx, tail, mode)
     }

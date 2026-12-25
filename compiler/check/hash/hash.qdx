@@ -10,7 +10,7 @@ pub fn empty_function_hashes() -> FunctionHashes {
   FunctionHashes(by_func: empty_ordered_map@std/collections/ordered_map(), by_type: empty_ordered_map@std/collections/ordered_map(), captures: empty_ordered_map@std/collections/ordered_map())
 }
 
-record FnRefSite { label: string, fn_type: Ty@compiler/source, captures: List[Ty@compiler/source] }
+record FnRefSite { called: Called, label: string, fn_type: Ty@compiler/source, captures: List[Ty@compiler/source] }
 
 fn captures_by_name(self: List[FnRefSite], by_func: OrderedMap@std/collections/ordered_map[string, FnEntry], acc: OrderedMap@std/collections/ordered_map[string, List[Ty@compiler/source]])
   -> OrderedMap@std/collections/ordered_map[string, List[Ty@compiler/source]] {
@@ -28,9 +28,12 @@ fn captures_by_name(self: List[FnRefSite], by_func: OrderedMap@std/collections/o
 
 fn refs(self: Expr@compiler/check/checked, acc: List[FnRefSite]) -> List[FnRefSite] {
   match self.kind {
-    KFn(name, type_args, fn_type, captures) => captures.fold_parts[Expr@compiler/check/checked](Cons(head: FnRefSite(label: name.instance_label@compiler/source(type_args), fn_type: fn_type,
-        captures: captures.capture_types@compiler/check/checked()), tail: acc), |found, e| e.refs(found)),
-    KByType(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => acc,
+    KFn(name, type_args, fn_type, captures) => {
+      let called = Called(name: name, type_args: type_args);
+      let site = FnRefSite(called: called, label: called.label(), fn_type: fn_type, captures: captures.capture_types@compiler/check/checked());
+      captures.fold_parts[Expr@compiler/check/checked](Cons(head: site, tail: acc), |found, e| e.refs(found))
+    },
+    KByType(..) | KCode(..) | KPut(..) => acc,
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |found, e| e.refs(found))
   }
 }
@@ -42,34 +45,45 @@ fn refs_in_funcs(self: List[Func@compiler/check/checked], acc: List[FnRefSite]) 
   }
 }
 
-fn funcs_table(self: List[Func@compiler/check/checked], acc: Map[string, Func@compiler/check/checked])
-  -> Map[string, Func@compiler/check/checked] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.funcs_table(acc.with_entry(head.name, head))
-  }
+pub fn funcs_table(self: List[Func@compiler/check/checked]) -> Map[string, Func@compiler/check/checked] {
+  self.fold(empty_map(), |table, f| table.with_entry(f.name, f))
 }
 
-fn site_labels(self: List[FnRefSite]) -> List[string] {
+fn drop_seen(self: List[Called], seen: OrderedMap@std/collections/ordered_map[string, bool], kept: List[Called]) -> List[Called] {
   match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head.label, tail: tail.site_labels())
+    Nil() => kept,
+    Cons(head, tail) => {
+      let label = head.label();
+      if seen.contains(label) { tail.drop_seen(seen, kept) } else { tail.drop_seen(seen.with_entry(label, true), Cons(head: head, tail: kept)) }
+    }
   }
 }
+test drop_seen_keeps_each_new_call_once {
+  let called: fn(string) -> Called = |name| Called(name: name, type_args: []);
+  let seen: OrderedMap@std/collections/ordered_map[string, bool] = empty_ordered_map@std/collections/ordered_map();
+  [called("a"), called("b"), called("c"), called("b")].drop_seen(seen.with_entry("a", true), []).map(|c| c.name).sort() == ["b", "c"]
+}
 
-fn reachable_funcs(pending: List[string], shapes: Shapes@compiler/check/checked,
-  table: Map[string, Func@compiler/check/checked], seen: OrderedMap@std/collections/ordered_map[string, bool], acc: List[string]) -> List[string] {
+record ReachedFunc { label: string, func: Func@compiler/check/checked }
+
+fn reach_all(pending: List[Called], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked],
+  seen: OrderedMap@std/collections/ordered_map[string, bool], reached: List[ReachedFunc]) -> List[ReachedFunc] {
   match pending {
-    Nil() => acc,
-    Cons(head, tail) =>
-      if seen.contains(head) { reachable_funcs(tail, shapes, table, seen, acc) }
+    Nil() => reached,
+    Cons(head, tail) => {
+      let label = head.label();
+      if seen.contains(label) { reach_all(tail, shapes, find, seen, reached) }
       else {
-        let deps: List[string] = match table.value_of(head) {
-          Some(f) => region { f.func_deps(shapes, table) },
-          None() => []
-        };
-        reachable_funcs(deps ++ tail, shapes, table, seen.with_entry(head, true), Cons(head: head, tail: acc))
+        let now = seen.with_entry(label, true);
+        match find(head) {
+          None() => reach_all(tail, shapes, find, now, reached),
+          Some(f) => {
+            let deps = region { f.func_deps(shapes).drop_seen(now, []) };
+            reach_all(deps ++ tail, shapes, find, now, Cons(head: ReachedFunc(label: label, func: f), tail: reached))
+          }
+        }
       }
+    }
   }
 }
 
@@ -90,7 +104,7 @@ fn build_func_adj(names: List[string], shapes: Shapes@compiler/check/checked,
     Nil() => acc,
     Cons(head, tail) => {
       let deps: List[string] = match table.value_of(head) {
-        Some(f) => region { f.func_deps(shapes, table) },
+        Some(f) => region { f.func_deps(shapes).map(|c| c.label()) },
         None() => []
       };
       build_func_adj(tail, shapes, table, acc.with_entry(head, deps))
@@ -229,7 +243,9 @@ fn fn_probe_from(name: string, refs: List[Expr@compiler/check/checked], acc: Exp
 
 fn probe_program(shapes: Shapes@compiler/check/checked, fs: List[Func@compiler/check/checked],
   taken: List[Expr@compiler/check/checked]) -> Program@compiler/check/checked {
-  Program@compiler/check/checked(shapes: shapes, funcs: Cons(head: make_probe(taken), tail: fs), root: "probe", tests: [], embeds: [], package: None(), icon: [])
+  let funcs = Cons(head: make_probe(taken), tail: fs);
+  Program@compiler/check/checked(shapes: shapes, funcs: funcs, root: "probe", tests: [], embeds: [], package: None(), icon: [],
+    hashes: funcs.hash_values(shapes, funcs.find_in_table()))
 }
 
 fn ref_fn(name: string, ps: List[Ty@compiler/source], ret: Ty@compiler/source) -> Expr@compiler/check/checked {
@@ -248,20 +264,81 @@ fn blank_shapes() -> Shapes@compiler/check/checked {
   none.shapes_of@compiler/check/checked([], empty_map())
 }
 
-pub fn hash_functions(self: Program@compiler/check/checked) -> FunctionHashes {
-  let sites = region { self.funcs.refs_in_funcs([]) };
-  match sites {
-    Nil() => empty_function_hashes(),
-    Cons(..) => {
-      let table = self.funcs.funcs_table(empty_map());
-      let reached = region { reachable_funcs(sites.site_labels().sort(), self.shapes, table, empty_ordered_map@std/collections/ordered_map(), []).sort() };
-      let type_hashes = region { type_decl_hashes(self.shapes, root_types_of_funcs(reached, table, [])) };
-      let sccs = region { tarjan_sccs(reached, build_func_adj(reached, self.shapes, table, empty_ordered_map@std/collections/ordered_map())) };
-      let done = region { hash_all_sccs(sccs, self.shapes, table, type_hashes, empty_ordered_map@std/collections/ordered_map()) };
-      let built = build_all_tables(group_by_type(sites, empty_ordered_map@std/collections/ordered_map()).entries(), done, empty_ordered_map@std/collections/ordered_map(), empty_ordered_map@std/collections/ordered_map());
-      { let mut updated = built; updated.captures = sites.captures_by_name(built.by_func, empty_ordered_map@std/collections/ordered_map()); updated }
+pub fn find_in_table(self: List[Func@compiler/check/checked]) -> fn(Called) -> Option[Func@compiler/check/checked] {
+  let table = self.funcs_table();
+  |c| table.value_of(c.label())
+}
+
+fn hash_called(self: List[Called], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked])
+  -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  let reached = region { reach_all(self, shapes, find, empty_ordered_map@std/collections/ordered_map(), []) };
+  let funcs = reached.fold(empty_map(), |table, r| table.with_entry(r.label, r.func));
+  let names = reached.map(|r| r.label).sort();
+  let type_hashes = region { type_decl_hashes(shapes, root_types_of_funcs(names, funcs, [])) };
+  let sccs = region { tarjan_sccs(names, build_func_adj(names, shapes, funcs, empty_ordered_map@std/collections/ordered_map())) };
+  let all = region { hash_all_sccs(sccs, shapes, funcs, type_hashes, empty_ordered_map@std/collections/ordered_map()) };
+  self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, c| match all.value_of(c.label()) {
+    Some(hash) => kept.with_entry(c.label(), hash),
+    None() => kept
+  })
+}
+
+pub fn hash_values(self: List[Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked])
+  -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  region {
+    match self.refs_in_funcs([]) {
+      Nil() => empty_ordered_map@std/collections/ordered_map(),
+      Cons(first, later) => Cons(head: first, tail: later).map(|site| site.called).hash_called(shapes, find)
     }
   }
+}
+
+pub fn hash_finished(self: Program@compiler/check/checked) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  self.funcs.hash_values(self.shapes, self.funcs.find_in_table())
+}
+
+test hash_finished_follows_the_finished_code_of_what_is_called {
+  let gives: fn(string, Expr@compiler/check/checked) -> Func@compiler/check/checked = |name, result|
+    Func@compiler/check/checked(modes: [], name: name, params: ["n"], param_types: [ti64()], ret: ti64(), bindings: empty_map(),
+      assigned_types: empty_map(), body: Block@compiler/check/checked(stmts: [], result: result), is_const: false);
+  let calls = gives("f", ex(KCall@compiler/check/checked(name: "g", type_args: [], args: [kv("n")])));
+  let used = [ref_fn("f", [ti64()], ti64())];
+  let before = probe_program(blank_shapes(), [calls, gives("g", ki(1))], used);
+  let after = { let mut updated = before; updated.funcs = [make_probe(used), calls, gives("g", ki(2))]; updated };
+  before.hash_finished() == before.hashes and after.hashes == before.hashes and after.hash_finished().value_of("f") != before.hashes.value_of("f")
+}
+
+pub fn with_changes(self: Program@compiler/check/checked, before: OrderedMap@std/collections/ordered_map[string, bytes],
+  after: OrderedMap@std/collections/ordered_map[string, bytes]) -> Program@compiler/check/checked {
+  let mut updated = self;
+  updated.hashes = self.hashes.entries().fold(self.hashes, |all, e|
+    if before.value_of(e.key) == after.value_of(e.key) { all }
+    else { all.with_entry(e.key, (e.value ++ after.value_of(e.key).unwrap_or("")).blake3@std/crypto/blake3()) });
+  updated
+}
+test with_changes_gives_a_new_hash_only_to_a_function_that_changed {
+  let table: OrderedMap@std/collections/ordered_map[string, bytes] = empty_ordered_map@std/collections/ordered_map();
+  let held = table.with_entry("f", "1").with_entry("g", "2");
+  let program = { let mut updated = probe_program(blank_shapes(), [], []); updated.hashes = held; updated };
+  let changed = program.with_changes(table.with_entry("f", "a").with_entry("g", "b"), table.with_entry("f", "a").with_entry("g", "c")).hashes;
+  changed.value_of("f") == Some(value: "1") and changed.value_of("g") != Some(value: "2")
+}
+
+fn hash_of_value(self: Program@compiler/check/checked, label: string) -> bytes {
+  match self.hashes.value_of(label) {
+    Some(hash) => hash,
+    None() => panic("the function value '{}' has no hash", label)
+  }
+}
+
+pub fn hash_functions(self: Program@compiler/check/checked) -> FunctionHashes {
+  let sites = region { self.funcs.refs_in_funcs([]) };
+  let by_type = group_by_type(sites, empty_ordered_map@std/collections/ordered_map()).entries();
+  let done = sites.fold(empty_ordered_map@std/collections/ordered_map(), |all, site| all.with_entry(site.label, self.hash_of_value(site.label)));
+  let built = build_all_tables(by_type, done, empty_ordered_map@std/collections/ordered_map(), empty_ordered_map@std/collections/ordered_map());
+  let mut updated = built;
+  updated.captures = sites.captures_by_name(built.by_func, empty_ordered_map@std/collections/ordered_map());
+  updated
 }
 test renaming_invariance_and_signature_sensitivity {
   let empty_shapes = blank_shapes();

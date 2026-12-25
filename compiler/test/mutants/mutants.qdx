@@ -429,22 +429,21 @@ record MutantCacheCheck {
   to_run: List[PendingTest@compiler/test/run]
 }
 
-fn check_mutant_caches(tests: List[CheckedTest@compiler/check/checked], hashes: FunctionHashes@compiler/check/hash,
+fn check_mutant_caches(tests: List[CheckedTest@compiler/check/checked], finished: OrderedMap@std/collections/ordered_map[string, bytes],
   rcache: ResultsCache@compiler/test/cache, mcache: ResultsCache@compiler/test/cache, no_cache: bool) -> MutantCacheCheck {
   match tests {
     Nil() => MutantCacheCheck(killed: false, to_run: []),
     Cons(head, tail) => {
       let key = if no_cache { "" } else {
-        match hashes.by_func.value_of(head.fn_name) {
+        match finished.value_of(head.fn_name) {
           None() => "",
-          Some(entry) => test_cache_key@compiler/test/cache(rcache.id.hash, host_target@compiler/target().name(),
-            entry.hash, head.stops)
+          Some(hash) => test_cache_key@compiler/test/cache(rcache.id.hash, host_target@compiler/target().name(), hash, head.stops)
         }
       };
       if not no_cache and key.len() > 0 and mcache.has_key(key) {
         MutantCacheCheck(killed: true, to_run: [])
       } else {
-        let rest = check_mutant_caches(tail, hashes, rcache, mcache, no_cache);
+        let rest = check_mutant_caches(tail, finished, rcache, mcache, no_cache);
         if rest.killed { rest }
         else if not no_cache and key.len() > 0 and rcache.has_key(key) { rest }
         else {
@@ -542,7 +541,7 @@ fn tce_image_hash(checked: Program@compiler/check/checked, all_test_fns: Map[str
 }
 
 fn eval_mutants(checked: Program@compiler/check/checked, base_hashes: FunctionHashes@compiler/check/hash,
-  all_test_fns: Map[string, bool], subject_keep: Map[string, bool], base_tce_hash: bytes,
+  base_finished: OrderedMap@std/collections/ordered_map[string, bytes], all_test_fns: Map[string, bool], subject_keep: Map[string, bool], base_tce_hash: bytes,
   target_name: string, tests: List[CheckedTest@compiler/check/checked], specs: List[MutantSpec], base: string,
   rcache: ResultsCache@compiler/test/cache, mcache: ResultsCache@compiler/test/cache, no_cache: bool,
   so_far: MutantTally) -> MutantTally {
@@ -551,8 +550,9 @@ fn eval_mutants(checked: Program@compiler/check/checked, base_hashes: FunctionHa
     Cons(head, tail) => {
       let ev = region {
         let mutated = { let mut updated = checked; updated.funcs = checked.funcs.apply_mutant_to_funcs(target_name, head); updated };
-        let hashes = mutated.hash_functions@compiler/check/hash();
-        let cc = check_mutant_caches(tests, hashes, rcache, mcache, no_cache);
+        let finished = mutated.hash_finished@compiler/check/hash();
+        let hashes = mutated.with_changes@compiler/check/hash(base_finished, finished).hash_functions@compiler/check/hash();
+        let cc = check_mutant_caches(tests, finished, rcache, mcache, no_cache);
         if cc.killed {
           MutantEval(status: MsKilled(), passed_keys: [], killed_keys: [])
         } else if tce_image_hash(mutated, all_test_fns, subject_keep, base_hashes) == base_tce_hash {
@@ -587,7 +587,7 @@ fn eval_mutants(checked: Program@compiler/check/checked, base_hashes: FunctionHa
             killed_keys: ev.killed_keys ++ so_far.killed_keys)
         }
       };
-      eval_mutants(checked, base_hashes, all_test_fns, subject_keep, base_tce_hash,
+      eval_mutants(checked, base_hashes, base_finished, all_test_fns, subject_keep, base_tce_hash,
         target_name, tests, tail, base, rcache, mcache, no_cache, next)
     }
   }
@@ -603,7 +603,7 @@ fn unique_subjects(self: List[CheckedTest@compiler/check/checked], seen: List[st
 }
 
 fn eval_mutants_for_subjects(checked: Program@compiler/check/checked, base_hashes: FunctionHashes@compiler/check/hash,
-  all_test_fns: Map[string, bool], subjects: List[string], base: string, rcache: ResultsCache@compiler/test/cache,
+  base_finished: OrderedMap@std/collections/ordered_map[string, bytes], all_test_fns: Map[string, bool], subjects: List[string], base: string, rcache: ResultsCache@compiler/test/cache,
   mcache: ResultsCache@compiler/test/cache, no_cache: bool, so_far: MutantTally) -> MutantTally {
   match subjects {
     Nil() => so_far,
@@ -615,11 +615,11 @@ fn eval_mutants_for_subjects(checked: Program@compiler/check/checked, base_hashe
           let subject_keep = tests.test_fn_names_set@compiler/test/run(empty_map());
           let base_tce_hash = tce_image_hash(checked, all_test_fns, subject_keep, base_hashes);
           let specs = target.body.collect_in([], CollectedMutants(next_site: 0, items: [])).items.reverse();
-          eval_mutants(checked, base_hashes, all_test_fns, subject_keep, base_tce_hash,
+          eval_mutants(checked, base_hashes, base_finished, all_test_fns, subject_keep, base_tce_hash,
             fn_name, tests, specs, base, rcache, mcache, no_cache, so_far)
         }
       };
-      eval_mutants_for_subjects(checked, base_hashes, all_test_fns, tail, base, rcache, mcache, no_cache, next)
+      eval_mutants_for_subjects(checked, base_hashes, base_finished, all_test_fns, tail, base, rcache, mcache, no_cache, next)
     }
   }
 }
@@ -646,7 +646,8 @@ pub fn run_mutants_command(program: string, fn_name: string, no_cache: bool) -> 
       let rcache = if no_cache {
         empty_results_cache@compiler/test/cache()
       } else { load_results_cache@compiler/test/cache() };
-      let base_part = tests.partition_with_cache@compiler/test/run(stage.hashes, rcache, no_cache,
+      let finished = stage.checked.hash_finished@compiler/check/hash();
+      let base_part = tests.partition_with_cache@compiler/test/run(finished, rcache, no_cache,
         host_target@compiler/target().name());
       let base = test_output_root@compiler/test/cache ++ program;
       make_directories@std/os(base);
@@ -670,7 +671,7 @@ pub fn run_mutants_command(program: string, fn_name: string, no_cache: bool) -> 
       } else {
         let mcache = if no_cache { rcache } else { load_mutants_cache@compiler/test/cache() };
         let final_rcache = if no_cache { rcache } else { load_results_cache@compiler/test/cache() };
-        let res = eval_mutants_for_subjects(stage.checked, stage.hashes, all_test_fns, subjects, base,
+        let res = eval_mutants_for_subjects(stage.checked, stage.hashes, finished, all_test_fns, subjects, base,
           final_rcache, mcache, no_cache, MutantTally(killed: 0, survived: 0, passed_keys: [], killed_keys: []));
         if not no_cache {
           final_rcache.save_results_cache(res.passed_keys);

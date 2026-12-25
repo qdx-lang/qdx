@@ -261,11 +261,12 @@ Comparing two lists of closures ran 4.7% more instructions in the trial, since a
 Two functions are equal when their code has the same hash. The documentation says that this hash is the same in every build. On 25 December 2026 it was not. A function that compares closures, or that calls a stored generic one, got another hash when an unrelated closure was added to the program. The hash is taken after the compiler has written every closure of the program into such a function.
 
 - **The hash is taken before anything that depends on the whole program**, which is after macros have run and before closures are matched with their calls.
-- **A call of an `impl` for `Function` counts by the written body of that `impl`**, before its macros run, together with the functions this body calls. Counting it by its name is not enough. A change in the body would leave the hash of its callers the same, and `qdx test` would then keep an old result.
-- **A stored generic closure counts by its generic body**, so the name of the function around it does not matter.
+- **A call of an `impl` for `Function` counts by the written body of that `impl`**, before its macros run, together with the functions this body calls. Counting it by its name is not enough, since a change in the body would then leave the hash of its callers the same.
+- **A stored generic closure counts by its generic body**, so the name of the function around it does not matter. Its type parameters count by position.
+- **`qdx test` has a hash of its own**, taken from the finished program. A test that compares two closures holding a `Point` reaches the `equals` of `Point`, but the written body of the `impl` for `Function` does not name it, so with the hash above an edit to that `equals` would leave an old result in place.
 - **A macro can ask for the hash.** The compiler first finishes that function and every function it calls. One that needs its own hash is refused as "'itself' is needed to compile itself".
 
-This needs `std/function` written with macros, since the written body of an `impl` for `Function` has no closures in it only then. A trial compared 300 pairs of functions in macros and in the program and got the same answers. Hashing took no measurable time more, and the memory of a build grew by 7.5%, which is still to be lowered.
+This needs `std/function` written with macros, since the written body of an `impl` for `Function` has no closures in it only then. A trial compared 300 pairs of functions in macros and in the program and got the same answers. The hash is taken as soon as macros have run and only the hashes are kept, so a build takes the same time and memory as before.
 
 ## With ownership
 
