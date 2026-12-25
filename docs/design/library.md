@@ -122,10 +122,12 @@ Decided 25 December 2026. It replaces the plan to give the name `List` to what `
 - **Why `Vec`.** Ownership takes `Box`, `Rc`, `Arc` and `Send` from Rust, and people and agents who know those expect `Vec` beside them. The two types also exist side by side today, so code moves from one to the other a file at a time. A `List` that changed its meaning would change 5,300 places at once.
 - **Why before the representation of `O1`.** A record holds its fields inline, so one with a chain in it would hold the whole first item (`ownership.md`, The audit).
 
-A `Vec` is taken apart from the front with a pattern.
+Most code goes through a `Vec` with a `for` (`loops.md`). Of the 1,802 places that take a list apart today, 77% go through every item, 14% read the first one, and 8% need the rest of the list.
+
+Those 8% get a pattern when `O1` builds `&[T]`, and use an index until then.
 
 ```text
-fn sum(items: Vec[i64], total: i64) -> i64 {
+fn sum(items: &[i64], total: i64) -> i64 {
   match items {
     [] => total,
     [first, ..rest] => sum(rest, total + first)
@@ -133,8 +135,10 @@ fn sum(items: Vec[i64], total: i64) -> i64 {
 }
 ```
 
-- **`rest` copies no item.** It is the same block, seen from one item later. Under `O1` it is a borrowed `&[T]`, and `items` is lent for as long as `rest` is used.
-- **Recursion stays the way to repeat,** so this does not wait for `loops.md`.
+- **`rest` copies no item.** It is a borrowed `&[T]`, which is where the rest starts and how many items it has. `items` is lent for as long as `rest` is used.
+- **It waits for `O1`.** Before that it would need a rule of its own, such as that `rest` cannot be returned or stored, which `O1` would then replace.
+- **How `rest` is held was measured** on 25 December 2026. As two plain values it walks 1,000 items in 224 ns, and as a record made each round in 1,430 ns, against 935 ns for a `List`.
+- **The parser waits too.** It passes its remaining tokens through 146 functions, so it keeps `LinkedList` until `&[T]` is built.
 - **Building** changes more than walking. Putting an item at the front of a `Vec` moves all the others, so code that collects at the front and reverses at the end becomes a `push` at the end.
 
 | In `compiler/`, `std/` and `tasks/` on 25 December 2026 | Places |
@@ -238,7 +242,7 @@ Checking the rest of the library for the same "specialized/slow type owning a ba
 
 ### Track 2, `Vec` everywhere
 
-7. **A trial.** `[first, ..rest]` in a copy of the compiler, with walking, building and taking apart measured against `List` on short and long lists. How `rest` is held before `O1` is settled there.
-8. **The pattern** in the language, with `Vec` literals where a `Vec` is expected.
-9. **Moving the code,** a directory at a time, each step measured as Track 1 was.
+7. **As fast as Rust's `Vec`.** Built on 25 December 2026, and compared in `docs/bench/vec.md`. Records are the exception, which wait for step 3 of `O1`.
+8. **Loops** (`loops.md`), so that a walk is rewritten once.
+9. **Moving the code,** a directory at a time, each step measured as Track 1 was. The parser stays on `LinkedList`.
 10. **The end.** `[1, 2, 3]` makes a `Vec` everywhere, the chain moves to `std/collections/linked_list`, and `List` is gone.
