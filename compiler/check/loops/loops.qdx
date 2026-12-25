@@ -419,6 +419,35 @@ fn leaves_early(self: Block@compiler/check/checked) -> bool {
   self.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.breaks() > 0 or e.first_try() != None())
 }
 
+fn has_a_call(self: Expr@compiler/check/checked) -> bool {
+  match self.kind {
+    KCall(..) | KCallIndirect(..) | KLoop(..) => true,
+    others => self.kind.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_a_call())
+  }
+}
+
+fn counts_by_one(self: Expr@compiler/check/checked) -> bool {
+  match self.kind {
+    KSet(name, _, value) => value.is_one_more_than(name),
+    others => self.kind.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.counts_by_one())
+  }
+}
+
+fn is_one_more_than(self: Expr@compiler/check/checked, name: string) -> bool {
+  match self.kind {
+    KBinary(op, _, left, right) => op == ArithAdd() and left.kind == KVar(name: name) and right.kind == KInt(value: 1),
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
+      | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
+      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => false
+  }
+}
+test is_one_more_than_takes_only_a_step_of_one {
+  let at = Pos@compiler/source(file: "", line: 0, col: 0);
+  let step: fn(i64) -> Expr@compiler/check/checked = |by| Expr@compiler/check/checked(at: at, kind: KBinary(op: ArithAdd(), kind: IkI64(),
+    left: Expr@compiler/check/checked(at: at, kind: KVar(name: "i")), right: Expr@compiler/check/checked(at: at, kind: KInt(value: by))));
+  step(1).is_one_more_than("i") and not step(32).is_one_more_than("i") and not step(1).is_one_more_than("j")
+}
+
 fn unfolded(self: List[Stmt@compiler/check/checked]) -> List[Stmt@compiler/check/checked] {
   let mut done: List[Stmt@compiler/check/checked] = [];
   for s in self {
@@ -507,7 +536,9 @@ fn loop_that_ends(self: Func@compiler/check/checked, value: Expr@compiler/check/
       let in_loop = value.kind.names_in_loop();
       let carried = scope.used_names(in_loop.entries().fold(rest.fold_parts[Expr@compiler/check/checked](kept, |found, e| e.names_assigned(e.names_used(found))),
         |all, e| all.with_entry(e.key, true)));
-      if not body.leaves_early() or carried.len() > most_carried { None() } else {
+      let may_be_wide = body.fold_parts[Expr@compiler/check/checked](next.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.counts_by_one()), |seen, e| seen or e.counts_by_one());
+      let ends_with_work = not may_be_wide and rest.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_a_call());
+      if not (body.leaves_early() or ends_with_work) or carried.len() > most_carried { None() } else {
         let after = self.finish(rest);
         let again = scope.used_names(in_loop).fold(rest.block_uses(kept), |all, v| all.with_entry(v.name, true));
         Some(value: self.as_ending(value.at, cond.replace_loops(self, again), body.replace_loops(self, again), next.replace_loops(self, again),
