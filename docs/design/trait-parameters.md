@@ -251,7 +251,7 @@ Each step ends with the whole suite, coverage and the benchmarks, and with its p
 
 The static and `dyn` forms, with the tables, are built with the closures of `O1`.
 
-`field.type` and `derived needs` in derived bodies stay until step 7 of `macros.md` moves those bodies to macros.
+`field.type` and `derived needs` in derived bodies stay until step 7 of `macros.md` removes `derived`.
 
 ## Rejected
 

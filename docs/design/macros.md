@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 to 6 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. One evaluator works out macros, constants, notes, `embed` and copies for `const` parameters, and values known when compiling are stored once. Next is step 7. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 6 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. One evaluator works out macros, constants, notes, `embed` and copies for `const` parameters, and values known when compiling are stored once. Next is step 7, which was changed on 25 December 2026 to remove `derived` and everything built around it. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
@@ -158,6 +158,78 @@ if_case[T, R](value: Code[T], c: Case[T], then: fn(Held[T]) -> Code[R], other: C
 ### Making a value
 
 `f.with(piece)` pairs a field with a `Code[F]` and gives a `Made[T]`. `c.make(pieces)` takes one `Made[T]` for each field, in any order, and gives a `Code[T]`. The pieces run in the order of the fields. A piece of the wrong type is an error where the macro is written, and a missing or repeated field is one when it runs.
+
+### Choosing fields
+
+A macro can choose which fields it opens. Every field it opens must have the traits its closure asks for, and a missing trait is an error as before.
+
+```qdx
+choose[T](self: Case[T], keep: fn(FieldInfo) -> bool) -> FieldsLeft[T]
+field_holds[explicit X, T](self: Case[T], f: FieldInfo) -> bool
+as_field[explicit X, T, F](self: Field[T, F]) -> Option[Field[T, X]]
+keep[T](self: Held[T], f: FieldInfo) -> Made[T]
+```
+
+- **The choice uses only what the type itself says**, which is the name, the notes, the place and the type of a field. It cannot ask which traits a field has. An `impl` added or removed elsewhere therefore changes nothing or gives an error, and never takes another branch.
+- **`field_holds`** tells whether a value of the field's type can have an `X` in it.
+- **`as_field`** gives the field as a `Field[T, X]` when its type is `X`. The compiler answers it, since a library cannot make a `Field`.
+- **`keep`** passes a field on unchanged to `make`.
+
+### Walking a tree
+
+Two functions of `std/reflect` are written with these. Both stop at the nearest `X`s inside a value and reach them through lists, records and unions.
+
+```qdx
+fold_parts[explicit X, T, S](self: T, start: S, step: fn(S, X) -> S) -> S
+map_parts[explicit X, T](self: T, step: fn(X) -> X) -> T
+```
+
+A walk is then an ordinary function on the type it is about.
+
+```qdx
+fn deps(self: Expr, acc: List[string]) -> List[string] {
+  match self.kind {
+    KCall(name, _, args) => args.fold(Cons(head: name, tail: acc), |found, e| e.deps(found)),
+    others => self.kind.fold_parts[Expr](acc, |found, e| e.deps(found))
+  }
+}
+```
+
+- **A call writes the type arguments marked `explicit`**, and the others are worked out. Today it writes all of them or none.
+- **`others` is allowed only when its arm hands the whole value on to a function.** A plain catch-all would silently take in every case added later.
+
+## Default bodies in place of `derived`
+
+`derived` comes from the time before macros, when the language had no ordinary way to read the fields of a type. It does two jobs at once. It writes a body once for all types, which a macro now does. It also gives the trait to every record and union without anyone writing so. Deleting an `impl` then usually gives no error, and the type goes back to the derived version.
+
+A trait function can have a default body instead, and a type has a trait only when an `impl` says so.
+
+```qdx
+trait Show {
+  fn show(self) -> string { $(show_code(code { self })) }
+}
+
+impl Show for Point {}
+```
+
+- **The body is ordinary code.** It has no keyword and can use a macro as any other code can.
+- **An `impl` that leaves the function out takes the default body.**
+- **A trait without an `impl` for the type is an error** where it is used.
+- **A field without a trait the body needs is an error at the `impl`**, naming the field.
+- **`derived` goes away everywhere**, with `derived needs`, `const derived`, `others => derived` and derived functions outside traits. Functions that share a name for different types stay.
+
+`is_simple`, `when_missing` and `spelling` in `std` are already default bodies in all but name, since their `derived` bodies look at no field.
+
+### What was tried
+
+A copy of the compiler had the functions above and six of the walks in `compiler/` written with them on 25 December 2026. It had no default bodies.
+
+| Question | Answer |
+| --- | --- |
+| Does a walk cost more as an ordinary function with a closure? | No. A walk over a small tree ran 5.5% fewer instructions, and the time of the converted compiler did not change measurably |
+| Does the compiler still give the same result? | Yes. It built itself to the same bytes twice, and built the unconverted source to the same bytes as before |
+| Does the new form take longer to compile? | Not measurably, for six walks |
+| Does a walk that treats several types in its own way fit? | `names_bound` does, with a function for each of these types |
 
 ## With ownership
 
@@ -527,17 +599,20 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 | --- | --- |
 | `refuse` | `panic` and `fail_at` in the compiler |
 | `case_name`, `case_notes`, `case_count`, `case_name_at`, `case_notes_at` | Fields of `Case[T]` |
-| `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` | `by_case`, `if_case` and `make` |
+| `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` | `by_case`, `if_case` and `make`, and `fold_parts` and `map_parts` for walks |
+| `derived` bodies in traits, `derived needs`, `const derived` | Default bodies, and an `impl` for each type that has the trait |
+| `derived` functions outside traits, `others => derived` | Ordinary functions, and `others` that hands the whole value on |
 | `type_name`, `type_notes`, `type_holds` | Stay, and run in the compiler |
 | `case_index`, `case_number` | Stay, since they read a value while the program runs |
 | `function_hash`, `function_at`, `function_hash_at`, `program_tests` | Stay for now, see Open |
 | The evaluator for constants and the one for refusals | One evaluator |
 
-`derived`, `needs`, `others` and `const` parameters stay as they are for the writer.
+`const` parameters stay as they are for the writer.
 
 ## Costs
 
-- **A large move.** The five forms are written 163 times in 68 files of `std` and `compiler`, and 54 cases in `tasks/cases` use them.
+- **A large move.** The five forms are written 163 times in 68 files of `std` and `compiler`, and 54 cases in `tasks/cases` use them. 115 functions of `compiler/` are walks. 69 of them are written for one type and 46 for several.
+- **More lines.** Each type that is shown, compared or hashed needs an `impl` for it. `std` and `compiler` have 783 records and unions, and how many of them need one is not counted.
 - **Time to compile.** Each copy of `format` runs a macro. Today's evaluator already works through the same bodies, so the difference has to be measured and is not known.
 - **More to write** for a simple derived body, as noted above.
 - **None at run time**, which each step has to show.
@@ -545,7 +620,11 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 ## Open
 
 - **Pieces inside closures.** A closure in a `code` block cannot take in a piece that names a variable of the program, as `|x| x * $n` does with `code { n }`. The closure would have to hold the variable, whose type the evaluator does not know. Binding the piece first works, as in `let by = $n;` before the closure.
-- **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. Whether a `Case[T]` can describe a closure is not worked out.
+- **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. A function type could have a case for each closure of the program, with the values it holds as fields. A macro that asks for them would wait until all closures are known, and one that then makes a new closure of the same type would be refused. This has to be tried before anything is converted.
+- **Tuples.** No `impl` can be written for tuples of every size, so they need a rule of their own. `format` depends on it, since the values of a template arrive as a tuple.
+- **Defaults an `impl` takes.** An `impl` that leaves out a function takes the default without saying so. A stricter rule would make it name each default it takes.
+- **Other traits in a default body.** The body of `display` calls `show`, which `derived needs Show` allows today. How a trait says this without `derived` is not decided.
+- **Default bodies in the compiler.** `equals` and `order` are `const derived`, so the evaluator can run them. How a default body says that is not decided.
 - **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
 - **Names.** `case`, `Field`, `Held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
 - **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
@@ -560,7 +639,12 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and the fields of `trait-parameters.md`.
 5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (Built.) If one of them needs something this document does not have, the design is changed before the next.
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one. (Built.)
-7. **The other uses of the five forms,** then removing the forms and the built-ins they need.
+7. **Removing `derived`,** in parts that each end as a step does.
+   1. A trial of macros that look inside closures, and answers to the open questions on tuples and default bodies.
+   2. Choosing fields, `fold_parts`, `map_parts`, `explicit` type arguments and `others` in ordinary functions.
+   3. The 115 walks of `compiler/` as ordinary functions.
+   4. Default bodies, and an `impl` for each type that uses a trait.
+   5. Removing `derived`, the five forms and the built-ins they need.
 8. **Reading code,** when something needs it.
 
 `docs/content` and `bootstrap/qdx` follow with each step that changes the language.
@@ -572,6 +656,8 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 - **Tokens or a syntax tree as a second way to write code.** Tokens change less than the tree, and what a library writes in `code` changes less than both. A second way would also be the one place where nothing is checked.
 - **Only ordinary code with types as values**, as Zig's `comptime`. It covers the same uses, but a mistake in generic code shows when someone uses it.
 - **A limit on steps**, for the reason under Macros that never end.
+- **A constraint as a condition**, as in `if T: Show { ... } else { ... }`. An `impl` added or removed elsewhere would make the code take the other branch without an error.
+- **The name of a group of functions as a constraint**, as in `F: deps`. A declared trait says in one place what it is, and a walk needs neither.
 - **`extern` and permissions in the compiler.** The same source would no longer give the same program, a macro for Windows could not run on Linux, and building a project would run the code of its libraries against the outside.
 
 ## Sources
