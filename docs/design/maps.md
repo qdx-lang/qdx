@@ -2,6 +2,8 @@
 
 Status: draft, revised 13 December 2026 after measuring its first step. Bare `Map[K, V]` is the flat hash map in `std/collections/map`, and `std/collections/ordered_map` holds the persistent balanced tree. An audit of `compiler/` shows about 1,800 map type annotations with distinct access patterns: single-owner tables, boolean sets, branching scope environments, dense integer tables, small local maps and ordered outputs. This document defines the structures needed so each workload uses a fitting one. The small nodes of the trie below depend on fields taking their own size, which is built.
 
+The names of the types, what they offer and how they are built were decided in `collections.md` on 26 December 2026, after measuring them against Rust. Where the families below differ from it, `collections.md` holds. This document keeps what was measured on the compiler's own tables.
+
 ## Problem
 
 After bare `Map` became a hash map, `tasks` builds about 9% faster, while `compiler/` still carries 1,233 `OrderedMap` annotations beside 566 `Map` annotations. Three issues remain:

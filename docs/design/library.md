@@ -112,7 +112,7 @@ Every bare collection name in the prelude is the **90%-case, cache-friendly defa
 | --- | --- |
 | **`Vec[T]`**, items side by side in one block that grows | **`LinkedList[T]`**, a chain of `Nil()` and `Cons(head, tail)` |
 | **`Map[K, V]`** — flat `IndexMap`-style hash map | **`OrderedMap[K, V]`** — persistent AVL tree |
-| **`set[K]`** *(future)* — hash set | **`ordered_set[K]`** *(future)* — persistent AVL tree set |
+| **`Set[T]`**, a set on top of `Map` (`collections.md`) | **`OrderedSet[T]`**, a set on top of `OrderedMap` (`collections.md`) |
 
 #### Sequences: `Vec[T]` and `LinkedList[T]`
 
@@ -180,8 +180,8 @@ Without extending `unique` to track uniqueness through record fields (`VMake` wi
 #### Persistent hash map (deferred, profile-gated): CHAMP / HAMT
 - Only implemented if profiling *after* migrating linear/build-once compiler tables shows that branched/persistent scopes (where copy-on-write on a flat `Vec` would copy too much) remain a measurable bottleneck.
 
-#### Sets (deferred)
-- Dedicated `set[K]` / `ordered_set[K]` types in `std/collections/` are deferred until after `Map[K, V]` lands (existing `Map[K, bool]` usage works cleanly in the meantime).
+#### Sets
+- `Set[T]`, `OrderedSet[T]`, `VecDeque[T]` and `BinaryHeap[T]` are designed in `collections.md`, with what changes inside `Map` and `OrderedMap`.
 
 #### Shared method API
 Because QDX dispatches methods by receiver type, `Map[K, V]` and `OrderedMap[K, V]` expose the same method vocabulary and reuse `MapEntry[K, V]`:
