@@ -63,7 +63,7 @@ The method of Keiser and Lemire (2020) looks up three small tables for each byte
 | Chinese | 1.0 | 20 | 2.5 |
 | Emoji | 1.4 | 20 | 3.8 |
 
-It agreed with Rust on 3 million texts, most of them damaged. It was measured only in Rust, since `std/arch/simd` has no shuffle of bytes, no `alignr` and no subtraction that stops at 0. These come first. When a text is wrong, today's way finds the place.
+It agreed with Rust on 3 million texts, most of them damaged. It was measured only in Rust. `shuffle_bytes` does the lookups in qdx. The Rust version also uses `alignr` and a subtraction that stops at 0, which qdx does not have. Reading the text again from 1, 2 and 3 bytes earlier and `cmpgt` may do the same, which is tried first. When a text is wrong, today's way finds the place.
 
 ### 4. The hash of `Map`
 
@@ -133,7 +133,7 @@ Comparing all keys of a node at once, in the shared B-tree of `collections.md`.
 
 1. **Numbers and text** (1 and 2) come right after `Vec` everywhere, since nothing else touches them.
 2. **The hash** (4) goes with `Map` in groups and **the heap** (6) with `BinaryHeap`, both before `O1`.
-3. **UTF-8** (3) follows the vector operations it needs, at any time.
+3. **UTF-8** (3) can come at any time before `O1`, once it is known whether it needs new vector operations.
 4. **Sorting** (5) waits for step 3 of `O1`. Records then lie side by side in a `Vec`, which changes what moving an item costs, so the sort would have to be tuned twice. Nearly all of it is changing items in place, which `O1` writes in a new way.
 5. **The ordered map** (7) waits for `Rc[T]` of `O1`.
 

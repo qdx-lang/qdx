@@ -123,6 +123,7 @@ Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5,
 | Work out one value | `fold`, `join` | `sum`, `min`, `max`, `min_by`, `max_by` |
 | Give another type | `to_bytes`, `to_list` | `to_set`, `to_map`, `to_deque`, `to_heap`, `group_by` |
 
+- **`append`** makes a new `Vec` today even when nothing else holds the old one, so a queue that grows by `append` copies itself each time. One such queue in the compiler cost 10% of its memory on 26 December 2026. It has to grow in place where `push` does.
 - **`filter_map` and `flat_map`** are written by hand as a `fold` that pushes in about 70 places, though not each of them would fit. `.filter(..).map(..)` makes a `Vec` in between in about 30 more.
 - **`vec_from(count, make)`** calls `make` with 0, 1 and so on up to `count`. About 35 places write it as a loop that pushes.
 - **`zip_with(other, join)`** goes through two at once and makes one item of each pair, as `vector-map` of Scheme does with two vectors. The `zip` of Rust needs a lazy iterator to be worth having, since it would make a `Vec` of pairs only to be walked. `loops.md` counted about 200 places that go through two lists at once. Two of different lengths stop the program. Rust leaves out the rest without a word, and Python does too unless it is asked with `strict=True`, which was added because leaving them out hid mistakes.
