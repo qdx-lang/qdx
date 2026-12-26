@@ -22,7 +22,7 @@ fn closed_only(self: Option[Fixed]) -> Option[Fixed] {
   }
 }
 
-record SwitchSeen { scrutinee: string, binders: List[string] }
+record SwitchSeen { scrutinee: string, binders: Vec[string] }
 
 fn switches(self: Value@compiler/ir/tree, seen: List[SwitchSeen]) -> List[SwitchSeen] {
   match self.kind {
@@ -35,11 +35,8 @@ fn switches(self: Value@compiler/ir/tree, seen: List[SwitchSeen]) -> List[Switch
   }
 }
 
-fn binders_on(self: List[SwitchSeen], name: string) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => if head.scrutinee == name { head.binders ++ tail.binders_on(name) } else { tail.binders_on(name) }
-  }
+fn binders_on(self: List[SwitchSeen], name: string) -> Vec[string] {
+  self.fold(empty_vec(), |binders, seen| if seen.scrutinee == name { binders ++ seen.binders } else { binders })
 }
 
 fn self_args_at(self: List[CallSite], own: string, index: i64) -> Vec[Atom@compiler/ir/tree] {
@@ -50,23 +47,21 @@ fn self_args_at(self: List[CallSite], own: string, index: i64) -> Vec[Atom@compi
   passed
 }
 
-fn is_one_of(self: Atom@compiler/ir/tree, names: List[string]) -> bool {
+fn is_one_of(self: Atom@compiler/ir/tree, names: Vec[string]) -> bool {
   match self.var_name() {
     Some(name) => names.contains(name),
     None() => false
   }
 }
 
-fn shrinking_from(self: FuncCalls, switches: List[SwitchSeen], params: List[string], index: i64) -> Option[i64] {
-  match params {
-    Nil() => None(),
-    Cons(head, tail) => {
-      let passed = self.sites.self_args_at(self.func.name, index);
-      let binders = switches.binders_on(head);
-      if not passed.is_empty() and passed.all(|a| a.is_one_of(binders)) { Some(value: index) }
-      else { self.shrinking_from(switches, tail, index + 1) }
-    }
+fn shrinking_param(self: FuncCalls, switches: List[SwitchSeen]) -> Option[i64] {
+  let mut found: Option[i64] = None();
+  for index in 0..self.func.params.len() {
+    let passed = self.sites.self_args_at(self.func.name, index);
+    let binders = switches.binders_on(self.func.params.at(index));
+    if not passed.is_empty() and passed.all(|a| a.is_one_of(binders)) { found = Some(value: index); break; }
   }
+  found
 }
 
 fn calls_of(self: List[CallSite], label: string) -> i64 {
@@ -75,7 +70,7 @@ fn calls_of(self: List[CallSite], label: string) -> i64 {
 
 fn shrinking_funcs(self: Vec[FuncCalls], found_so_far: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
   self.fold(found_so_far, |found, f| if f.sites.calls_of(f.func.name) != 1 { found } else {
-    match f.shrinking_from(f.func.body.fold_parts[Value@compiler/ir/tree]([], |s, v| v.switches(s)), f.func.params, 0) {
+    match f.shrinking_param(f.func.body.fold_parts[Value@compiler/ir/tree]([], |s, v| v.switches(s))) {
       Some(index) => found.with_entry(f.func.name, index),
       None() => found
     }
@@ -252,9 +247,9 @@ fn relaying(self: Vec[FuncCalls], labels: Vec[MapEntry[string, i64]], shrinking:
   found
 }
 
-fn passes_flagged(self: Vec[Atom@compiler/ir/tree], params: List[string], flags: Vec[bool]) -> bool {
+fn passes_flagged(self: Vec[Atom@compiler/ir/tree], params: Vec[string], flags: Vec[bool]) -> bool {
   self.any(|a| match a.var_name() {
-    Some(name) => match params.param_index(name, 0) {
+    Some(name) => match params.index_of(name) {
       Some(index) => flags.flag_at@compiler/ir/tree(index),
       None() => false
     },
@@ -262,7 +257,7 @@ fn passes_flagged(self: Vec[Atom@compiler/ir/tree], params: List[string], flags:
   })
 }
 
-fn forward_labels(self: List[CallSite], params: List[string], flags: Vec[bool], labels: OrderedMap@std/collections/ordered_map[string, i64])
+fn forward_labels(self: List[CallSite], params: Vec[string], flags: Vec[bool], labels: OrderedMap@std/collections/ordered_map[string, i64])
   -> OrderedMap@std/collections/ordered_map[string, i64] {
   match self {
     Nil() => labels,
@@ -330,7 +325,7 @@ fn all_promising(self: List[Incoming], own: IrFunc@compiler/ir/tree, index: i64,
     Cons(head, tail) => match head.args.get(index) {
       None() => false,
       Some(arg) => {
-        let passes_own = head.caller.func.name == own.name and match own.params.param_index_of(index) {
+        let passes_own = head.caller.func.name == own.name and match own.params.get(index) {
           Some(param) => arg.var_name() == Some(value: param),
           None() => false
         };
@@ -338,13 +333,6 @@ fn all_promising(self: List[Incoming], own: IrFunc@compiler/ir/tree, index: i64,
         else { arg.is_promising(head.caller, possible) and tail.all_promising(own, index, possible, true) }
       }
     }
-  }
-}
-
-fn param_index_of(self: List[string], index: i64) -> Option[string] {
-  match self {
-    Nil() => None(),
-    Cons(head, tail) => if index == 0 { Some(value: head) } else { tail.param_index_of(index - 1) }
   }
 }
 
@@ -379,19 +367,15 @@ fn join(self: PassedValue, given: Option[Fixed]) -> PassedValue {
 
 fn none_passed(self: Vec[Atom@compiler/ir/tree]) -> List[PassedValue] { self.map(|_| PvNone()).to_list() }
 
-fn join_args(self: List[PassedValue], args: Vec[Atom@compiler/ir/tree], own: List[string], env: OrderedMap@std/collections/ordered_map[string, Option[Fixed]])
+fn join_args(self: List[PassedValue], args: Vec[Atom@compiler/ir/tree], own: Vec[string], env: OrderedMap@std/collections/ordered_map[string, Option[Fixed]])
   -> List[PassedValue] {
   let mut joined: List[PassedValue] = [];
-  let mut later_own = own;
   let mut at = 0;
   for passed in self {
     let arg = args.at(at);
-    let passes_own = match later_own {
-      Nil() => false,
-      Cons(param, others) => {
-        later_own = others;
-        arg.var_name() == Some(value: param)
-      }
+    let passes_own = match own.get(at) {
+      Some(param) => arg.var_name() == Some(value: param),
+      None() => false
     };
     joined = Cons(head: if passes_own { passed } else { passed.join(arg.fixed_atom(env).closed_only()) }, tail: joined);
     at = at + 1;
@@ -408,7 +392,7 @@ fn sites_at_call(self: OrderedMap@std/collections/ordered_map[string, List[Passe
       Some(passed) => passed,
       None() => args.none_passed()
     };
-    self.with_entry(label, old.join_args(args, if label == walk.caller.name { walk.caller.params } else { [] }, env))
+    self.with_entry(label, old.join_args(args, if label == walk.caller.name { walk.caller.params } else { empty_vec() }, env))
   }
 }
 

@@ -164,25 +164,31 @@ fn chain_chosen(self: CaseWord, cases: Vec[IrCase@compiler/ir/tree], arm_size: i
 
 pub record BoundTargets { env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], slots: OrderedMap@std/collections/ordered_map[string, i64], pushed: i64 }
 
-pub fn arm_targets(self: FnInfo@compiler/codegen/function/state, names: List[string], env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64,
-  slots: OrderedMap@std/collections/ordered_map[string, i64], pushed: i64) -> BoundTargets {
-  match names {
-    Nil() => BoundTargets(env: env, slots: slots, pushed: pushed),
-    Cons(head, tail) =>
-      if self.ymm_vars.contains(head) {
-        match self.ymm_registers.value_of(head) {
-          Some(number) => self.arm_targets(tail, env.with_entry(head, InYmm(number: number)), depth, slots, pushed),
-          None() => self.arm_targets(tail, env.with_entry(head, InYmmFrame(disp: ymm_local_disp@compiler/places(depth + pushed))),
-            depth, slots.with_entry(head, depth + pushed), pushed + simd_words@compiler/places)
-        }
-      } else {
-        match self.registers.value_of(head) {
-          Some(number) => self.arm_targets(tail, env.with_entry(head, InRegister(number: number)), depth, slots, pushed),
-          None() => self.arm_targets(tail, env.with_entry(head, InFrame(disp: local_disp@compiler/places(depth + pushed))), depth,
-            slots.with_entry(head, depth + pushed), pushed + 1)
+pub fn arm_targets(self: FnInfo@compiler/codegen/function/state, names: Vec[string], env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64) -> BoundTargets {
+  let mut targets = BoundTargets(env: env, slots: empty_ordered_map@std/collections/ordered_map(), pushed: 0);
+  for name in names {
+    let slot = depth + targets.pushed;
+    if self.ymm_vars.contains(name) {
+      match self.ymm_registers.value_of(name) {
+        Some(number) => { targets.env = targets.env.with_entry(name, InYmm(number: number)); },
+        None() => {
+          targets.env = targets.env.with_entry(name, InYmmFrame(disp: ymm_local_disp@compiler/places(slot)));
+          targets.slots = targets.slots.with_entry(name, slot);
+          targets.pushed = targets.pushed + simd_words@compiler/places;
         }
       }
+    } else {
+      match self.registers.value_of(name) {
+        Some(number) => { targets.env = targets.env.with_entry(name, InRegister(number: number)); },
+        None() => {
+          targets.env = targets.env.with_entry(name, InFrame(disp: local_disp@compiler/places(slot)));
+          targets.slots = targets.slots.with_entry(name, slot);
+          targets.pushed = targets.pushed + 1;
+        }
+      }
+    }
   }
+  targets
 }
 
 fn binder_place_of(self: IrCase@compiler/ir/tree, wanted: string) -> FieldPlace@compiler/check/checked {
@@ -194,43 +200,42 @@ fn binder_place_of(self: IrCase@compiler/ir/tree, wanted: string) -> FieldPlace@
   self.places.at(at)
 }
 
-fn fields_into_targets_pass(self: FnInfo@compiler/codegen/function/state, canonical: List[string], c: IrCase@compiler/ir/tree, from: Subject,
+fn fields_into_targets_pass(self: FnInfo@compiler/codegen/function/state, canonical: Vec[string], c: IrCase@compiler/ir/tree, from: Subject,
   slots: OrderedMap@std/collections/ordered_map[string, i64], overwriting: bool) -> Code@compiler/x86[Destination@compiler/destination] {
-  match canonical {
-    Nil() => CEmpty(),
-    Cons(head, tail) => {
-      let place = c.binder_place_of(head);
-      let piece = if self.ymm_vars.contains(head) {
-        if overwriting { CEmpty@compiler/x86() } else {
-          match self.ymm_registers.value_of(head) {
-            Some(number) => from.ymm_into(number, place),
-            None() => match slots.value_of(head) {
-              Some(slot_depth) => from.ymm_into(ymm_acc@compiler/places, place).seq(store_ymm_slot@compiler/places(slot_depth, ymm_acc@compiler/places)),
-              None() => panic("missing frame slot for ymm arm binder")
-            }
+  let mut code = CEmpty@compiler/x86[Destination@compiler/destination]();
+  for at in 0..canonical.len() {
+    let name = canonical.at(at);
+    let place = c.binder_place_of(name);
+    code = code.seq(if self.ymm_vars.contains(name) {
+      if overwriting { CEmpty@compiler/x86() } else {
+        match self.ymm_registers.value_of(name) {
+          Some(number) => from.ymm_into(number, place),
+          None() => match slots.value_of(name) {
+            Some(slot_depth) => from.ymm_into(ymm_acc@compiler/places, place).seq(store_ymm_slot@compiler/places(slot_depth, ymm_acc@compiler/places)),
+            None() => panic("missing frame slot for ymm arm binder")
           }
         }
-      } else {
-        match self.registers.value_of(head) {
-          Some(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
-            CEmpty()
-          } else {
-            from.word_into(number, place)
-          },
-          None() => if overwriting { CEmpty() } else {
-            match slots.value_of(head) {
-              Some(slot_depth) => from.word_into(register_rax@compiler/x86, place).seq(store_slot@compiler/codegen/function/calls(slot_depth, register_rax@compiler/x86)),
-              None() => panic("missing frame slot for arm binder")
-            }
+      }
+    } else {
+      match self.registers.value_of(name) {
+        Some(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(canonical, at + 1, from)) {
+          CEmpty()
+        } else {
+          from.word_into(number, place)
+        },
+        None() => if overwriting { CEmpty() } else {
+          match slots.value_of(name) {
+            Some(slot_depth) => from.word_into(register_rax@compiler/x86, place).seq(store_slot@compiler/codegen/function/calls(slot_depth, register_rax@compiler/x86)),
+            None() => panic("missing frame slot for arm binder")
           }
         }
-      };
-      piece.seq(self.fields_into_targets_pass(tail, c, from, slots, overwriting))
-    }
+      }
+    });
   }
+  code
 }
 
-fn fields_into_targets(self: FnInfo@compiler/codegen/function/state, canonical: List[string], c: IrCase@compiler/ir/tree, from: Subject,
+fn fields_into_targets(self: FnInfo@compiler/codegen/function/state, canonical: Vec[string], c: IrCase@compiler/ir/tree, from: Subject,
   slots: OrderedMap@std/collections/ordered_map[string, i64]) -> Code@compiler/x86[Destination@compiler/destination] {
   self.fields_into_targets_pass(canonical, c, from, slots, false)
     .seq(self.fields_into_targets_pass(canonical, c, from, slots, true))
@@ -242,7 +247,7 @@ pub record LaidCases { code: Code@compiler/x86[Destination@compiler/destination]
 
 pub fn shift(self: Vec[TableEntryAt], by: i64) -> Vec[TableEntryAt] { self.map(|e| { let mut updated = e; updated.at = e.at + by; updated }) }
 
-pub fn stubs_laid(self: FnInfo@compiler/codegen/function/state, cases: Vec[IrCase@compiler/ir/tree], canonical: List[string],
+pub fn stubs_laid(self: FnInfo@compiler/codegen/function/state, cases: Vec[IrCase@compiler/ir/tree], canonical: Vec[string],
   from: Subject, slots: OrderedMap@std/collections/ordered_map[string, i64]) -> LaidCases {
   let mut rest = LaidCases(code: CEmpty(), entries: empty_vec());
   let mut at = cases.len() - 1;
@@ -295,7 +300,7 @@ pub fn past_numbers(self: Vec[IrCase@compiler/ir/tree]) -> i64 { self.past_every
 
 pub record StubChain { code: Code@compiler/x86[Destination@compiler/destination], before_body: i64 }
 
-pub fn general_stubs(self: FnInfo@compiler/codegen/function/state, word: CaseWord, cases: Vec[IrCase@compiler/ir/tree], canonical: List[string], from: Subject,
+pub fn general_stubs(self: FnInfo@compiler/codegen/function/state, word: CaseWord, cases: Vec[IrCase@compiler/ir/tree], canonical: Vec[string], from: Subject,
   slots: OrderedMap@std/collections/ordered_map[string, i64], shared_body_size: i64, is_last: bool) -> StubChain {
   let mut rest = StubChain(code: CEmpty(), before_body: 0);
   let mut at = cases.len() - 1;
@@ -330,7 +335,7 @@ fn next_source(self: List[i64]) -> (i64, List[i64]) {
   }
 }
 
-pub fn fields_taken(self: FnInfo@compiler/codegen/function/state, names: List[string], vectors: Vec[bool], sources: FieldSources, depth: i64, done: TakenFields) -> TakenFields {
+pub fn fields_taken(self: FnInfo@compiler/codegen/function/state, names: Vec[string], vectors: Vec[bool], sources: FieldSources, depth: i64, done: TakenFields) -> TakenFields {
   let mut left = sources;
   let mut taken = done;
   let mut at = 0;
@@ -430,53 +435,54 @@ fn overwrites(self: Subject, number: i64) -> bool {
   }
 }
 
-fn any_overwriting(self: FnInfo@compiler/codegen/function/state, binders: List[string], from: Subject) -> bool {
-  match binders {
-    Nil() => false,
-    Cons(head, tail) => if head == ignored_field@compiler/source { self.any_overwriting(tail, from) } else {
-      match self.registers.value_of(head) {
-        Some(number) => from.overwrites(number) or self.any_overwriting(tail, from),
-        None() => self.any_overwriting(tail, from)
+fn any_overwriting(self: FnInfo@compiler/codegen/function/state, binders: Vec[string], first: i64, from: Subject) -> bool {
+  let mut overwrites = false;
+  for at in first..binders.len() {
+    if binders.at(at) != ignored_field@compiler/source {
+      match self.registers.value_of(binders.at(at)) {
+        Some(number) => if from.overwrites(number) { overwrites = true; break; },
+        None() => {}
       }
     }
   }
+  overwrites
 }
 
-pub fn fields_bound(self: FnInfo@compiler/codegen/function/state, binders: List[string], places: Vec[FieldPlace@compiler/check/checked], at: i64, from: Subject,
+pub fn fields_bound(self: FnInfo@compiler/codegen/function/state, binders: Vec[string], places: Vec[FieldPlace@compiler/check/checked], from: Subject,
   depth: i64, done: BoundFields, overwriting: bool) -> BoundFields {
-  match binders {
-    Nil() => done,
-    Cons(head, tail) => {
-      let place = places.at(at);
-      let next = if head == ignored_field@compiler/source or self.unread.contains(head) { done }
-        else if place.stored.is_vector() {
-          if overwriting { done } else {
-            match self.ymm_registers.value_of(head) {
-              Some(number) => BoundFields(
-                code: done.code.seq(from.ymm_into(number, place)),
-                env: done.env.with_entry(head, InYmm(number: number)),
-                pushed: done.pushed),
-              None() => BoundFields(
-                code: done.code.seq(from.ymm_into(ymm_acc@compiler/places, place)).seq(store_ymm_slot@compiler/places(depth + done.pushed, ymm_acc@compiler/places)),
-                env: done.env.with_entry(head, InYmmFrame(disp: ymm_local_disp@compiler/places(depth + done.pushed))),
-                pushed: done.pushed + simd_words@compiler/places)
-            }
-          }
-        } else {
-          match self.registers.value_of(head) {
-            Some(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
-              done
-            } else {
-              BoundFields(code: done.code.seq(from.word_into(number, place)),
-                env: done.env.with_entry(head, InRegister(number: number)), pushed: done.pushed)
-            },
-            None() => if overwriting { done } else {
-              BoundFields(code: done.code.seq(from.word_into(register_rax@compiler/x86, place)).seq(store_slot@compiler/codegen/function/calls(depth + done.pushed, register_rax@compiler/x86)),
-                env: done.env.with_entry(head, InFrame(disp: local_disp@compiler/places(depth + done.pushed))), pushed: done.pushed + 1)
-            }
-          }
-        };
-      self.fields_bound(tail, places, at + 1, from, depth, next, overwriting)
+  let mut bound = done;
+  for at in 0..binders.len() {
+    let name = binders.at(at);
+    let place = places.at(at);
+    if name == ignored_field@compiler/source or self.unread.contains(name) { continue; }
+    if place.stored.is_vector() {
+      if not overwriting { bound = self.bind_vector_field(name, place, from, depth, bound); }
+    } else {
+      match self.registers.value_of(name) {
+        Some(number) => if from.overwrites(number) == overwriting and not (overwriting and self.any_overwriting(binders, at + 1, from)) {
+          bound = BoundFields(code: bound.code.seq(from.word_into(number, place)),
+            env: bound.env.with_entry(name, InRegister(number: number)), pushed: bound.pushed);
+        },
+        None() => if not overwriting {
+          let slot = depth + bound.pushed;
+          bound = BoundFields(code: bound.code.seq(from.word_into(register_rax@compiler/x86, place)).seq(store_slot@compiler/codegen/function/calls(slot, register_rax@compiler/x86)),
+            env: bound.env.with_entry(name, InFrame(disp: local_disp@compiler/places(slot))), pushed: bound.pushed + 1);
+        }
+      }
+    }
+  }
+  bound
+}
+
+fn bind_vector_field(self: FnInfo@compiler/codegen/function/state, name: string, place: FieldPlace@compiler/check/checked, from: Subject,
+  depth: i64, done: BoundFields) -> BoundFields {
+  match self.ymm_registers.value_of(name) {
+    Some(number) => BoundFields(code: done.code.seq(from.ymm_into(number, place)),
+      env: done.env.with_entry(name, InYmm(number: number)), pushed: done.pushed),
+    None() => {
+      let slot = depth + done.pushed;
+      BoundFields(code: done.code.seq(from.ymm_into(ymm_acc@compiler/places, place)).seq(store_ymm_slot@compiler/places(slot, ymm_acc@compiler/places)),
+        env: done.env.with_entry(name, InYmmFrame(disp: ymm_local_disp@compiler/places(slot))), pushed: done.pushed + simd_words@compiler/places)
     }
   }
 }

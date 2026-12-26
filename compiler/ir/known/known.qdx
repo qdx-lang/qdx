@@ -6,7 +6,7 @@ record PassEdge { from: i64, to_label: string, to_index: i64 }
 
 record ParamFacts { called: List[i64], escaped: List[i64], passes: List[PassEdge] }
 
-record FuncFacts { label: string, params: List[string], facts: ParamFacts, rebound: List[string] }
+record FuncFacts { label: string, params: Vec[string], facts: ParamFacts, rebound: List[string] }
 
 union KnownKind {
   KkFn(target: string),
@@ -23,19 +23,12 @@ record KnownSettling { table: OrderedMap@std/collections/ordered_map[string, Lis
 
 record KnownRules { callable: OrderedMap@std/collections/ordered_map[string, List[i64]], unboxable: OrderedMap@std/collections/ordered_map[string, List[i64]] }
 
-fn index_in(self: List[string], name: string, at: i64) -> i64 {
-  match self {
-    Nil() => -1,
-    Cons(head, tail) => if head == name { at } else { tail.index_in(name, at + 1) }
-  }
-}
-
-fn passes_of(self: Vec[Atom@compiler/ir/tree], params: List[string], label: string, before: List[PassEdge]) -> List[PassEdge] {
+fn passes_of(self: Vec[Atom@compiler/ir/tree], params: Vec[string], label: string, before: List[PassEdge]) -> List[PassEdge] {
   let mut passes = before;
   for index in 0..self.len() {
     match self.at(index).kind {
       AVar(name) => {
-        let from = params.index_in(name, 0);
+        let from = params.index_of(name).unwrap_or(-1);
         if from >= 0 { passes = Cons(head: PassEdge(from: from, to_label: label, to_index: index), tail: passes); }
       },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => {}
@@ -45,7 +38,7 @@ fn passes_of(self: Vec[Atom@compiler/ir/tree], params: List[string], label: stri
 }
 
 trait FactsIn {
-  fn facts_in(self, params: List[string], facts: ParamFacts) -> ParamFacts {
+  fn facts_in(self, params: Vec[string], facts: ParamFacts) -> ParamFacts {
     $(fold_holding[Atom@compiler/ir/tree](code { self }, code { facts }, fn[F: FactsIn]|found, part| code { $part.facts_in(params, $found) }))
   }
 }
@@ -65,10 +58,10 @@ impl[T: FactsIn] FactsIn for List[T] {}
 impl[T: FactsIn] FactsIn for Vec[T] {}
 
 impl FactsIn for Atom@compiler/ir/tree {
-  fn facts_in(self: Atom@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
+  fn facts_in(self: Atom@compiler/ir/tree, params: Vec[string], facts: ParamFacts) -> ParamFacts {
     match self.kind {
       AVar(name) => {
-        let idx = params.index_in(name, 0);
+        let idx = params.index_of(name).unwrap_or(-1);
         if idx < 0 or facts.escaped.contains(idx) { facts } else { let mut updated = facts; updated.escaped = Cons(head: idx, tail: facts.escaped); updated }
       },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => facts
@@ -77,7 +70,7 @@ impl FactsIn for Atom@compiler/ir/tree {
 }
 
 impl FactsIn for Value@compiler/ir/tree {
-  fn facts_in(self: Value@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
+  fn facts_in(self: Value@compiler/ir/tree, params: Vec[string], facts: ParamFacts) -> ParamFacts {
     match self.kind {
       VCall(name, type_args, args) =>
         { let mut updated = facts; updated.passes = args.passes_of(params, name.call_label@compiler/ir/tree(type_args), facts.passes); updated },
@@ -85,7 +78,7 @@ impl FactsIn for Value@compiler/ir/tree {
         let with_args = args.facts_in(params, facts);
         match callee.kind {
           AVar(name) => {
-            let index = params.index_in(name, 0);
+            let index = params.index_of(name).unwrap_or(-1);
             if index < 0 { with_args } else { let mut updated = with_args; updated.called = Cons(head: index, tail: with_args.called); updated }
           },
           AInt(_) | ABool(_) | ABytes(_) | AFn(_) => with_args
@@ -102,28 +95,21 @@ fn funcs_facts(self: Vec[IrFunc@compiler/ir/tree]) -> List[FuncFacts] {
     rebound: f.body.names_bound@compiler/ir/tree([])), tail: facts)).reverse()
 }
 
-fn unbound_indices(self: List[i64], params: List[string], rebound: List[string]) -> List[i64] {
+fn unbound_indices(self: List[i64], params: Vec[string], rebound: List[string]) -> List[i64] {
   match self {
     Nil() => [],
     Cons(head, tail) =>
-      if rebound.contains(params.name_at(head)) { tail.unbound_indices(params, rebound) }
+      if rebound.contains(params.at(head)) { tail.unbound_indices(params, rebound) }
       else { Cons(head: head, tail: tail.unbound_indices(params, rebound)) }
   }
 }
 
-fn rebound_indices(self: List[string], rebound: List[string], index: i64, acc: List[i64]) -> List[i64] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.rebound_indices(rebound, index + 1,
-      if rebound.contains(head) and not acc.contains(index) { Cons(head: index, tail: acc) } else { acc })
+fn rebound_indices(self: Vec[string], rebound: List[string], before: List[i64]) -> List[i64] {
+  let mut indices = before;
+  for index in 0..self.len() {
+    if rebound.contains(self.at(index)) and not indices.contains(index) { indices = Cons(head: index, tail: indices); }
   }
-}
-
-fn name_at(self: List[string], index: i64) -> string {
-  match self {
-    Nil() => "",
-    Cons(head, tail) => if index == 0 { head } else { tail.name_at(index - 1) }
-  }
+  indices
 }
 
 fn call_table(self: List[FuncFacts], table: OrderedMap@std/collections/ordered_map[string, List[i64]]) -> OrderedMap@std/collections/ordered_map[string, List[i64]] {
@@ -138,7 +124,7 @@ fn escape_table(self: List[FuncFacts], table: OrderedMap@std/collections/ordered
   match self {
     Nil() => table,
     Cons(head, tail) => tail.escape_table(
-      table.with_entry(head.label, head.params.rebound_indices(head.rebound, 0, head.facts.escaped)))
+      table.with_entry(head.label, head.params.rebound_indices(head.rebound, head.facts.escaped)))
   }
 }
 
@@ -154,7 +140,7 @@ fn settle_callable_edges(self: List[PassEdge], f: FuncFacts, s: KnownSettling) -
     Nil() => s,
     Cons(head, tail) => tail.settle_callable_edges(f,
       if s.table.index_in_table(head.to_label, head.to_index) and not s.table.index_in_table(f.label, head.from)
-        and not f.rebound.contains(f.params.name_at(head.from)) {
+        and not f.rebound.contains(f.params.at(head.from)) {
         KnownSettling(table: s.table.with_entry(f.label, Cons(head: head.from,
           tail: s.table.value_of(f.label).unwrap_or([]))), changed: true)
       } else { s })
@@ -227,11 +213,8 @@ fn without_bound_name(self: OrderedMap@std/collections/ordered_map[string, Local
   else { self.entries().closures_without_name(name) }
 }
 
-fn without_bound_names(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], names: List[string]) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
-  match names {
-    Nil() => self,
-    Cons(head, tail) => self.without_bound_name(head).without_bound_names(tail)
-  }
+fn without_bound_names(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], names: Vec[string]) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
+  names.fold(self, |closures, name| closures.without_bound_name(name))
 }
 
 fn closures_after_step(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], s: Step@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
@@ -313,32 +296,21 @@ fn extra_closure_args(self: List[KnownArg], args: Vec[Atom@compiler/ir/tree], cl
   })
 }
 
-fn without_known_params(self: List[string], known: List[KnownArg], index: i64) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) =>
-      if known.is_known_at(index) { tail.without_known_params(known, index + 1) }
-      else { Cons(head: head, tail: tail.without_known_params(known, index + 1)) }
-  }
-}
-
 fn cap_param_name(param_index: i64, cap_index: i64) -> string {
   cap_param_mark ++ param_index.to_text() ++ "_" ++ cap_index.to_text()
 }
 
-fn cap_param_names(param_index: i64, index: i64, count: i64) -> List[string] {
-  if index >= count { [] }
-  else { Cons(head: cap_param_name(param_index, index), tail: cap_param_names(param_index, index + 1, count)) }
+fn cap_param_names(param_index: i64, count: i64) -> Vec[string] {
+  let mut names: Vec[string] = empty_vec();
+  for index in 0..count { names = names.push(cap_param_name(param_index, index)); }
+  names
 }
 
-fn extra_closure_params(self: List[KnownArg]) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head.kind {
-      KkFn(_) => tail.extra_closure_params(),
-      KkClosure(_, count) => cap_param_names(head.index, 0, count) ++ tail.extra_closure_params()
-    }
-  }
+fn extra_closure_params(self: List[KnownArg]) -> Vec[string] {
+  self.fold(empty_vec(), |extra, known| match known.kind {
+    KkFn(_) => extra,
+    KkClosure(_, count) => extra ++ cap_param_names(known.index, count)
+  })
 }
 
 fn extra_closure_ymm(self: List[KnownArg], table: Map[string, IrFunc@compiler/ir/tree]) -> Vec[bool] {
@@ -351,25 +323,25 @@ fn extra_closure_ymm(self: List[KnownArg], table: Map[string, IrFunc@compiler/ir
   })
 }
 
-fn known_fn_params(self: List[KnownArg], params: List[string], table: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {
+fn known_fn_params(self: List[KnownArg], params: Vec[string], table: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {
   match self {
     Nil() => table,
     Cons(head, tail) => tail.known_fn_params(params, match head.kind {
-      KkFn(target) => table.with_entry(params.name_at(head.index), target),
+      KkFn(target) => table.with_entry(params.at(head.index), target),
       KkClosure(..) => table
     })
   }
 }
 
-fn known_closure_params(self: List[KnownArg], at: Pos@compiler/source, params: List[string],
+fn known_closure_params(self: List[KnownArg], at: Pos@compiler/source, params: Vec[string],
   table: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   match self {
     Nil() => table,
     Cons(head, tail) => tail.known_closure_params(at, params, match head.kind {
       KkFn(_) => table,
       KkClosure(target, count) =>
-        table.with_entry(params.name_at(head.index),
-          LocalClosure(target: target, caps: cap_param_names(head.index, 0, count).name_atoms@compiler/ir/tree(at)))
+        table.with_entry(params.at(head.index),
+          LocalClosure(target: target, caps: cap_param_names(head.index, count).name_atoms@compiler/ir/tree(at)))
     })
   }
 }
@@ -575,7 +547,7 @@ fn copies_made(self: List[CopyRequest], table: Map[string, IrFunc@compiler/ir/tr
             let body = f.body.fns_known(fn_map, cl_map);
             let extra_params = head.known.extra_closure_params();
             let copy = IrFunc@compiler/ir/tree(name: head.key,
-              params: f.params.without_known_params(head.known, 0) ++ extra_params,
+              params: f.params.without_known(head.known) ++ extra_params,
               param_ymm: f.param_ymm.without_known(head.known) ++ head.known.extra_closure_ymm(table),
               ret_ymm: f.ret_ymm,
               ret_places: f.ret_places,
