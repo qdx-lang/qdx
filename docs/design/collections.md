@@ -223,7 +223,7 @@ These belong to the language and not to a function, since a function would have 
 
 Each step has unit tests, a comparison with a simple model on random operations, and a run of `docs/bench/maps`.
 
-1. **The new functions of `Vec`,** with the sort of `algorithms.md`, and `pop` and `VecPop` go.
+1. **The new functions of `Vec`,** and `pop` and `VecPop` go. The sort of `algorithms.md` waits for step 3 of `O1`.
 2. **The new functions of `Map`,** then **`Set` and `OrderedSet`** on top of the maps, and `Map[K, bool]` or `OrderedMap[K, bool]` in `compiler/` and `std/` moves to them.
 3. **`VecDeque`.**
 4. **`Map` in groups,** with the hash of `algorithms.md`, measured on the compiler's own build too. Its entries stay in one `Vec`, so `O1` changes nothing in how it finds them.

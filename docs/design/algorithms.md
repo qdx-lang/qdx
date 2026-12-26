@@ -14,7 +14,7 @@ All times are from an Intel Core i7-14650HX (WSL2), with one thread on one core.
 
 ## Taken
 
-In the order they are worth building.
+The order in which they are built is further down.
 
 ### 1. Numbers to text and back
 
@@ -132,9 +132,10 @@ Comparing all keys of a node at once, in the shared B-tree of `collections.md`.
 ## Order of work
 
 1. **Numbers and text** (1 and 2) come right after `Vec` everywhere, since nothing else touches them.
-2. **Sorting** (5) goes with the new functions of `Vec`.
-3. **The hash** (4) goes with `Map` in groups, **the heap** (6) and **the ordered map** (7) with their types in `collections.md`.
-4. **UTF-8** (3) follows the vector operations it needs.
+2. **The hash** (4) goes with `Map` in groups and **the heap** (6) with `BinaryHeap`, both before `O1`.
+3. **UTF-8** (3) follows the vector operations it needs, at any time.
+4. **Sorting** (5) waits for step 3 of `O1`. Records then lie side by side in a `Vec`, which changes what moving an item costs, so the sort would have to be tuned twice. Nearly all of it is changing items in place, which `O1` writes in a new way.
+5. **The ordered map** (7) waits for `Rc[T]` of `O1`.
 
 Each is checked against what it replaces on random input before that is taken out.
 
