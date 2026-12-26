@@ -371,7 +371,7 @@ fn main() -> i64 {
 ```
 
 - **Value semantics.** `p.move_by(1, 2)` means exactly what `p = p.moved_by(1, 2)` would, so a copy taken earlier, such as `kept`, keeps its old value. Nothing else can see the change while it happens.
-- **One access at a time.** A call that passes `&mut v` may not pass `v` in any other argument, so `f(&mut v, v)` is refused.
+- **One access at a time.** A call that passes `&mut v` may not pass `v` in any other argument, so `f(&mut v, v)` is refused. Another argument may call something that changes `v`. The arguments are worked out first, so `f` then starts from the changed value.
 - **Part of the type.** The mode is part of the function's type, as in `fn(&mut player, i64, i64) -> ()`, and of a `trait` function's signature. A closure takes its modes from the type it is given, and its `&mut` parameters can be assigned like any other.
 - **Where it is written.** `&mut` is written only before the type of a parameter, in a function type and before the name a call passes. A record field cannot be `&mut`, and neither can a parameter that is also `const`, `template` or `..`.
 - **Cost.** The value is passed in registers and the changed value comes back in registers, as an [`ambient mut`]({{< relref "/language/ambients" >}}) does, so no value is placed in memory to be passed by its address.

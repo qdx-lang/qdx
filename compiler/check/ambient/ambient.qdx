@@ -580,13 +580,32 @@ fn extract_keys(keys: List[string], at: Pos@compiler/source, tup_var: string, tu
   }
 }
 
-fn mut_args_read(self: List[Expr@compiler/check/checked]) -> List[Expr@compiler/check/checked] {
-  self.map(|a| match a.kind {
-    KMutArg(name, is_ambient, _) => { let mut updated = a; updated.kind = if is_ambient { KAmbient(name: name) } else { KVar(name: name) }; updated },
+fn read_when_passed(self: Expr@compiler/check/checked) -> Option[Expr@compiler/check/checked] {
+  match self.kind {
+    KMutArg(name, is_ambient, _) => Some(value: { let mut updated = self; updated.kind = if is_ambient { KAmbient(name: name) } else { KVar(name: name) }; updated }),
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..)
       | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..)
-      | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => a
-  })
+      | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => None()
+  }
+}
+
+fn lower_amb_args(self: AmbLowerCtx, args: List[Expr@compiler/check/checked], env: Map[string, string], next: i64) -> AmbRwExprs {
+  let lowered = self.lower_amb_exprs(args.map(|a| a.read_when_passed().unwrap_or(a)), env, next);
+  let mut updated = lowered; updated.exprs = self.read_last(args, lowered.exprs, lowered.env); updated
+}
+
+fn read_last(self: AmbLowerCtx, args: List[Expr@compiler/check/checked], lowered: List[Expr@compiler/check/checked], env: Map[string, string])
+  -> List[Expr@compiler/check/checked] {
+  match args {
+    Nil() => [],
+    Cons(arg, others) => match lowered {
+      Nil() => panic("an argument was lost while it was lowered"),
+      Cons(first, later) => Cons(head: match arg.read_when_passed() {
+        Some(read) => self.lower_amb_expr(read, env, 0).expr,
+        None() => first
+      }, tail: self.read_last(others, later, env))
+    }
+  }
 }
 
 record MutArgFound { key: string, type: Ty@compiler/source }
@@ -778,7 +797,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
       AmbRwExpr(stmts: bs.stmts ++ b.body.stmts, expr: b.body.result, env: restored, next: b.next)
     },
     KCall(name, type_args, args) => {
-      let a = self.lower_amb_exprs(args.mut_args_read(), env, next);
+      let a = self.lower_amb_args(args, env, next);
       let label = name.instance_label@compiler/source(type_args);
       let rs = runtime_ambs(self.info.reads.value_of(label).unwrap_or([]), self.types);
       let ms = runtime_ambs(self.info.muts.value_of(label).unwrap_or([]), self.types);
@@ -855,7 +874,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KCallIndirect(callee, args, ret) => {
       let c = self.lower_amb_expr(callee, env, next);
-      let a = self.lower_amb_exprs(args.mut_args_read(), c.env, c.next);
+      let a = self.lower_amb_args(args, c.env, c.next);
       let held = c.expr.hold_before(a.stmts, a.next);
       let tup_ty = args.mode_ret(ret);
       e.at.extract(Expr@compiler/check/checked(at: e.at, kind: KCallIndirect(callee: held.expr, args: a.exprs, ret: tup_ty)), ret, tup_ty,
@@ -863,7 +882,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KCallPoly(callee, fn_type, type_args, args, ret) => {
       let c = self.lower_amb_expr(callee, env, next);
-      let a = self.lower_amb_exprs(args.mut_args_read(), c.env, c.next);
+      let a = self.lower_amb_args(args, c.env, c.next);
       let held = c.expr.hold_before(a.stmts, a.next);
       let tup_ty = args.mode_ret(ret);
       e.at.extract(Expr@compiler/check/checked(at: e.at,
@@ -1104,7 +1123,7 @@ fn lower_amb_tail(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KBlock(body, _) => self.lower_amb_tail_block(body, env, next, tail),
     KCall(name, type_args, args) => if not self.hands_back_the_same(name, type_args, args, tail) { self.pack_at_end(tail, self.lower_amb_expr(e, env, next)) } else {
-      let a = self.lower_amb_exprs(args.mut_args_read(), env, next);
+      let a = self.lower_amb_args(args, env, next);
       let rs = runtime_ambs(self.info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), self.types);
       AmbRwBlock(body: Block@compiler/check/checked(stmts: a.stmts, result: Expr@compiler/check/checked(at: e.at,
         kind: KCall(name: name, type_args: type_args, args: a.exprs ++ extra_amb_args(rs, e.at, a.env)))), env: a.env, next: a.next)
