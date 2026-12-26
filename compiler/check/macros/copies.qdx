@@ -1,4 +1,4 @@
-record ConstCopy { label: string, target: string, name: string, values: List[Expr@compiler/check/checked], place: Pos@compiler/source }
+record ConstCopy { label: string, target: string, name: string, values: Vec[Expr@compiler/check/checked], place: Pos@compiler/source }
 
 record Copying { passing: Map[string, List[Passing@compiler/source]], place: Option[Pos@compiler/source] }
 
@@ -45,7 +45,7 @@ fn value_key(self: Value) -> string {
   }
 }
 
-fn negate_written(which: MachineOp@compiler/check/builtins, args: List[Expr@compiler/check/checked]) -> Option[MachineOp@compiler/check/builtins] {
+fn negate_written(which: MachineOp@compiler/check/builtins, args: Vec[Expr@compiler/check/checked]) -> Option[MachineOp@compiler/check/builtins] {
   match which {
     MFloat(op) => match op {
       FoNeg(kind) => evaluate_float(op, args.literal_values()?)?.as_whole().map(|bits| MFloat@compiler/check/builtins(op: FoConstant(kind: kind, bits: bits))),
@@ -86,7 +86,7 @@ fn as_literal(self: Expr@compiler/check/checked) -> Option[Expr@compiler/check/c
       }
     },
     KBuiltin(which, args) =>
-      if self.is_single_literal() { Some(value: self) } else { negate_written(which, args).map(|made| self.with_kind(KBuiltin(which: made, args: []))) },
+      if self.is_single_literal() { Some(value: self) } else { negate_written(which, args).map(|made| self.with_kind(KBuiltin(which: made, args: empty_vec()))) },
     KInt(_) | KBool(_) | KBytes(_) => Some(value: self),
     KBlock(body, _) => if body.stmts.all(|s| s.mentions_static()) { body.result.as_literal() } else { None() },
     KVar(_) | KFn(..) | KNot(_) | KCast(..) | KCompare(..) | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KMake(..)
@@ -95,27 +95,28 @@ fn as_literal(self: Expr@compiler/check/checked) -> Option[Expr@compiler/check/c
   }
 }
 
-record SplitArgs { values: List[Expr@compiler/check/checked], kept: List[Expr@compiler/check/checked] }
+record SplitArgs { values: Vec[Expr@compiler/check/checked], kept: Vec[Expr@compiler/check/checked] }
 
-fn split_by_passing(self: List[Expr@compiler/check/checked], passing: List[Passing@compiler/source], name: string) -> SplitArgs {
-  match self {
-    Nil() => SplitArgs(values: [], kept: []),
-    Cons(head, tail) => match passing {
+fn split_by_passing(self: Vec[Expr@compiler/check/checked], passing: List[Passing@compiler/source], name: string) -> SplitArgs {
+  let mut split = SplitArgs(values: empty_vec(), kept: vec_with_capacity(self.len()));
+  let mut left = passing;
+  for arg in self {
+    match left {
       Nil() => panic("a call has more arguments than its function has parameters"),
       Cons(how, later) => {
-        let mut rest = tail.split_by_passing(later, name);
-        if not how.is_const() { rest.kept = Cons(head: head, tail: rest.kept); }
+        if not how.is_const() { split.kept = split.kept.push(arg); }
         else {
-          match head.as_literal() {
-            Some(value) => { rest.values = Cons(head: value, tail: rest.values); },
-            None() => fail@compiler/report(head.at, "'" ++ name.bare_name@compiler/source()
+          match arg.as_literal() {
+            Some(value) => { split.values = split.values.push(value); },
+            None() => fail@compiler/report(arg.at, "'" ++ name.bare_name@compiler/source()
               ++ "' needs this argument when the program is compiled, so write it out or use a constant")
           }
-        };
-        rest
+        }
+        left = later;
       }
     }
   }
+  split
 }
 
 const const_copy_mark: string = "[const "
@@ -130,7 +131,7 @@ test drop_const_mark_gives_the_function_a_const_copy_was_made_of {
   "fill[pair][const 3]".drop_const_mark() == "fill[pair]" and "fill[pair]".drop_const_mark() == "fill[pair]"
 }
 
-fn copy_label(self: Copying, at: Pos@compiler/source, target: string, name: string, values: List[Expr@compiler/check/checked]) -> string {
+fn copy_label(self: Copying, at: Pos@compiler/source, target: string, name: string, values: Vec[Expr@compiler/check/checked]) -> string {
   let key = values.fold(target, |text, v| text ++ "," ++ v.literal_value().unwrap().value_key());
   match copy_labels.value_of(key) {
     Some(label) => label,
@@ -190,7 +191,7 @@ impl CallsCopies for Expr@compiler/check/checked {
 
 record CopyParams { names: List[string], types: List[Ty@compiler/source], known: Map[string, Expr@compiler/check/checked] }
 
-fn split_params(passing: List[Passing@compiler/source], names: List[string], types: List[Ty@compiler/source], values: List[Expr@compiler/check/checked])
+fn split_params(passing: List[Passing@compiler/source], names: List[string], types: List[Ty@compiler/source], values: Vec[Expr@compiler/check/checked], used: i64)
   -> CopyParams {
   match names {
     Nil() => CopyParams(names: [], types: [], known: empty_map()),
@@ -200,19 +201,14 @@ fn split_params(passing: List[Passing@compiler/source], names: List[string], typ
         Nil() => panic("a parameter lost the way it is passed"),
         Cons(how, later) =>
           if not how.is_const() {
-            let mut rest = split_params(later, later_names, later_types, values);
+            let mut rest = split_params(later, later_names, later_types, values, used);
             rest.names = Cons(head: name, tail: rest.names);
             rest.types = Cons(head: type, tail: rest.types);
             rest
           } else {
-            match values {
-              Nil() => panic("a const parameter lost its value"),
-              Cons(value, more) => {
-                let mut rest = split_params(later, later_names, later_types, more);
-                rest.known = rest.known.with_entry(name, value);
-                rest
-              }
-            }
+            let mut rest = split_params(later, later_names, later_types, values, used + 1);
+            rest.known = rest.known.with_entry(name, values.at(used));
+            rest
           }
       }
     }
@@ -221,7 +217,7 @@ fn split_params(passing: List[Passing@compiler/source], names: List[string], typ
 
 fn copy_body(self: Finishing, wanted: ConstCopy) -> Func@compiler/check/checked {
   let written = self.funcs.value_of(wanted.target).unwrap();
-  let params = split_params(self.copying(None()).const_passing(wanted.name), written.params, written.param_types, wanted.values);
+  let params = split_params(self.copying(None()).const_passing(wanted.name), written.params, written.param_types, wanted.values, 0);
   let run = { let mut updated = self.start_running(written, Some(value: wanted.place)); updated.early = true; updated };
   let w = Folding(run: run, known: params.known, assigned: written.body.fold_parts[Expr@compiler/check/checked]([], |found, e| e.assigned_names(found)), compiler_only: self.compiler_only, in_macro: false);
   let mut changed = written;

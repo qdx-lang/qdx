@@ -490,15 +490,9 @@ pub record AmbRwBinds { stmts: Vec[Stmt@compiler/check/checked], outer_env: Map[
 
 pub record AmbExtract { stmts: Vec[Stmt@compiler/check/checked], env: Map[string, string], next: i64 }
 
-fn extra_amb_args(ambs: List[string], at: Pos@compiler/source, env: Map[string, string]) -> List[Expr@compiler/check/checked] {
-  match ambs {
-    Nil() => [],
-    Cons(head, tail) => {
-      let var_name = env.value_of(amb_key(head)).unwrap_or(amb_param_prefix ++ head);
-      Cons(head: Expr@compiler/check/checked(at: at, kind: KVar(name: var_name)),
-        tail: extra_amb_args(tail, at, env))
-    }
-  }
+fn with_extra_amb_args(self: AmbRwExprs, ambs: List[string], at: Pos@compiler/source) -> Vec[Expr@compiler/check/checked] {
+  ambs.fold(self.exprs, |args, name|
+    args.push(Expr@compiler/check/checked(at: at, kind: KVar(name: self.env.value_of(amb_key(name)).unwrap_or(amb_param_prefix ++ name)))))
 }
 
 fn extra_amb_captures(self: AmbLowerCtx, ambs: List[string], at: Pos@compiler/source, env: Map[string, string])
@@ -587,8 +581,8 @@ fn read_when_passed(self: Expr@compiler/check/checked) -> Option[Expr@compiler/c
   }
 }
 
-fn lower_amb_args(self: AmbLowerCtx, args: List[Expr@compiler/check/checked], env: Map[string, string], next: i64) -> AmbRwExprs {
-  let mut lowered = self.lower_amb_exprs(args.map(|a| a.read_when_passed().unwrap_or(a)).to_vec(), env, next);
+fn lower_amb_args(self: AmbLowerCtx, args: Vec[Expr@compiler/check/checked], env: Map[string, string], next: i64) -> AmbRwExprs {
+  let mut lowered = self.lower_amb_exprs(args.map(|a| a.read_when_passed().unwrap_or(a)), env, next);
   let mut at = 0;
   for arg in args {
     match arg.read_when_passed() {
@@ -602,22 +596,18 @@ fn lower_amb_args(self: AmbLowerCtx, args: List[Expr@compiler/check/checked], en
 
 record MutArgFound { key: string, type: Ty@compiler/source }
 
-fn mut_args_found(self: List[Expr@compiler/check/checked]) -> List[MutArgFound] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head.kind {
-      KMutArg(name, is_ambient, type) =>
-        Cons(head: MutArgFound(key: if is_ambient { amb_key(name) } else { name }, type: type), tail: tail.mut_args_found()),
-      KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..)
-        | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..)
-        | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => tail.mut_args_found()
-    }
-  }
+fn mut_args_found(self: Vec[Expr@compiler/check/checked]) -> List[MutArgFound] {
+  self.fold([], |found, arg| match arg.kind {
+    KMutArg(name, is_ambient, type) => Cons(head: MutArgFound(key: if is_ambient { amb_key(name) } else { name }, type: type), tail: found),
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..)
+      | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..)
+      | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => found
+  }).reverse()
 }
 
-fn mut_arg_keys(self: List[Expr@compiler/check/checked]) -> List[string] { self.mut_args_found().map(|f| f.key) }
+fn mut_arg_keys(self: Vec[Expr@compiler/check/checked]) -> List[string] { self.mut_args_found().map(|f| f.key) }
 
-fn mut_arg_types(self: List[Expr@compiler/check/checked]) -> List[Ty@compiler/source] { self.mut_args_found().map(|f| f.type) }
+fn mut_arg_types(self: Vec[Expr@compiler/check/checked]) -> List[Ty@compiler/source] { self.mut_args_found().map(|f| f.type) }
 
 fn gives_nothing(self: Ty@compiler/source) -> bool { self == TTuple(items: []) }
 
@@ -636,7 +626,7 @@ test handed_back_with_leaves_out_a_result_that_is_nothing {
     and TBool().handed_back_with([number]) == TTuple(items: [TBool(), number]) and nothing.handed_back_with([]) == nothing
 }
 
-fn mode_ret(self: List[Expr@compiler/check/checked], ret: Ty@compiler/source) -> Ty@compiler/source {
+fn mode_ret(self: Vec[Expr@compiler/check/checked], ret: Ty@compiler/source) -> Ty@compiler/source {
   match self.mut_arg_types() {
     Nil() => ret,
     Cons(..) => ret.handed_back_with(self.mut_arg_types())
@@ -725,7 +715,7 @@ fn can_wait(self: Expr@compiler/check/checked) -> bool {
 test can_wait_is_false_for_a_call_and_for_what_can_stop {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
   let one = Expr@compiler/check/checked(at: at, kind: KInt(value: 1));
-  let call = Expr@compiler/check/checked(at: at, kind: KCall(name: "f", type_args: [], args: []));
+  let call = Expr@compiler/check/checked(at: at, kind: KCall(name: "f", type_args: [], args: empty_vec()));
   let of: fn(ArithOp@compiler/check/checked, Expr@compiler/check/checked) -> Expr@compiler/check/checked = |op, right| Expr@compiler/check/checked(at: at, kind: KBinary(op: op, kind: IkI64(), left: one, right: right));
   one.can_wait() and of(ArithAdd(), one).can_wait() and not call.can_wait() and not of(ArithAdd(), call).can_wait() and not of(ArithDiv(), one).can_wait()
 }
@@ -744,7 +734,7 @@ fn hold_if(self: AmbRwExpr, work_follows: bool, next: i64) -> AmbRwExpr {
 test hold_if_names_a_value_only_when_work_follows_that_it_cannot_wait_for {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
   let of: fn(ExprKind@compiler/check/checked) -> AmbRwExpr = |kind| AmbRwExpr(stmts: empty_vec(), expr: Expr@compiler/check/checked(at: at, kind: kind), env: empty_map(), next: 0);
-  let call = of(KCall(name: "f", type_args: [], args: []));
+  let call = of(KCall(name: "f", type_args: [], args: empty_vec()));
   let held = call.hold_if(true, 7);
   held.stmts == [SBind@compiler/check/checked(name: amb_held_prefix ++ "7", value: call.expr)].to_vec() and held.next == 8
     and call.hold_if(false, 7).stmts.is_empty() and call.hold_if(false, 7).next == 7 and of(KInt(value: 1)).hold_if(true, 7).stmts.is_empty()
@@ -803,7 +793,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
       let rs = runtime_ambs(self.info.reads.value_of(label).unwrap_or([]), self.types);
       let ms = runtime_ambs(self.info.muts.value_of(label).unwrap_or([]), self.types);
       let call_e = Expr@compiler/check/checked(at: e.at,
-        kind: KCall(name: name, type_args: type_args, args: a.exprs.to_list() ++ extra_amb_args(rs, e.at, a.env)));
+        kind: KCall(name: name, type_args: type_args, args: a.with_extra_amb_args(rs, e.at)));
       let amb_keys = amb_keys_of(ms, []);
       let keys = args.mut_arg_keys() ++ amb_keys;
       if keys == [] { AmbRwExpr(stmts: a.stmts, expr: call_e, env: a.env, next: a.next) }
@@ -875,7 +865,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
       let a = self.lower_amb_args(args, c.env, c.next);
       let held = c.hold_if(not a.stmts.is_empty(), a.next);
       let tup_ty = args.mode_ret(ret);
-      e.at.extract(Expr@compiler/check/checked(at: e.at, kind: KCallIndirect(callee: held.expr, args: a.exprs.to_list(), ret: tup_ty)), ret, tup_ty,
+      e.at.extract(Expr@compiler/check/checked(at: e.at, kind: KCallIndirect(callee: held.expr, args: a.exprs, ret: tup_ty)), ret, tup_ty,
         args.mut_arg_keys(), held.stmts ++ a.stmts, a.env, held.next)
     },
     KCallPoly(callee, fn_type, type_args, args, ret) => {
@@ -884,14 +874,14 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
       let held = c.hold_if(not a.stmts.is_empty(), a.next);
       let tup_ty = args.mode_ret(ret);
       e.at.extract(Expr@compiler/check/checked(at: e.at,
-        kind: KCallPoly(callee: held.expr, fn_type: fn_type, type_args: type_args, args: a.exprs.to_list(), ret: tup_ty)), ret, tup_ty,
+        kind: KCallPoly(callee: held.expr, fn_type: fn_type, type_args: type_args, args: a.exprs, ret: tup_ty)), ret, tup_ty,
         args.mut_arg_keys(), held.stmts ++ a.stmts, a.env, held.next)
     },
     KMutArg(..) => panic("an argument passed '&mut' reached lowering outside a call"),
     KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => panic("code of a macro reached the lowering of ambients"),
     KBuiltin(which, args) => {
-      let a = self.lower_amb_exprs(args.to_vec(), env, next);
-      AmbRwExpr(stmts: a.stmts, expr: Expr@compiler/check/checked(at: e.at, kind: KBuiltin(which: which, args: a.exprs.to_list())),
+      let a = self.lower_amb_exprs(args, env, next);
+      AmbRwExpr(stmts: a.stmts, expr: Expr@compiler/check/checked(at: e.at, kind: KBuiltin(which: which, args: a.exprs)),
         env: a.env, next: a.next)
     },
     KMake(of, case_index, fields) => {
@@ -936,8 +926,8 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
       }
     },
     KShape(name, types, args) => {
-      let a = self.lower_amb_exprs(args.to_vec(), env, next);
-      AmbRwExpr(stmts: a.stmts, expr: Expr@compiler/check/checked(at: e.at, kind: KShape(name: name, types: types, args: a.exprs.to_list())),
+      let a = self.lower_amb_exprs(args, env, next);
+      AmbRwExpr(stmts: a.stmts, expr: Expr@compiler/check/checked(at: e.at, kind: KShape(name: name, types: types, args: a.exprs)),
         env: a.env, next: a.next)
     },
     KByType(of, machine, other) => {
@@ -948,7 +938,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KTry(operand, shape) => {
       let o = self.lower_amb_expr(operand, env, next);
-      let kept = { let mut updated = shape; updated.kept = pack_keys_fields(self.packed, e.at, restore_shadows(self.packed, self.outside, o.env), empty_vec()).map(|f| f.value).to_list(); updated.kept_types = self.key_types(self.packed); updated };
+      let kept = { let mut updated = shape; updated.kept = pack_keys_fields(self.packed, e.at, restore_shadows(self.packed, self.outside, o.env), empty_vec()).map(|f| f.value); updated.kept_types = self.key_types(self.packed); updated };
       AmbRwExpr(stmts: o.stmts, expr: Expr@compiler/check/checked(at: e.at, kind: KTry(operand: o.expr, shape: kept)),
         env: o.env, next: o.next)
     },
@@ -1066,7 +1056,7 @@ fn pack_at_end(self: AmbLowerCtx, tail: AmbTail, r: AmbRwExpr) -> AmbRwBlock {
   AmbRwBlock(body: body, env: r.env, next: r.next)
 }
 
-fn hands_back_the_same(self: AmbLowerCtx, name: string, type_args: List[Ty@compiler/source], args: List[Expr@compiler/check/checked], tail: AmbTail) -> bool {
+fn hands_back_the_same(self: AmbLowerCtx, name: string, type_args: List[Ty@compiler/source], args: Vec[Expr@compiler/check/checked], tail: AmbTail) -> bool {
   let label = name.instance_label@compiler/source(type_args);
   let changed = args.mut_arg_keys() ++ amb_keys_of(runtime_ambs(self.info.muts.value_of(label).unwrap_or([]), self.types), []);
   changed == self.packed and match self.rets.value_of(label) {
@@ -1103,7 +1093,7 @@ fn lower_amb_tail(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
       let a = self.lower_amb_args(args, env, next);
       let rs = runtime_ambs(self.info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), self.types);
       AmbRwBlock(body: Block@compiler/check/checked(stmts: a.stmts, result: Expr@compiler/check/checked(at: e.at,
-        kind: KCall(name: name, type_args: type_args, args: a.exprs.to_list() ++ extra_amb_args(rs, e.at, a.env)))), env: a.env, next: a.next)
+        kind: KCall(name: name, type_args: type_args, args: a.with_extra_amb_args(rs, e.at)))), env: a.env, next: a.next)
     },
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KCallIndirect(..)
       | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..)
