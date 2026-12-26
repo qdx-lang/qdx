@@ -138,9 +138,20 @@ Comparing all keys of a node at once, in the shared B-tree of `collections.md`.
 
 Each is checked against what it replaces on random input before that is taken out.
 
-## Still to look at
+## What JSON gains
 
-- **Reading JSON** takes about 150 instructions for each byte (`docs/bench/json.md`). simdjson finds the marks of a text 64 bytes at a time.
+`bench/json` writes and reads records with one `f64` each, and more than half of that time went into the exact method for floats. The rows are 1,000 records, in qdx.
+
+| ms | Today | With unrounded scaling |
+| --- | ---: | ---: |
+| Write records | 1.5 | 0.6 |
+| Read text into records | 1.9 | 0.8 |
+| Read text into a `Json` | 0.6 | 0.5 |
+
+What is left is spread over many functions, and no newer algorithm takes away most of it.
+
+- **Records go through a `Json` both ways,** so every object fills a `Map` that is read once. Writing from a record to text and reading from text to a record would leave that out. It is a change of `std/encoding/json/derive` and has not been measured.
+- **Finding marks 64 bytes at a time,** as simdjson does, would help with `plain_end` and `after_space`. These are about a sixth of the instructions of reading into a `Json`, so it comes after the first.
 
 ## Sources
 
