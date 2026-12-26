@@ -18,10 +18,7 @@ pub fn declare_traits(self: Map[string, Symbol@compiler/check/context], traits: 
 
 pub fn trait_func_set(self: List[TraitDecl@compiler/source], set: Map[string, List[TraitParam@compiler/source]])
   -> Map[string, List[TraitParam@compiler/source]] {
-  match self {
-    Nil() => set,
-    Cons(head, tail) => tail.trait_func_set(head.funcs.fold(set, |done, f| done.with_entry(f.name, head.params)))
-  }
+  self.fold(set, |set, t| t.funcs.fold(set, |done, f| done.with_entry(f.name, t.params)))
 }
 
 fn check_self_first(self: List[Param@compiler/source], at: Pos@compiler/source, index: i64) -> i64 {
@@ -35,23 +32,17 @@ fn check_self_first(self: List[Param@compiler/source], at: Pos@compiler/source, 
 }
 
 fn check_trait_func_types(self: Context@compiler/check/context, funcs: List[TraitFunc@compiler/source], errors: List[string]) -> List[string] {
-  match funcs {
-    Nil() => errors,
-    Cons(head, tail) => {
-      head.params.check_self_first(head.at, 0);
-      self.symbols.check_type_params(head.at, head.name, head.type_params, [self_param@compiler/source]);
-      let e1 = self.check_field_types(head.at, head.params, errors);
-      let e2 = self.check_type_written(head.at, head.ret, e1);
-      self.check_trait_func_types(tail, e2)
-    }
-  }
+  funcs.fold(errors, |errors, f| {
+    f.params.check_self_first(f.at, 0);
+    self.symbols.check_type_params(f.at, f.name, f.type_params, [self_param@compiler/source]);
+    let e1 = self.check_field_types(f.at, f.params, errors);
+    let e2 = self.check_type_written(f.at, f.ret, e1);
+    e2
+  })
 }
 
 pub fn check_trait_types(self: Context@compiler/check/context, traits: List[TraitDecl@compiler/source], errors: List[string]) -> List[string] {
-  match traits {
-    Nil() => errors,
-    Cons(head, tail) => self.check_trait_types(tail, self.check_trait_func_types(head.funcs, errors))
-  }
+  traits.fold(errors, |errors, t| self.check_trait_func_types(t.funcs, errors))
 }
 
 fn find_trait(self: Context@compiler/check/context, name: string) -> TraitDecl@compiler/source {
@@ -113,23 +104,13 @@ fn check_impl_place(self: Context@compiler/check/context, i: ImplDecl@compiler/s
   }
 }
 
-fn has_every(self: List[string], wanted: List[string]) -> bool {
-  match wanted {
-    Nil() => true,
-    Cons(head, tail) => self.contains(head) and self.has_every(tail)
-  }
-}
+fn has_every(self: List[string], wanted: List[string]) -> bool { wanted.all(|name| self.contains(name)) }
 
 fn is_arrangement_of(self: List[string], params: List[string]) -> bool {
   self.len() == params.len() and self.has_every(params)
 }
 
-fn written_names(self: List[ImplFunc@compiler/source]) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head.written, tail: tail.written_names())
-  }
-}
+fn written_names(self: List[ImplFunc@compiler/source]) -> List[string] { self.map(|part| part.written) }
 
 fn check_every_func_given(self: ImplDecl@compiler/source, funcs: List[TraitFunc@compiler/source]) -> i64 {
   match funcs {
@@ -171,14 +152,7 @@ fn after_count(self: List[string], count: i64) -> List[string] {
   }
 }
 
-fn traits_of_param(self: List[TypeConstraint@compiler/source], param: string) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) =>
-      if head.param == param { Cons(head: head.shown_trait(), tail: tail.traits_of_param(param)) }
-      else { tail.traits_of_param(param) }
-  }
-}
+fn traits_of_param(self: List[TypeConstraint@compiler/source], param: string) -> List[string] { self.filter(|c| c.param == param).map(|c| c.shown_trait()) }
 
 fn list_params(self: List[string], constraints: List[TypeConstraint@compiler/source]) -> string {
   match self {
@@ -287,30 +261,27 @@ pub fn check_impls_distinct(self: List[ImplDecl@compiler/source], traits: List[T
 
 pub fn impl_table(self: Context@compiler/check/context, impls: List[ImplDecl@compiler/source], table: Map[string, ImplDecl@compiler/source])
   -> Map[string, ImplDecl@compiler/source] {
-  match impls {
-    Nil() => table,
-    Cons(head, tail) => {
-      let trait = self.find_trait(head.trait);
-      if trait.is_closed() {
-        fail@compiler/report(head.at, "'" ++ head.trait.bare_name@compiler/source()
-          ++ "' is a closed trait, so only the types listed where it is declared have it, and no impl can add one")
-      };
-      let inputs = trait.params.input_args@compiler/source(head.trait_args);
-      match inputs.first_where(|t| t.is_type_param@compiler/check/context() and head.type_params.map(|p| p.shown_param@compiler/source()).contains(t.type_name())) {
-        Some(bare) => if bare.stands_for_traits() {
-          fail@compiler/report(head.at, "'" ++ bare.type_name() ++ "' is an input of '" ++ head.trait.bare_name@compiler/source()
-            ++ "' that can be any traits, but an impl is chosen by its inputs, so write the traits it is for")
-        } else { fail@compiler/report(head.at, "'" ++ bare.type_name() ++ "' is an input of '" ++ head.trait.bare_name@compiler/source()
-          ++ "' that can be any type, but an impl is chosen by the type of each input, so write a type such as Box["
-          ++ bare.type_name() ++ "]") },
-        None() => 0
-      };
-      self.check_impl_place(head, trait);
-      self.check_impl_funcs(head, trait, head.funcs);
-      head.check_every_func_given(trait.funcs);
-      self.impl_table(tail, table.with_entry(head.trait.impl_key@compiler/check/context(head.for_type).with_inputs@compiler/source(inputs), head))
-    }
-  }
+  impls.fold(table, |table, i| {
+    let trait = self.find_trait(i.trait);
+    if trait.is_closed() {
+      fail@compiler/report(i.at, "'" ++ i.trait.bare_name@compiler/source()
+        ++ "' is a closed trait, so only the types listed where it is declared have it, and no impl can add one")
+    };
+    let inputs = trait.params.input_args@compiler/source(i.trait_args);
+    match inputs.first_where(|t| t.is_type_param@compiler/check/context() and i.type_params.map(|p| p.shown_param@compiler/source()).contains(t.type_name())) {
+      Some(bare) => if bare.stands_for_traits() {
+        fail@compiler/report(i.at, "'" ++ bare.type_name() ++ "' is an input of '" ++ i.trait.bare_name@compiler/source()
+          ++ "' that can be any traits, but an impl is chosen by its inputs, so write the traits it is for")
+      } else { fail@compiler/report(i.at, "'" ++ bare.type_name() ++ "' is an input of '" ++ i.trait.bare_name@compiler/source()
+        ++ "' that can be any type, but an impl is chosen by the type of each input, so write a type such as Box["
+        ++ bare.type_name() ++ "]") },
+      None() => 0
+    };
+    self.check_impl_place(i, trait);
+    self.check_impl_funcs(i, trait, i.funcs);
+    i.check_every_func_given(trait.funcs);
+    table.with_entry(i.trait.impl_key@compiler/check/context(i.for_type).with_inputs@compiler/source(inputs), i)
+  })
 }
 
 pub fn with_impls(self: Context@compiler/check/context, impls: Map[string, ImplDecl@compiler/source]) -> Context@compiler/check/context {
