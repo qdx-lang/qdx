@@ -178,6 +178,40 @@ only unions can be matched, but this is i64
 
 `match` works on union values. To choose by a number or a truth value, use `if`.
 
+## a pattern in '[' and ']' takes a slice apart
+
+{{< beside >}}
+```qdx
+fn main() -> i64 {
+  let prices = [4, 5].to_vec();
+  match prices {
+    [] => 0,
+    [first, ..] => first
+  }
+}
+```
+
+```error
+a pattern in '[' and ']' takes a slice apart and this is Vec[i64], so borrow it, as in match &items
+```
+
+```fixed
+fn main() -> i64 {
+  let prices = [4, 5].to_vec();
+  match &prices {
+    [] => 0,
+    [first, ..] => first
+  }
+}
+```
+
+```status
+4
+```
+{{< /beside >}}
+
+A [slice]({{< relref "/reference/language/lists#slices" >}}) is a view of a `Vec`, and `&` makes one.
+
 ## is not a case of ...
 
 ```qdx

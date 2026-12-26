@@ -203,7 +203,7 @@ fn main() -> i64 {
 
 A number is not a condition, so compare it.
 
-## 'for' goes through a Vec, a List or a range
+## 'for' goes through a Vec, a slice, a List or a range
 
 {{< beside >}}
 ```qdx
@@ -216,7 +216,7 @@ fn main() -> i64 {
 ```
 
 ```error
-'for' goes through a Vec, a List or a range, but this is string
+'for' goes through a Vec, a slice, a List or a range, but this is string
 ```
 
 ```fixed

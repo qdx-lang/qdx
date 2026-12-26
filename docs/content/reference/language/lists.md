@@ -46,6 +46,74 @@ The brackets and `++` stand for ordinary names, looked up from the file where th
 
 A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, and `std/collections/vec/` provides `at`, `with_at`, `push`, `truncate`, `pop` (returning `VecPop[T]` with `VecEmpty()` and `VecItem(value, rest)`), `++` (via `append`), `sort_by` and the rest on [the library page]({{< relref "/reference/library/collections#dynamic-arrays" >}}). `v.len()` gives the number of items, and `Vec[T]` implements `Equal`, `Order`, `Hash`, `Show`, `Encode`, `Decode` and `Report` over its items when `T` does.
 
+## Slices
+
+`&[T]` is a slice, a view of the items of a `Vec[T]`. `&v` makes one, and it copies no item.
+
+```qdx
+fn total(items: &[i64], sum: i64) -> i64 {
+  match items {
+    [] => sum,
+    [first, ..rest] => total(rest, sum + first)
+  }
+}
+
+fn main() -> i64 {
+  let prices = [10, 20, 12].to_vec();
+  print("{}", total(&prices, 0))
+}
+```
+
+```output
+42
+```
+
+A `match` takes a slice apart. `[]` is the empty one, and `[first, ..rest]` is the first item and a slice of the others. A pattern can name several first items, and `..` alone leaves out the rest.
+
+```qdx
+fn describe(words: &[string]) -> string {
+  match words {
+    [] => "nothing",
+    [only] => only,
+    [first, second] => first ++ " and " ++ second,
+    [first, ..] => first ++ " and more"
+  }
+}
+
+fn main() -> i64 {
+  print("{}", describe(&["salt", "pepper"].to_vec()));
+  print("{}", describe(&["salt", "pepper", "oil"].to_vec()));
+  0
+}
+```
+
+```output
+salt and pepper
+salt and more
+```
+
+A `Vec` before a dot needs no `&`. When no function of that name takes the `Vec` itself, one whose `self` is `&[T]` gets it as a slice.
+
+```qdx
+fn total(self: &[i64]) -> i64 { self.fold(0, |sum, n| sum + n) }
+
+fn main() -> i64 {
+  let prices = [10, 20, 12].to_vec();
+  print("{}", prices.total())
+}
+```
+
+```output
+42
+```
+
+- **Every length has an arm.** A `match` that leaves one out is refused, and the message shows the missing pattern.
+- **A pattern in brackets takes only a slice,** so a `Vec` is matched as `match &v`.
+- **A `for` walks a slice** as it walks a `Vec`.
+- **A slice keeps its whole `Vec`.** A slice that leaves a [`region`]({{< relref "/reference/language/regions" >}}) takes every item of the `Vec` with it. `s.to_vec()` copies only the items of the slice.
+
+The functions of a slice are on [the library page]({{< relref "/reference/library/collections#slices" >}}).
+
 ## SIMD vectors
 
 The eight 256-bit integer vector types `u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4` and `i64x4` hold fixed-width integer lanes directly in `ymm` registers. `+`, `-`, `&`, `|`, `^`, `~`, `==` and `!=` work on all eight types, `*` works on 16-bit and 32-bit lanes, and `<<`, `>>` and `>>>` work on 16-bit, 32-bit and 64-bit lanes. Lane-wise comparisons (`cmpeq`, `cmpgt`, `movemask`), rotations (`rotate_right`), shuffles (`shuffle_bytes`, `unpack_*`, `permute_*`), zero-cost bitcasts (`as_u8x32`..`as_i64x4`) and unaligned 32-byte `bytes` loads (`u8x32_le_at`..`i64x4_le_at`) are listed under [Built in]({{< relref "/reference/library/builtin" >}}) and [SIMD vectors]({{< relref "/reference/library/simd" >}}) on the library page. SIMD vectors are first-class values. They can be stored inline in `record` and `union` fields (including `Option[V]`, `Result[V, E]` with `?`, and `List[V]`), held as 32-byte contiguous elements in `Vec[V]`, and evacuated across `region` boundaries. The closed trait `Simd` in `std/arch/simd/` covers all eight types and implements `Show`, `Hash` and `Report`, and `std/ops` gives them `Equal` and the operators they take. Narrower 128-bit vector types are deferred.

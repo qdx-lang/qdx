@@ -185,14 +185,23 @@ fn parse_unary(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Expr
       value: Expr(at: tokens.first().at, kind: EComplement(operand: operand.value)),
       rest: operand.rest)
   } else if tokens.is_sym("&") {
-    if tokens.after().first().ident_of() != mut_word {
-      fail@compiler/report(tokens.first().at, "'&' before a name is written '&mut', as in 'moved(&mut p)'")
-    };
-    let reference = tokens.after().after().expect_reference();
-    Parsed(value: Expr(at: tokens.first().at, kind: EMut(name: reference.value)), rest: reference.rest)
+    if tokens.after().first().ident_of() != mut_word { self.parse_borrow(tokens) }
+    else {
+      let reference = tokens.after().after().expect_reference();
+      Parsed(value: Expr(at: tokens.first().at, kind: EMut(name: reference.value)), rest: reference.rest)
+    }
   } else {
     self.assign_field(self.dot_loop(self.parse_primary(tokens)).refuse_update())
   }
+}
+
+fn parse_borrow(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Expr@compiler/source] {
+  let borrowed = self.dot_loop(self.parse_primary(tokens.after()));
+  Parsed(value: Expr(at: tokens.first().at, kind: ECall(name: slice_of_name@compiler/source ++ address_mark@compiler/source ++ slice_module@compiler/source,
+    type_args: [], args: [borrowed.value], dotted: false, lookup: ByAddress())), rest: borrowed.rest)
+}
+test parse_borrow_takes_the_fields_after_a_name_and_no_operator {
+  no_type_names().parse_borrow(tokenize@compiler/lex("a.qdx", "&p.items + 1")).rest.is_sym("+")
 }
 
 record FieldTarget { at: Pos@compiler/source, name: string, path: List[string] }
@@ -707,7 +716,7 @@ fn arms_loop(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[List[A
 }
 
 fn parse_arm(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Arm@compiler/source] {
-  if tokens.is_sym("(") {
+  if tokens.is_sym("(") or tokens.is_sym("[") {
     self.parse_patterns_arm(tokens)
   } else {
     let first = tokens.expect_ident();
@@ -749,6 +758,8 @@ fn parse_patterns(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[L
 fn parse_top_pattern(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Pattern@compiler/source] {
   if tokens.is_sym("(") {
     self.parse_tuple_or_paren_pattern(tokens)
+  } else if tokens.is_sym("[") {
+    self.parse_slice_pattern(tokens)
   } else {
     let name = tokens.expect_ident();
     if name.value == ignored_field@compiler/source {
@@ -817,6 +828,8 @@ fn parse_sub_pattern(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parse
   let at = tokens.first().at;
   if tokens.is_sym("(") {
     self.parse_tuple_or_paren_pattern(tokens)
+  } else if tokens.is_sym("[") {
+    self.parse_slice_pattern(tokens)
   } else {
     let name = tokens.expect_ident();
     if name.rest.is_sym("(") {
@@ -827,6 +840,37 @@ fn parse_sub_pattern(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parse
       check_not_a_case(at, name.value);
       Parsed(value: Pattern@compiler/source(at: at, kind: PkVar@compiler/source(name: name.value)), rest: name.rest)
     }
+  }
+}
+
+fn parse_slice_pattern(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[Pattern@compiler/source] {
+  let at = tokens.first().at;
+  let inside = tokens.after();
+  if inside.is_sym("]") { Parsed(value: Pattern@compiler/source(at: at, kind: PkEmpty@compiler/source()), rest: inside.after()) }
+  else if inside.is_sym(rest_mark) {
+    fail@compiler/report(inside.first().at, "'..' stands for the items after the first ones, as in [first, ..rest], and a name alone stands for all of them")
+  }
+  else { self.parse_slice_items(at, inside) }
+}
+
+fn parse_slice_items(self: TypeNames, at: Pos@compiler/source, tokens: List[Token@compiler/lex]) -> Parsed[Pattern@compiler/source] {
+  if tokens.is_sym(rest_mark) { tokens.after().parse_slice_rest() }
+  else {
+    let first = self.parse_arg_pattern(tokens);
+    let rest = if first.rest.is_sym(",") { self.parse_slice_items(first.rest.after().first().at, first.rest.after()) }
+      else { Parsed(value: Pattern@compiler/source(at: at, kind: PkEmpty@compiler/source()), rest: first.rest.expect_sym("]")) };
+    Parsed(value: Pattern@compiler/source(at: at, kind: PkFirst@compiler/source(first: first.value, rest: rest.value)), rest: rest.rest)
+  }
+}
+
+fn parse_slice_rest(self: List[Token@compiler/lex]) -> Parsed[Pattern@compiler/source] {
+  let at = self.first().at;
+  if self.is_sym("]") { Parsed(value: Pattern@compiler/source(at: at, kind: PkWild@compiler/source()), rest: self.after()) }
+  else {
+    let name = self.expect_ident();
+    if name.value == ignored_field@compiler/source { fail@compiler/report(at, "'..' alone leaves out the rest, so it takes no '_'") };
+    check_not_a_case(at, name.value);
+    Parsed(value: Pattern@compiler/source(at: at, kind: PkVar@compiler/source(name: name.value)), rest: name.rest.expect_sym("]"))
   }
 }
 

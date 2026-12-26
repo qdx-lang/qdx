@@ -1,0 +1,150 @@
+const empty_case: string = "[]"
+
+const filled_case: string = "[..]"
+
+fn is_slice_name(self: Context@compiler/check/context, name: string) -> bool {
+  name == slice_type@compiler/source or (name == slice_name@compiler/source and self.find_home(name) == slice_module@compiler/source)
+}
+
+fn slice_item_of(self: Context@compiler/check/context, t: Itype@compiler/check/context) -> Option[Itype@compiler/check/context] {
+  match t {
+    IvRecord(name, args) => if self.is_slice_name(name) { args.first_where(|_| true) } else { None() },
+    IvVar(_) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => None()
+  }
+}
+
+fn slice_itype(self: Context@compiler/check/context, item: Itype@compiler/check/context) -> Itype@compiler/check/context {
+  IvRecord@compiler/check/context(name: self.find_library(slice_name@compiler/source, slice_module@compiler/source), args: [item])
+}
+
+fn slice_cases(self: Itype@compiler/check/context, item: Itype@compiler/check/context) -> List[Icase] {
+  [Icase(name: empty_case, fields: []), Icase(name: filled_case, fields: [Iparam(name: "first", type: item), Iparam(name: "rest", type: self)])]
+}
+
+fn cases_at(self: Context@compiler/check/context, at: Pos@compiler/source, st: Solver@compiler/check/context, rt: Itype@compiler/check/context) -> List[Icase] {
+  match self.slice_item_of(rt) {
+    Some(item) => rt.slice_cases(item),
+    None() => self.iunion_at(at, st, rt).cases
+  }
+}
+
+fn refuse_match(self: Context@compiler/check/context, at: Pos@compiler/source, st: Solver@compiler/check/context, rt: Itype@compiler/check/context) -> never {
+  let shown = st.itype_name@compiler/check/func/unify(rt);
+  if self.slice_item_of(rt) != None() {
+    fail@compiler/report(at, "'" ++ shown ++ "' is taken apart with '[]' and '[first, ..rest]', since it has no cases with names")
+  } else { fail@compiler/report(at, "only unions can be matched, but this is " ++ shown) }
+}
+
+fn sliced_item(self: Context@compiler/check/context, at: Pos@compiler/source, st: Solver@compiler/check/context, rt: Itype@compiler/check/context) -> Itype@compiler/check/context {
+  match self.slice_item_of(rt) {
+    Some(item) => item,
+    None() => {
+      let shown = st.itype_name@compiler/check/func/unify(rt);
+      match rt {
+        IvVec(_) => fail@compiler/report(at, "a pattern in '[' and ']' takes a slice apart and this is " ++ shown ++ ", so borrow it, as in match &items"),
+        IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvTraits(_) | IvFixed(_) => fail@compiler/report(at, "a pattern in '[' and ']' takes a slice apart, but this is " ++ shown)
+      }
+    }
+  }
+}
+
+fn show_before(self: string, rest: string) -> string {
+  if rest == empty_case { "[" ++ self ++ "]" }
+  else if rest.starts_with("[") { "[" ++ self ++ ", " ++ rest.slice(1, rest.len()) }
+  else if rest == "_" { "[" ++ self ++ ", ..]" }
+  else { "[" ++ self ++ ", .." ++ rest ++ "]" }
+}
+test show_before_writes_nested_items_as_one_pattern {
+  "a".show_before(empty_case) == "[a]" and "a".show_before("b".show_before("rest")) == "[a, b, ..rest]" and "_".show_before("_") == "[_, ..]"
+}
+
+fn show_case(self: string, parts: Vec[string]) -> string {
+  if self == empty_case { self }
+  else if self == filled_case { parts.at(0).show_before(parts.at(1)) }
+  else { self ++ "(" ++ parts.join(", ") ++ ")" }
+}
+
+fn label(self: Icase) -> string { if self.name == empty_case or self.name == filled_case { self.name } else { self.name.bare_name@compiler/source() } }
+
+fn call_known(self: Context@compiler/check/context, at: Pos@compiler/source, name: string, item: Itype@compiler/check/context, args: Vec[PExpr@compiler/check/context]) -> PExpr@compiler/check/context {
+  match self.find_signature(name) {
+    None() => panic("'{}' is missing, and slices need it", name),
+    Some(sig) => PExpr@compiler/check/context(at: at, kind: PeCall@compiler/check/context(ctx: self, name: name, shown: name, sig: sig, type_args: [item], args: args))
+  }
+}
+
+const items_field: i64 = 0
+
+const start_field: i64 = 1
+
+fn slice_field(self: PExpr@compiler/check/context, index: i64, of: Itype@compiler/check/context) -> PExpr@compiler/check/context {
+  PExpr@compiler/check/context(at: self.at, kind: PeGet@compiler/check/context(target: self, index: index, of: of))
+}
+
+fn has_no_items(self: Context@compiler/check/context, item: Itype@compiler/check/context, slice: PExpr@compiler/check/context, of: Itype@compiler/check/context) -> PExpr@compiler/check/context {
+  let length = self.call_known(slice.at, "len".impl_label@compiler/source(TVec(elem: TNever())), item, [slice.slice_field(items_field, of)].to_vec());
+  PExpr@compiler/check/context(at: slice.at, kind: PeCompare@compiler/check/context(ctx: self, kind: CGe(), left_at: slice.at, right_at: slice.at,
+    compared: IvFixed@compiler/check/context(t: t_i64@compiler/source()), left: slice.slice_field(start_field, of), right: length))
+}
+
+fn first_item(self: Context@compiler/check/context, item: Itype@compiler/check/context, slice: PExpr@compiler/check/context, of: Itype@compiler/check/context) -> PExpr@compiler/check/context {
+  self.call_known(slice.at, "raw_vec_at", item, [slice.slice_field(items_field, of), slice.slice_field(start_field, of)].to_vec())
+}
+
+fn other_items(self: PExpr@compiler/check/context, of: Itype@compiler/check/context) -> PExpr@compiler/check/context {
+  let number = IvFixed@compiler/check/context(t: t_i64@compiler/source());
+  let one = PExpr@compiler/check/context(at: self.at, kind: PeInt@compiler/check/context(value: 1.exact_from_int@compiler/source(), hex: false, text: "1", of: number));
+  let next = PExpr@compiler/check/context(at: self.at, kind: PeBinary@compiler/check/context(op: ArithAdd@compiler/check/checked(), of: number, left: self.slice_field(start_field, of), right: one));
+  PExpr@compiler/check/context(at: self.at, kind: PeMake@compiler/check/context(of: of, case_index: 0, fields: [
+    PPlaced@compiler/check/context(slot: items_field, value: self.slice_field(items_field, of)), PPlaced@compiler/check/context(slot: start_field, value: next)].to_vec()))
+}
+
+fn bind_slice_parts(self: Context@compiler/check/context, item: Itype@compiler/check/context, slice: PExpr@compiler/check/context, of: Itype@compiler/check/context, names: Vec[string]) -> Vec[PStmt@compiler/check/context] {
+  let values = [self.first_item(item, slice, of), slice.other_items(of)].to_vec();
+  let mut stmts = empty_vec();
+  for i in 0..names.len() {
+    if names.at(i) != ignored_field@compiler/source { stmts = stmts.push(PsBind@compiler/check/context(name: names.at(i), value: values.at(i))); }
+  }
+  stmts
+}
+
+fn switch_on_slice(self: Context@compiler/check/context, at: Pos@compiler/source, item: Itype@compiler/check/context, slice: PExpr@compiler/check/context, of: Itype@compiler/check/context,
+  branches: Vec[DtCaseBranch], made: Itype@compiler/check/context) -> PExpr@compiler/check/context {
+  let empty = branches.at(0);
+  let filled = branches.at(1);
+  if empty.leaf_arm != None() and empty.leaf_arm == filled.leaf_arm { empty.body }
+  else {
+    PExpr@compiler/check/context(at: at, kind: PeIf@compiler/check/context(cond: self.has_no_items(item, slice, of),
+      then_block: PBlock@compiler/check/context(stmts: empty_vec(), result: empty.body),
+      else_block: PBlock@compiler/check/context(stmts: self.bind_slice_parts(item, slice, of, filled.cm.binders.to_vec()), result: filled.body), made: made))
+  }
+}
+
+fn borrow_receiver(self: Context@compiler/check/context, at: Pos@compiler/source, head: Typed@compiler/check/context, name: string, addressed: bool,
+  st: Solver@compiler/check/context) -> Option[Typed@compiler/check/context] {
+  let own = st.resolve(head.type);
+  match own {
+    IvVec(item) => {
+      let slice = self.slice_itype(item);
+      if self.has_function_on(own, name, addressed, st) or not self.has_function_on(slice, name, addressed, st) { None() }
+      else {
+        let mut borrowed = head;
+        borrowed.type = slice;
+        borrowed.value = self.call_known(at, self.find_library(slice_of_name@compiler/source, slice_module@compiler/source), item, [head.value].to_vec());
+        Some(value: borrowed)
+      }
+    },
+    IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvTraits(_) | IvFixed(_) => None()
+  }
+}
+
+fn has_function_on(self: Context@compiler/check/context, receiver: Itype@compiler/check/context, name: string, addressed: bool, st: Solver@compiler/check/context) -> bool {
+  match receiver.head_ast_ty() {
+    None() => false,
+    Some(head) => {
+      let whole = st.receiver_ty(receiver, head);
+      if addressed { self.for_receiver(name, head) != None() or self.for_receiver(name, whole) != None() }
+      else { self.first_visible(self.dot_candidates(head, name)) != None() or self.first_visible(self.dot_candidates(whole, name)) != None() }
+    }
+  }
+}

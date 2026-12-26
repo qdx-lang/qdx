@@ -7,7 +7,7 @@ The types that hold other values, from lists and dynamic arrays to maps, with `R
 
 ## Lists
 
-In `std/collections/list/`. Declares the type `List[T]`, with its cases `Nil` and `Cons`, and the functions on lists. The functions that compare items, which are `sort`, `sort_by` and `contains`, are in `std/slices/`. List literals and `++` are written as [lists]({{< relref "/reference/language/lists#lists" >}}) describes.
+In `std/collections/list/`. Declares the type `List[T]`, with its cases `Nil` and `Cons`, and the functions on lists. The functions that compare items, which are `sort`, `sort_by` and `contains`, are in `std/collections/vec/`. List literals and `++` are written as [lists]({{< relref "/reference/language/lists#lists" >}}) describes.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -78,6 +78,25 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
 | `v.first_where(holds: fn(T) -> bool)` | `Option[T]` | The first item satisfying `holds`, or `None()`. | |
 | `v.sort()`, `v.sort_by(key: fn(T) -> K)` | `Vec[T]` | Sorted by item order or by `key`, with equal items kept in their order. Items already in order are given back as they are. | O(n log n). Uses room for `2n` items while it works. |
+
+## Slices
+
+In `std/collections/slice/`. `&[T]` is a view of the items of a `Vec[T]`, made with `&v` and taken apart as [slices]({{< relref "/reference/language/lists#slices" >}}) describes. It implements `Equal`, `Show`, `Display` and `Report` when `T` does.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `s.len()` | `i64` | The number of items in the slice. | |
+| `s.is_empty()` | `bool` | Whether the slice has no items. | |
+| `s.at(index: i64)` | `T` | The item at `index`, counted from the start of the slice. Stops if `index` is outside it. | One load and two checks. |
+| `s.to_vec()` | `Vec[T]` | A new `Vec` with the items of the slice. | Copies the items. |
+| `s.contains(item: T)` | `bool` | Whether some item equals `item`, for `T: Equal`. | Grows with the length. |
+| `s.map(f: fn(T) -> U)` | `Vec[U]` | Each item transformed by `f`. | One allocation. |
+| `s.filter(keep: fn(T) -> bool)` | `Vec[T]` | The items for which `keep` is true. | |
+| `s.fold(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | |
+| `s.any(holds: fn(T) -> bool)`, `s.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | Stops at the item that decides it. |
+| `s.first_where(holds: fn(T) -> bool)` | `Option[T]` | The first item satisfying `holds`, or `None()`. | |
+
+`&v` stands for `slice_of(v)`.
 
 ## Results
 

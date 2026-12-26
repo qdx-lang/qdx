@@ -62,7 +62,7 @@ param       = [ "const" | "template" | ".." ] name ":" [ "&" "mut" ] type ;
 noted-fields = notes name ":" type { "," notes name ":" type } ;
 type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
             | "u8x32" | "u16x16" | "u32x8" | "u64x4" | "i8x32" | "i16x16" | "i32x8" | "i64x4"
-            | "bool" | "bytes" | "string" | "char" | "never" | "pointer" | "Vec" "[" type "]" | tuple-type | fn-type | name "." "type" | type-reference [ type-args ] ;
+            | "bool" | "bytes" | "string" | "char" | "never" | "pointer" | "Vec" "[" type "]" | "&" "[" type "]" | tuple-type | fn-type | name "." "type" | type-reference [ type-args ] ;
 tuple-type  = "(" [ type "," [ type { "," type } ] ] ")" ;
 fn-type     = "fn" "(" [ [ "&" "mut" ] type { "," [ "&" "mut" ] type } ] ")" "->" type ;
 
@@ -83,7 +83,7 @@ bits           = "&" | "|" | "^" | "<<" | ">>" | ">>>" ;
 compare        = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 additive       = multiplicative { ( "+" | "-" | "++" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
-unary          = ( "-" | "~" ) unary | "&" "mut" reference | field-assign | access ;
+unary          = ( "-" | "~" ) unary | "&" "mut" reference | "&" access | field-assign | access ;
 field-assign   = reference "." name { "." name } "=" expression ;
 access         = primary { "." ( call | name | integer ) | "(" [ expression { "," expression } ] ")" | "?" } ;
 primary        = integer | float | bytes | character | "true" | "false" | reference [ type-args ]
@@ -101,7 +101,8 @@ match          = "match" expression "{" arm { "," arm } "}" ;
 arm            = pattern { "|" pattern } "=>" expression
                | "others" "=>" expression ;
 pattern        = type-name "(" [ arg-pattern { "," arg-pattern } | ".." ] ")"
-               | "(" [ arg-pattern { "," arg-pattern } ] ")" ;
+               | "(" [ arg-pattern { "," arg-pattern } ] ")"
+               | "[" [ arg-pattern { "," arg-pattern } [ "," ".." [ name ] ] ] "]" ;
 arg-pattern    = sub-pattern { "|" sub-pattern } ;
 sub-pattern    = pattern | name | "_" ;
 region         = "region" block ;

@@ -19,7 +19,7 @@ fn main() -> i64 {
 12
 ```
 
-A `for` walks a `Vec` or a `List`. The item has a new name each round, which cannot be assigned.
+A `for` walks a `Vec`, a [slice]({{< relref "/reference/language/lists#slices" >}}) or a `List`. The item has a new name each round, which cannot be assigned.
 
 A tuple is taken apart as in a `let`, and `_` leaves an item without a name.
 

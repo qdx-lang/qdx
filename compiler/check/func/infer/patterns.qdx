@@ -14,7 +14,9 @@ fn pat_shown(self: Pattern@compiler/source) -> string {
       if ignores_all { name ++ "(..)" }
       else { name ++ "(" ++ args.map(|a| a.pat_shown()).join(", ") ++ ")" },
     PkTuple(items) => "(" ++ items.map(|a| a.pat_shown()).join(", ") ++ ")",
-    PkOr(alts) => alts.map(|a| a.pat_shown()).join(" | ")
+    PkOr(alts) => alts.map(|a| a.pat_shown()).join(" | "),
+    PkEmpty() => empty_case,
+    PkFirst(first, rest) => first.pat_shown().show_before(rest.pat_shown())
   }
 }
 
@@ -22,7 +24,7 @@ fn tpat_shown(self: Tpat) -> string {
   match self {
     TpWild() => "_",
     TpVar(name) => name,
-    TpCase(_, _, name, _, args) => name ++ "(" ++ args.map(|a| a.tpat_shown()).join(", ") ++ ")",
+    TpCase(_, _, name, _, args) => name.show_case(args.map(|a| a.tpat_shown())),
     TpTuple(_, _, items) => "(" ++ items.map(|a| a.tpat_shown()).join(", ") ++ ")",
     TpOr(alts) => alts.map(|a| a.tpat_shown()).join(" | ")
   }
@@ -58,11 +60,9 @@ fn iunion_at(self: Context@compiler/check/context, at: Pos@compiler/source, st: 
         Imatched(name: t.type_name(), cases: self.cases_of_itype(name, args.all_to_itype()))
       },
       TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
-        | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) =>
-        fail@compiler/report(at, "only unions can be matched, but this is " ++ st.itype_name@compiler/check/func/unify(rt))
+        | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => self.refuse_match(at, st, rt)
     },
-    IvVar(_) | IvRecord(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) =>
-      fail@compiler/report(at, "only unions can be matched, but this is " ++ st.itype_name@compiler/check/func/unify(rt))
+    IvVar(_) | IvRecord(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => self.refuse_match(at, st, rt)
   }
 }
 
@@ -164,6 +164,14 @@ fn check_tpat(self: Context@compiler/check/context, p: Pattern@compiler/source, 
     PkOr(alts) => {
       let checked = self.check_or_tpats(alts, rt, bp, top_level, st);
       CheckedTpat(pat: TpOr(alts: checked.pats), bindings: checked.bindings, state: checked.state)
+    },
+    PkEmpty() => {
+      self.sliced_item(p.at, st, rt);
+      CheckedTpat(pat: TpCase(of: rt, case_index: 0, case_name: empty_case, total_cases: 2, args: empty_vec()), bindings: bp, state: st)
+    },
+    PkFirst(first, rest) => {
+      let parts = self.check_tpat_list([first, rest], [self.sliced_item(p.at, st, rt), rt], CheckedTpats(pats: empty_vec(), bindings: bp, state: st));
+      CheckedTpat(pat: TpCase(of: rt, case_index: 1, case_name: filled_case, total_cases: 2, args: parts.pats), bindings: parts.bindings, state: parts.state)
     }
   }
 }
@@ -340,10 +348,11 @@ fn check_redundancy(self: Vec[CheckedRow]) -> i64 {
 }
 
 fn wrap_first(self: Vec[string], name: string, count: i64) -> Vec[string] {
-  [name ++ "(" ++ self.slice(0, count).join(", ") ++ ")"].to_vec().append(self.slice(count, self.len()))
+  [name.show_case(self.slice(0, count))].to_vec().append(self.slice(count, self.len()))
 }
 test wrap_first_puts_the_fields_of_a_case_under_its_name {
   ["_", "B()", "_"].to_vec().wrap_first("A", 2) == ["A(_, B())", "_"].to_vec() and ["_"].to_vec().wrap_first("A", 0) == ["A()", "_"].to_vec()
+    and ["a", empty_case, "_"].to_vec().wrap_first(filled_case, 2) == ["[a]", "_"].to_vec()
 }
 
 fn find_missing_in_cases(ctx: Context@compiler/check/context, st: Solver@compiler/check/context, matrix: Vec[Vec[Tpat]], cases: List[Icase], idx: i64, rest_types: List[Itype@compiler/check/context]) -> Option[Vec[string]] {
@@ -353,7 +362,7 @@ fn find_missing_in_cases(ctx: Context@compiler/check/context, st: Solver@compile
       let field_types = head.fields.map(|f| f.type);
       let arity = field_types.len();
       match find_missing(ctx, st, matrix.specialize_case(idx, arity), field_types ++ rest_types) {
-        Some(w) => Some(value: w.wrap_first(head.name.bare_name@compiler/source(), arity)),
+        Some(w) => Some(value: w.wrap_first(head.label(), arity)),
         None() => find_missing_in_cases(ctx, st, matrix, tail, idx + 1, rest_types)
       }
     }
@@ -380,11 +389,11 @@ fn find_missing(ctx: Context@compiler/check/context, st: Solver@compiler/check/c
           find_missing(ctx, st, matrix.specialize_tuple(sig.tuple_arity), sig.tuple_types ++ t_rest).map(|w| w.wrap_first("", sig.tuple_arity))
         }
         else {
-          let cases = if sig.has_union { ctx.iunion_at(Pos@compiler/source(file: "", line: 0, col: 0), st, sig.union_of).cases } else { [] };
+          let cases = if sig.has_union { ctx.cases_at(Pos@compiler/source(file: "", line: 0, col: 0), st, sig.union_of) } else { [] };
           if sig.has_union and sig.present.len() == sig.total_cases { find_missing_in_cases(ctx, st, matrix, cases, 0, t_rest) }
           else {
             find_missing(ctx, st, matrix.default_matrix(), t_rest).map(|w| match first_missing_case(cases, 0, sig.present) {
-              Some(c) => vec_repeat("_", c.fields.len()).append(w).wrap_first(c.name.bare_name@compiler/source(), c.fields.len()),
+              Some(c) => vec_repeat("_", c.fields.len()).append(w).wrap_first(c.label(), c.fields.len()),
               None() => ["_"].to_vec().append(w)
             })
           }
@@ -574,14 +583,14 @@ record CompiledBranchesRes {
 }
 
 fn compile_union_cases(ctx: Context@compiler/check/context, st: Solver@compiler/check/context, at: Pos@compiler/source, res_ty: Itype@compiler/check/context, scrut_var: string, rest_cols: Vec[DtCol], rows: Vec[DtRow],
-  cases: List[Icase], bodies: Vec[PExpr@compiler/check/context], next_id: i64) -> CompiledBranchesRes {
+  cases: List[Icase], bodies: Vec[PExpr@compiler/check/context], kept: Vec[string], next_id: i64) -> CompiledBranchesRes {
   let mut branches = empty_vec();
   let mut next = next_id;
   for c in cases {
     let index = branches.len();
     let field_types = c.fields.map(|f| f.type);
     let sub_rows = dt_specialize(rows, scrut_var, |p| p.fields_in_case(index, c.fields.len()));
-    let fields = make_field_cols(sub_rows, field_types, live_dt_names(rest_cols, sub_rows), next);
+    let fields = make_field_cols(sub_rows, field_types, kept.append(live_dt_names(rest_cols, sub_rows)), next);
     let sub = compile_dt(ctx, st, at, res_ty, fields.cols.append(rest_cols), sub_rows, bodies, fields.next_id);
     let binders = fields.cols.map(|f| f.var_name).to_list();
     branches = branches.push(DtCaseBranch(cm: CaseMatch@compiler/check/checked(case_index: index, binders: binders), body: sub.expr, leaf_arm: sub.leaf_arm));
@@ -625,7 +634,8 @@ fn compile_dt(ctx: Context@compiler/check/context, st: Solver@compiler/check/con
     let rows_now = expand_or_col0(rows.map(|r| { let mut updated = r; updated.pats = r.pats.with_first(split_idx); updated }));
     let rt = st.resolve(c0.col_ty);
     let tuple = rt.tuple_items_of();
-    let needs_name = c0.direct.map(|_| tuple.map(|_| true).unwrap_or(col0_is_bound(rows_now))).unwrap_or(false);
+    let slice = ctx.slice_item_of(rt);
+    let needs_name = c0.direct.map(|_| tuple != None() or slice != None() or col0_is_bound(rows_now)).unwrap_or(false);
     let var = if needs_name { "%pat" ++ next_id.to_text() } else { c0.var_name };
     let value = c0.direct.unwrap_or(plain_var(at, c0.var_name));
     let named = if needs_name { [PsBind@compiler/check/context(name: var, value: value)].to_vec() } else { empty_vec() };
@@ -633,17 +643,20 @@ fn compile_dt(ctx: Context@compiler/check/context, st: Solver@compiler/check/con
     match tuple {
       Some(item_types) => {
         let sub_rows = dt_specialize(rows_now, var, |p| p.fields_in_tuple(item_types.len()));
-        let fields = make_field_cols(sub_rows, item_types, live_dt_names(rest_cols, sub_rows), first_id);
+        let fields = make_field_cols(sub_rows, item_types, [var].to_vec().append(live_dt_names(rest_cols, sub_rows)), first_id);
         let sub = compile_dt(ctx, st, at, res_ty, fields.cols.append(rest_cols), sub_rows, bodies, fields.next_id);
         let stmts = named.append(project_tuple_cols(at, var, rt, fields.cols));
         if stmts.is_empty() { sub } else { DtCompiled(expr: sub.expr.behind_stmts(at, stmts, res_ty), leaf_arm: None(), next_id: sub.next_id) }
       },
       None() => {
-        let cases = ctx.iunion_at(at, st, rt).cases;
-        let compiled = compile_union_cases(ctx, st, at, res_ty, var, rest_cols, rows_now, cases, bodies, first_id);
+        let kept = if slice == None() { empty_vec() } else { [var].to_vec() };
+        let compiled = compile_union_cases(ctx, st, at, res_ty, var, rest_cols, rows_now, ctx.cases_at(at, st, rt), bodies, kept, first_id);
         let scrutinee = if needs_name { plain_var(at, var) } else { value };
-        let switch = PExpr@compiler/check/context(at: at, kind: PeSwitch@compiler/check/context(
-          scrutinee: scrutinee, arms: merge_branches(compiled.branches), of: rt, made: res_ty));
+        let switch = match slice {
+          Some(item) => ctx.switch_on_slice(at, item, scrutinee, rt, compiled.branches, res_ty),
+          None() => PExpr@compiler/check/context(at: at, kind: PeSwitch@compiler/check/context(
+            scrutinee: scrutinee, arms: merge_branches(compiled.branches), of: rt, made: res_ty))
+        };
         DtCompiled(expr: switch.behind_stmts(at, named, res_ty), leaf_arm: None(), next_id: compiled.next_id)
       }
     }

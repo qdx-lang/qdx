@@ -9,20 +9,10 @@ Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the h
 
 ## The first item and the rest
 
-About 300 places in the checker and the resolver take the parsed program, the types and names apart as a first item and the rest. The parser passes its remaining tokens through 146 functions in the same way. All of them wait for `&[T]` and its pattern.
+About 300 places in the checker and the resolver take the parsed program, the types and names apart as a first item and the rest. The parser passes its remaining tokens through 146 functions in the same way. All of them move to `&[T]` and its pattern `[first, ..rest]`, which are built and documented in `docs/content/reference/language/lists.md`.
 
-```text
-fn sum(items: &[i64], total: i64) -> i64 {
-  match items {
-    [] => total,
-    [first, ..rest] => sum(rest, total + first)
-  }
-}
-```
-
-- **`rest` copies no item.** It is a borrowed `&[T]`, which is where the rest starts and how many items it has.
-- **It is read-only for now and has no lifetimes,** since no value changes before `O1`. `O1` adds them.
-- **It costs what the linked list costs.** Measured on 26 December 2026, a walk written as this pattern will be lowered runs as many instructions, allocates nothing and takes less time, because `unbox` already passes the two parts apart.
+- **A slice is the `Vec` and where it starts,** a record of `std/collections/slice`. It is read-only and has no lifetimes, since no value changes before `O1`. `O1` adds them, and makes a slice the address of its first item and a length.
+- **It costs no more than the linked list.** Measured on 26 December 2026 in instructions an item, a sum takes 0.8 as a slice and 6.0 as a list, since it becomes a vector loop. A sum over records takes 9.1 and 10.1, and a function that is not a loop 17.1 and 16.1, in slightly less time.
 
 ## What stays linked
 
@@ -30,6 +20,8 @@ fn sum(items: &[i64], total: i64) -> i64 {
 - `std/crypto/sha256` keeps its list of round constants for now. The optimiser writes out all 64 rounds when a list of known numbers is passed to a function that calls itself, and it does not do so for a `Vec` or a `for`, which makes hashing take 2.3 times the instructions. The constants become a fixed array, whose length is known (`arrays.md`), and unrolling a walk over one belongs to the LIR. That has to be there before this list goes.
 
 ## Order of work
+
+Step 1 is built.
 
 1. `&[T]` and `[first, ..rest]`.
 2. The 300 places and the parser, once.
