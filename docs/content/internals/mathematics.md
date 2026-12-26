@@ -145,7 +145,11 @@ Where a function takes another way, and why the limit lies there.
 
 ## Text of a float
 
-Up to `f64`, showing and reading multiply the digits by a power of ten from a table (`std/math/generic/decimal`). The result keeps two bits after the point and whether anything was left over, which is enough to round once. The method is unrounded scaling, published by Russ Cox in 2026 with a proof. The table takes 11 KB.
+Up to `f64`, showing and reading multiply the digits once by a power of ten from a table (`std/math/generic/decimal`). The product has 192 bits, and its error is less than one unit of the lowest word that counts. The table takes 11 KB.
+
+- **Showing** looks at the numbers between the middles to the two neighbouring floats, all of which read back as the same float. A usual one is decided from the top two words of one product. One near a border, and every power of two, takes all three words.
+- **Reading** and showing with a fixed number of places round once, with ties to the even number.
+- **It is proved exact.** `docs/tables/power_of_ten/check_bounds.py` checks each row of the table and proves, for every power and every shift the code uses, that the error can never reach a border. It runs in a second, and is run again when the table or a constant changes. `make_table.py` beside it makes the table.
 
 An exact method on whole numbers of any size serves `f128`, texts of more than 19 digits and more places than 64 bits hold. It is in `std/text/parse/float.qdx` and `std/fmt/float/float.qdx`. Tests compare the two at every exponent of an `f64` and every power of ten.
 
@@ -171,4 +175,4 @@ The functions were compared with MPFR 4.2.1 on 24 December 2026. All results wer
 - **Long runs of ones or zeros** find a sum that grows past its top word. The first `ln_1p` of `f128` was wrong for one input in 14 million because of one, so the tests use such numbers.
 - **The exact path was also run alone,** on 250,000 values of each exponential and logarithm and 40,000 to 100,000 of each function on angles.
 - **The arithmetic of `f128`** gave the results of Berkeley TestFloat, and those of Berkeley SoftFloat on 9 million more cases.
-- **Text.** Every positive `f32` and 200 million `f64` were shown as another published method shows them, and 500 million texts were read as Rust reads them. In qdx, 800,000 rounds of random numbers and texts, right and wrong ones, gave what the exact method gave. Each of the 696 rows of the table was checked against exact arithmetic.
+- **Text.** Every positive `f32` and 4 billion random `f64` were shown as another published method shows them, and read back as themselves. 4 billion random numbers of up to 20 digits were read, and as many rounded to a fixed number of places, as that method does it. 1.5 million rounds of random numbers of four types and random texts, right and wrong ones, gave what the exact method gives.

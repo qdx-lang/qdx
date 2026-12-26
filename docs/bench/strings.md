@@ -38,11 +38,11 @@ In ns for each, measured on 26 December 2026, by the exact method that all float
 
 | | Exact method | Scaling |
 | --- | ---: | ---: |
-| Show an `f64` of 17 digits | 4,400 | 54 |
+| Show an `f64` of 17 digits | 4,400 | 57 |
 | Show an `f64` of few digits | 1,900 | 55 |
-| Show an `f64` with two places | 1,450 | 48 |
-| Read an `f64` of 16 digits | 3,000 | 66 |
-| Read an `f64` of few digits | 2,600 | 50 |
+| Show an `f64` with two places | 1,450 | 45 |
+| Read an `f64` of 16 digits | 3,000 | 67 |
+| Read an `f64` of few digits | 2,600 | 51 |
 
 `std` of Rust shows an `f64` in 47 to 60 ns, reads one in 9 to 11 ns and shows an `i64` in 12 ns, which takes 34 ns here. Reading goes over the digits twice, one byte at a time. Eight at a time is open.
 

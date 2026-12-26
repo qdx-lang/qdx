@@ -1,145 +1,572 @@
 #[derive(Equal, Show, Report)]
 pub record WholeDecimal { digits: u64, tens: i64 }
 
-const log_two_bits: i64 = 18
+record FloatParts { significand: u64, exponent: i64, is_closer_below: bool }
 
-const log_ten_of_two: i64 = 78913
+record TableEntry { high: u64, low: u64 }
 
-const log_ten_bits: i64 = 15
+record ProductTop { high: u64, middle: u64 }
 
-const log_two_of_ten: i64 = 108853
+record ScaledProduct { high: u64, middle: u64, low: u64 }
 
-const closer_log_bits: i64 = 21
+record HalfStep { quotient: u64, half: u64, is_possible_tie: bool }
 
-const closer_log_of_two: i64 = 631305
+const word_bits: i64 = 64
 
-const closer_log_of_four_thirds: i64 = 261663
+const top_bit_shift: i64 = 63
 
-const fraction_bits: i64 = 2
+const top_bit_word: u64 = 0x8000000000000000
 
-const word: i64 = 64
+const largest_word: u64 = 0xFFFFFFFFFFFFFFFF
 
-const fn tens_in_power_of_two(power: i64) -> i64 { (power * log_ten_of_two) >> log_two_bits }
+const word_bytes: i64 = 8
 
-const fn twos_in_power_of_ten(power: i64) -> i64 { (power * log_two_of_ten) >> log_ten_bits }
+const table_entry_shift: i64 = 4
 
-const fn shift_after(exponent: i64, tens: i64) -> i64 { -(exponent + twos_in_power_of_ten(tens) + fraction_bits + 1) }
+const table_precision_offset: i64 = 127
 
-const fn scale(self: u64, exponent: i64, tens: i64) -> u64 {
-  let one: u64 = 1;
-  let shift = shift_after(exponent, tens);
-  if shift >= word { one }
-  else {
-    let at = (tens - first_power_of_ten@std/math/generic/tables) * power_of_ten_entry_size@std/math/generic/tables;
-    let factor = power_of_ten_table@std/math/generic/tables.u64_le_at(at);
-    let high = self.mul_high(factor);
-    if (high & ((one << shift) - one)) != 0 { (high >> shift) | one }
-    else {
-      let middle = self * factor;
-      let excess = self.mul_high(power_of_ten_table@std/math/generic/tables.u64_le_at(at + 8));
-      let whole = (if middle < excess { high - one } else { high }) >> shift;
-      if middle - excess > one { whole | one } else { whole }
+const product_top_word_bits: i64 = 128
+
+const exponent_bias_offset: i64 = 3
+
+const first_asymmetric_exponent: i64 = 2
+
+const normal_exponent_offset: i64 = 2
+
+const log_shift: i64 = 32
+
+const log2_of_ten: i64 = 14267572527
+
+const log10_of_two: i64 = 1292913986
+
+const log10_of_four_thirds: i64 = 536607788
+
+const reciprocal_ten: u64 = 0xCCCCCCCCCCCCCCCD
+
+const reciprocal_ten_shift: i64 = 3
+
+const inverse_five_to_eight: u64 = 0xC767074B22E90E21
+
+const limit_over_ten_to_eight: u64 = 0x0000002AF31DC462
+
+const eight_zeros: i64 = 8
+
+const inverse_five_to_four: u64 = 0xD288CE703AFB7E91
+
+const limit_over_ten_to_four: u64 = 0x00068DB8BAC710CC
+
+const four_zeros: i64 = 4
+
+const inverse_five_to_two: u64 = 0x8F5C28F5C28F5C29
+
+const limit_over_ten_to_two: u64 = 0x028F5C28F5C28F5D
+
+const two_zeros: i64 = 2
+
+const limit_over_ten: u64 = 0x199999999999999A
+
+const one_zero: i64 = 1
+
+const max_single_word_power: i64 = 27
+
+const max_nearest_power: i64 = 308
+
+const nearest_power_span: u64 = u64(max_nearest_power - min_power_of_ten@std/math/generic/tables)
+
+const max_exact_power: i64 = 55
+
+const min_exact_negative_power: i64 = -27
+
+const endpoint_margin: u64 = 2
+
+const endpoint_window: u64 = 4
+
+const center_margin_below: u64 = 20
+
+const center_window: u64 = 30
+
+const shortest_center_shift: i64 = 5
+
+const shortest_upper_step_shift: i64 = 4
+
+const shortest_lower_step_shift: i64 = 3
+
+const shortest_upper_step_units: u64 = 16
+
+const shortest_asymmetric_step_units: u64 = 8
+
+const shortest_shift_origin: i64 = 124
+
+const normalized_product_base_exponent: i64 = 190
+
+const normal_nearest_shift_base: i64 = 62
+
+const rounded_zero_shift: i64 = 192
+
+const rounded_minimum_shift: i64 = 126
+
+const rounded_border_shift: i64 = 127
+
+const rounded_border_half_shift: i64 = 62
+
+const fn power_of_two_for_ten(power: i64) -> i64 { ((power * log2_of_ten) >> log_shift) - table_precision_offset }
+
+const fn unpack_float(self: u64, layout: FloatLayout@std/math/generic/number) -> FloatParts {
+  let fraction_bits = layout.precision - 1;
+  let fraction = self & ((u64(1) << fraction_bits) - 1);
+  let half_exponent = 1 << (layout.exponent_bits - 1);
+  let exponent_mask = (u64(half_exponent) << 1) - 1;
+  let raw_exponent = i64((self >> fraction_bits) & exponent_mask);
+  let normal_bit = (raw_exponent | -raw_exponent) >>> top_bit_shift;
+  let smallest_unit = exponent_bias_offset - half_exponent - layout.precision;
+  let significand = fraction | (u64(normal_bit) << fraction_bits);
+  let exponent = smallest_unit + raw_exponent - normal_bit;
+  let is_closer_below = (fraction | u64((raw_exponent - first_asymmetric_exponent) >>> top_bit_shift)) == 0;
+  FloatParts(significand: significand, exponent: exponent, is_closer_below: is_closer_below)
+}
+
+const fn table_offset(power: i64) -> i64 { (power - min_power_of_ten@std/math/generic/tables) << table_entry_shift }
+
+const fn table_high(power: i64) -> u64 {
+  power_of_ten_table@std/math/generic/tables.u64_le_at(table_offset(power) + word_bytes)
+}
+
+const fn table_entry(power: i64) -> TableEntry {
+  let offset = table_offset(power);
+  let low = power_of_ten_table@std/math/generic/tables.u64_le_at(offset);
+  let high = power_of_ten_table@std/math/generic/tables.u64_le_at(offset + word_bytes);
+  TableEntry(high: high, low: low)
+}
+
+const fn multiply_high(self: u64, high: u64) -> ProductTop {
+  ProductTop(high: self.mul_high(high), middle: self * high)
+}
+
+const fn carry_of(left: u64, right: u64, sum: u64) -> u64 { ((left & right) | ((left | right) & ~sum)) >> top_bit_shift }
+
+const fn borrow_of(left: u64, right: u64, difference: u64) -> u64 { ((~left & right) | ((~left | right) & difference)) >> top_bit_shift }
+
+const fn multiply_top(self: TableEntry, factor: u64) -> ProductTop {
+  let upper_low = factor * self.high;
+  let lower_high = factor.mul_high(self.low);
+  let middle = upper_low + lower_high;
+  ProductTop(high: factor.mul_high(self.high) + carry_of(upper_low, lower_high, middle), middle: middle)
+}
+
+const fn shift_left(self: TableEntry, count: i64) -> ScaledProduct {
+  let back = word_bits - count;
+  ScaledProduct(high: self.high >> back, middle: (self.high << count) | (self.low >> back), low: self.low << count)
+}
+
+const fn add(self: ScaledProduct, other: ScaledProduct) -> ScaledProduct {
+  let low = self.low + other.low;
+  let low_carry = carry_of(self.low, other.low, low);
+  let middle_first = self.middle + other.middle;
+  let middle = middle_first + low_carry;
+  let high_carry = carry_of(self.middle, other.middle, middle_first) + carry_of(middle_first, low_carry, middle);
+  ScaledProduct(high: self.high + other.high + high_carry, middle: middle, low: low)
+}
+
+const fn subtract(self: ScaledProduct, other: ScaledProduct) -> ScaledProduct {
+  let low = self.low - other.low;
+  let low_borrow = borrow_of(self.low, other.low, low);
+  let middle_first = self.middle - other.middle;
+  let middle = middle_first - low_borrow;
+  let high_borrow = borrow_of(self.middle, other.middle, middle_first) + borrow_of(middle_first, low_borrow, middle);
+  ScaledProduct(high: self.high - other.high - high_borrow, middle: middle, low: low)
+}
+
+const fn is_low_exact(low: u64, power: i64, factor: u64) -> bool {
+  if power >= 0 and power <= max_exact_power { low == 0 }
+  else if power >= min_exact_negative_power and power < 0 { low < factor }
+  else { false }
+}
+
+const fn is_exact(self: ScaledProduct, power: i64, factor: u64, shift: i64) -> bool {
+  let mask = (u64(1) << shift) - 1;
+  ((self.high & mask) | self.middle) == 0 and is_low_exact(self.low, power, factor)
+}
+
+const fn split_halves(high: u64, middle: u64, shift: i64) -> HalfStep {
+  let halves = high >> shift;
+  let quotient = halves >> 1;
+  let half = halves & 1;
+  let mask = (u64(1) << shift) - 1;
+  let rest = (high & mask) | middle | (half ^ 1) | (quotient & 1);
+  HalfStep(quotient: quotient, half: half, is_possible_tie: rest == 0)
+}
+
+const fn round_possible_tie(quotient: u64, low: u64, power: i64, factor: u64) -> u64 {
+  if is_low_exact(low, power, factor) { quotient } else { quotient + 1 }
+}
+
+const fn divide_by_ten(self: u64) -> u64 { self.mul_high(reciprocal_ten) >> reciprocal_ten_shift }
+
+const fn strip_power_of_ten(self: WholeDecimal, inverse: u64, limit: u64, count: i64) -> WholeDecimal {
+  let quotient = (self.digits * inverse).rotate_right(count);
+  let signed_mask = i64(~quotient & (quotient - limit)) >> top_bit_shift;
+  let mask = u64(signed_mask);
+  WholeDecimal(digits: (quotient & mask) | (self.digits & ~mask), tens: self.tens + (signed_mask & count))
+}
+
+const fn strip_trailing_zeros(self: WholeDecimal) -> WholeDecimal {
+  let mut value = self.digits;
+  let mut power = self.tens;
+  let quotient_eight = (value * inverse_five_to_eight).rotate_right(eight_zeros);
+  if quotient_eight < limit_over_ten_to_eight {
+    value = quotient_eight;
+    power = power + eight_zeros;
+  }
+  let quotient_four = (value * inverse_five_to_four).rotate_right(four_zeros);
+  if quotient_four < limit_over_ten_to_four {
+    value = quotient_four;
+    power = power + four_zeros;
+  }
+  WholeDecimal(digits: value, tens: power)
+    .strip_power_of_ten(inverse_five_to_two, limit_over_ten_to_two, two_zeros)
+    .strip_power_of_ten(reciprocal_ten, limit_over_ten, one_zero)
+}
+
+const fn choose_in_interval(center: ScaledProduct, power: i64, factor: u64, half_shift: i64, lower: u64, upper: u64, tens: i64) -> WholeDecimal {
+  let upper_tens = upper.divide_by_ten();
+  if upper_tens * 10 >= lower {
+    WholeDecimal(digits: upper_tens, tens: tens + 1).strip_trailing_zeros()
+  } else {
+    let step = split_halves(center.high, center.middle, half_shift);
+    let nearest = if step.is_possible_tie { round_possible_tie(step.quotient, center.low, power, factor) }
+      else { step.quotient + step.half };
+    let chosen = if nearest < lower { lower } else if nearest > upper { upper } else { nearest };
+    WholeDecimal(digits: chosen, tens: tens)
+  }
+}
+
+const fn exact_shortest_decimal(significand: u64, exponent: i64, is_closer_below: bool) -> WholeDecimal {
+  let tens = if is_closer_below { (exponent * log10_of_two - log10_of_four_thirds) >> log_shift }
+    else { (exponent * log10_of_two) >> log_shift };
+  let power = -tens;
+  let entry = table_entry(power);
+  let half_shift = -exponent - power_of_two_for_ten(power) - shortest_shift_origin;
+  let whole_shift = half_shift + 1;
+  let factor = significand << shortest_center_shift;
+  let top = entry.multiply_top(factor);
+  let center = ScaledProduct(high: top.high, middle: top.middle, low: factor * entry.low);
+  let upper_product = center.add(entry.shift_left(shortest_upper_step_shift));
+  let lower_step_shift = if is_closer_below { shortest_lower_step_shift } else { shortest_upper_step_shift };
+  let lower_product = center.subtract(entry.shift_left(lower_step_shift));
+  let lower_quotient = lower_product.high >> whole_shift;
+  let upper_quotient = upper_product.high >> whole_shift;
+  let accept_bounds = (significand & 1) == 0;
+  let lower_factor = factor - (if is_closer_below { shortest_asymmetric_step_units } else { shortest_upper_step_units });
+  let lower = if accept_bounds and lower_product.is_exact(power, lower_factor, whole_shift) { lower_quotient } else { lower_quotient + 1 };
+  let upper = if not accept_bounds and upper_product.is_exact(power, factor + shortest_upper_step_units, whole_shift) { upper_quotient - 1 } else { upper_quotient };
+  choose_in_interval(center, power, factor, half_shift, lower, upper, tens)
+}
+
+const fn shortest_from_product(significand: u64, exponent: i64, tens: i64, shift: i64, high_entry: u64, product_high: u64, product_middle: u64) -> WholeDecimal {
+  let whole = product_high >> shift;
+  let fraction = (product_middle >> shift) | (product_high << (word_bits - shift));
+  let half_step = high_entry >> shift;
+  let inner_span = largest_word - endpoint_window - (half_step << 1);
+  if fraction - (half_step + endpoint_margin) <= inner_span {
+    let next_digit = fraction.mul_high(10);
+    let next_fraction = fraction * 10;
+    if next_fraction - (top_bit_word - center_margin_below) <= center_window {
+      exact_shortest_decimal(significand, exponent, false)
+    } else {
+      WholeDecimal(digits: whole * 10 + next_digit + (next_fraction >> top_bit_shift), tens: tens)
+    }
+  } else {
+    let upper_sum = fraction + half_step;
+    if fraction - half_step + endpoint_margin < endpoint_window or upper_sum + endpoint_margin < endpoint_window {
+      exact_shortest_decimal(significand, exponent, false)
+    } else {
+      WholeDecimal(digits: whole + (fraction >> top_bit_shift), tens: tens + 1).strip_trailing_zeros()
     }
   }
 }
 
-const fn round_to_even(self: u64) -> u64 { (self + 1 + ((self >> 2) & 1)) >> 2 }
-test round_to_even_goes_up_only_past_a_half_or_to_an_even_number {
-  let one: u64 = 1;
-  (one * 4).round_to_even() == 1 and (one * 5).round_to_even() == 1 and (one * 6).round_to_even() == 2 and (one * 7).round_to_even() == 2
-    and (one * 10).round_to_even() == 2 and (one * 11).round_to_even() == 3
-}
-
-const fn split_word(bits: u64, layout: FloatLayout@std/math/generic/number) -> (u64, i64) {
-  let stored = layout.precision - 1;
-  let one: u64 = 1;
-  let fraction = bits & ((one << stored) - one);
-  let exponent = i64(bits >> stored);
-  if exponent == 0 { (fraction, layout.smallest_unit()) } else { (fraction | (one << stored), layout.smallest_unit() + exponent - 1) }
+const fn shortest_symmetric(significand: u64, exponent: i64) -> WholeDecimal {
+  let tens = (exponent * log10_of_two) >> log_shift;
+  let power = -tens - 1;
+  let shift = -exponent - power_of_two_for_ten(power) - table_precision_offset;
+  let doubled = significand << 1;
+  let mut entry_high: u64 = 0;
+  let mut product_high: u64 = 0;
+  let mut product_middle: u64 = 0;
+  if u64(power) <= u64(max_single_word_power) {
+    entry_high = table_high(power);
+    let product = doubled.multiply_high(entry_high);
+    product_high = product.high;
+    product_middle = product.middle;
+  } else {
+    let entry = table_entry(power);
+    let product = entry.multiply_top(doubled);
+    entry_high = entry.high;
+    product_high = product.high;
+    product_middle = product.middle;
+  }
+  shortest_from_product(significand, exponent, tens, shift, entry_high, product_high, product_middle)
 }
 
 pub const fn shortest_decimal(bits: u64, layout: FloatLayout@std/math/generic/number) -> WholeDecimal {
-  let (whole, unit) = split_word(bits, layout);
-  let one: u64 = 1;
-  let room = whole.leading_zeros();
-  let size = whole << room;
-  let exponent = unit - room;
-  let is_closer_below = size == one << (word - 1) and unit > layout.smallest_unit();
-  let spare = unit - exponent;
-  let tens = -(if is_closer_below { (unit * closer_log_of_two - closer_log_of_four_thirds) >> closer_log_bits } else { tens_in_power_of_two(unit) });
-  let half = one << (spare - 1);
-  let odd = whole & 1;
-  let least = ((size - (if is_closer_below { half >> 1 } else { half })).scale(exponent, tens) + odd + 3) >> fraction_bits;
-  let most = ((size + half).scale(exponent, tens) - odd) >> fraction_bits;
-  let short = most / 10;
-  if short * 10 >= least { without_zeros(short, 1 - tens) }
-  else if least < most { WholeDecimal(digits: size.scale(exponent, tens).round_to_even(), tens: -tens) }
-  else { WholeDecimal(digits: least, tens: -tens) }
+  if bits == 0 { WholeDecimal(digits: 0, tens: 0) }
+  else {
+    let parts = bits.unpack_float(layout);
+    if parts.is_closer_below { exact_shortest_decimal(parts.significand, parts.exponent, true) }
+    else { shortest_symmetric(parts.significand, parts.exponent) }
+  }
 }
-test shortest_decimal_has_the_fewest_digits_that_read_back {
-  let layout = 0.0.layout();
-  shortest_decimal(0.1.to_bits(), layout) == WholeDecimal(digits: 1, tens: -1)
-    and shortest_decimal(5e-324.to_bits(), layout) == WholeDecimal(digits: 5, tens: -324)
-    and shortest_decimal(9007199254740992.0.to_bits(), layout) == WholeDecimal(digits: 9007199254740992, tens: 0)
-    and shortest_decimal(1.7976931348623157e308.to_bits(), layout) == WholeDecimal(digits: 17976931348623157, tens: 292)
+test shortest_decimal_handles_halves_and_ties {
+  let double = 0.0.layout();
+  let half = shortest_decimal(0.5.to_bits(), double);
+  let one_and_half = shortest_decimal(1.5.to_bits(), double);
+  let two_and_half = shortest_decimal(2.5.to_bits(), double);
+  let tie_down = shortest_decimal(1125899906842624.25.to_bits(), double);
+  let tie_up = shortest_decimal(1125899906842624.75.to_bits(), double);
+  let tenth = shortest_decimal(0.1.to_bits(), double);
+  half == WholeDecimal(digits: 5, tens: -1)
+    and one_and_half == WholeDecimal(digits: 15, tens: -1)
+    and two_and_half == WholeDecimal(digits: 25, tens: -1)
+    and tie_down == WholeDecimal(digits: 11258999068426242, tens: -1)
+    and tie_up == WholeDecimal(digits: 11258999068426248, tens: -1)
+    and tenth == WholeDecimal(digits: 1, tens: -1)
+}
+test shortest_decimal_handles_powers_of_two {
+  let double = 0.0.layout();
+  let single = { let zero: f32 = 0.0; zero.layout() };
+  let half_layout = { let zero: f16 = 0.0; zero.layout() };
+  let brain_layout = { let zero: bf16 = 0.0; zero.layout() };
+  let single_power: f32 = 16777216.0;
+  let half_two: f16 = 2.0;
+  let brain_two: bf16 = 2.0;
+  shortest_decimal(1.0.to_bits(), double) == WholeDecimal(digits: 1, tens: 0)
+    and shortest_decimal(2.0.to_bits(), double) == WholeDecimal(digits: 2, tens: 0)
+    and shortest_decimal(0x0010000000000000, double) == WholeDecimal(digits: 22250738585072014, tens: -324)
+    and shortest_decimal(0x0020000000000000, double) == WholeDecimal(digits: 4450147717014403, tens: -323)
+    and shortest_decimal(4503599627370496.0.to_bits(), double) == WholeDecimal(digits: 4503599627370496, tens: 0)
+    and shortest_decimal(u64(single_power.to_bits()), single) == WholeDecimal(digits: 16777216, tens: 0)
+    and shortest_decimal(u64(half_two.to_bits()), half_layout) == WholeDecimal(digits: 2, tens: 0)
+    and shortest_decimal(u64(brain_two.to_bits()), brain_layout) == WholeDecimal(digits: 2, tens: 0)
+}
+test shortest_decimal_handles_smallest_and_largest_floats {
+  let double = 0.0.layout();
+  let single = { let zero: f32 = 0.0; zero.layout() };
+  let half_layout = { let zero: f16 = 0.0; zero.layout() };
+  let brain_layout = { let zero: bf16 = 0.0; zero.layout() };
+  shortest_decimal(1, double) == WholeDecimal(digits: 5, tens: -324)
+    and shortest_decimal(0x7FEFFFFFFFFFFFFF, double) == WholeDecimal(digits: 17976931348623157, tens: 292)
+    and shortest_decimal(1, single) == WholeDecimal(digits: 1, tens: -45)
+    and shortest_decimal(0x7F7FFFFF, single) == WholeDecimal(digits: 34028235, tens: 31)
+    and shortest_decimal(1, half_layout) == WholeDecimal(digits: 6, tens: -8)
+    and shortest_decimal(0x7BFF, half_layout) == WholeDecimal(digits: 655, tens: 2)
+    and shortest_decimal(1, brain_layout) == WholeDecimal(digits: 1, tens: -40)
+    and shortest_decimal(0x7F7F, brain_layout) == WholeDecimal(digits: 339, tens: 36)
 }
 
-const fn without_zeros(digits: u64, tens: i64) -> WholeDecimal {
-  if digits % 10 != 0 { WholeDecimal(digits: digits, tens: tens) }
-  else {
-    let mut left = digits / 10;
-    let mut power = tens + 1;
-    if left % 100000000 == 0 { left = left / 100000000; power = power + 8; }
-    if left % 10000 == 0 { left = left / 10000; power = power + 4; }
-    if left % 100 == 0 { left = left / 100; power = power + 2; }
-    if left % 10 == 0 { left = left / 10; power = power + 1; }
-    WholeDecimal(digits: left, tens: power)
+const fn finish_wide_round(quotient: u64, half: u64, remainder: u64, low: u64, places: i64) -> Option[u64] {
+  let exact = places <= max_exact_power and remainder == 0 and low == 0;
+  let round_up = half == 1 and ((quotient & 1) == 1 or not exact);
+  if round_up and quotient == largest_word { None() }
+  else { Some(value: quotient + (if round_up { u64(1) } else { u64(0) })) }
+}
+
+const fn round_wide_product(high: u64, middle: u64, low: u64, places: i64, shift: i64) -> Option[u64] {
+  if shift == rounded_border_shift {
+    finish_wide_round(high, middle >> top_bit_shift, middle & ((u64(1) << top_bit_shift) - 1), low, places)
+  } else if (high >> top_bit_shift) != 0 {
+    None()
+  } else {
+    let quotient = (high << 1) | (middle >> top_bit_shift);
+    let half = (middle >> rounded_border_half_shift) & 1;
+    finish_wide_round(quotient, half, middle & ((u64(1) << rounded_border_half_shift) - 1), low, places)
   }
 }
 
-pub const fn rounded_at(bits: u64, layout: FloatLayout@std/math/generic/number, places: i64) -> Option[u64] {
-  let (whole, unit) = split_word(bits, layout);
-  if whole == 0 { Some(value: 0) }
+const fn round_edge_at(significand: u64, exponent: i64, binary_power: i64, places: i64) -> Option[u64] {
+  let zeros = significand.leading_zeros();
+  let shift = zeros - exponent - binary_power - 1;
+  if shift >= rounded_zero_shift { Some(value: 0) }
+  else if shift < rounded_minimum_shift { None() }
   else {
-    let room = whole.leading_zeros();
-    if places < 0 or places > last_power_of_ten@std/math/generic/tables or shift_after(unit - room, places) < fraction_bits { None() }
-    else { Some(value: (whole << room).scale(unit - room, places).round_to_even()) }
-  }
-}
-test rounded_at_takes_the_even_digit_at_a_half_and_nothing_past_a_word {
-  let layout = 0.0.layout();
-  rounded_at(0.125.to_bits(), layout, 2) == Some(value: 12) and rounded_at(0.375.to_bits(), layout, 2) == Some(value: 38)
-    and rounded_at(1.005.to_bits(), layout, 2) == Some(value: 100) and rounded_at(0, layout, 9) == Some(value: 0)
-    and rounded_at(1e21.to_bits(), layout, 0) == None() and rounded_at(1.5.to_bits(), layout, -1) == None()
-}
-
-pub const fn nearest_bits(self: WholeDecimal, layout: FloatLayout@std/math/generic/number) -> Option[u64] {
-  if self.digits == 0 or self.tens < first_power_of_ten@std/math/generic/tables { Some(value: 0) }
-  else if self.tens > last_power_of_ten@std/math/generic/tables { None() }
-  else {
-    let one: u64 = 1;
-    let room = self.digits.leading_zeros();
-    let kept = layout.precision - (word - room) - twos_in_power_of_ten(self.tens);
-    let exponent = kept.min(-layout.smallest_unit());
-    let found = (self.digits << room).scale(exponent - room, self.tens);
-    let reaches_next = found >= (one << (layout.precision + fraction_bits)) - 2;
-    let whole = (if reaches_next { (found >> 1) | (found & 1) } else { found }).round_to_even();
-    let stored = layout.precision - 1;
-    if (whole >> stored) == 0 { Some(value: whole) }
-    else {
-      let unit = (if reaches_next { 1 } else { 0 }) - exponent;
-      let biased = unit - layout.smallest_unit() + 1;
-      if biased >= (1 << layout.exponent_bits) - 1 { None() }
-      else { Some(value: (whole ^ (one << stored)) | (u64(biased) << stored)) }
+    let factor = significand << zeros;
+    let entry = table_entry(places);
+    let product = entry.multiply_top(factor);
+    if shift >= product_top_word_bits {
+      let step = split_halves(product.high, product.middle, shift - product_top_word_bits);
+      let rounded = if step.is_possible_tie { round_possible_tie(step.quotient, factor * entry.low, places, factor) }
+        else { step.quotient + step.half };
+      Some(value: rounded)
+    } else {
+      round_wide_product(product.high, product.middle, factor * entry.low, places, shift)
     }
   }
 }
-test nearest_bits_rounds_to_even_and_stops_past_the_largest {
-  let layout = 0.0.layout();
-  WholeDecimal(digits: 9007199254740993, tens: 0).nearest_bits(layout) == Some(value: 9007199254740992.0.to_bits())
-    and WholeDecimal(digits: 3, tens: -324).nearest_bits(layout) == Some(value: 1)
-    and WholeDecimal(digits: 2, tens: -324).nearest_bits(layout) == Some(value: 0)
-    and WholeDecimal(digits: 1, tens: -400).nearest_bits(layout) == Some(value: 0)
-    and WholeDecimal(digits: 17976931348623159, tens: 292).nearest_bits(layout) == None()
-    and WholeDecimal(digits: 1, tens: 400).nearest_bits(layout) == None()
+
+const fn round_normal_at(factor: u64, places: i64, top_shift: i64) -> Option[u64] {
+  let mut product_high: u64 = 0;
+  let mut product_middle: u64 = 0;
+  let mut entry_low: u64 = 0;
+  if places <= max_single_word_power {
+    let product = factor.multiply_high(table_high(places));
+    product_high = product.high;
+    product_middle = product.middle;
+  } else {
+    let entry = table_entry(places);
+    let product = entry.multiply_top(factor);
+    product_high = product.high;
+    product_middle = product.middle;
+    entry_low = entry.low;
+  }
+  let step = split_halves(product_high, product_middle, top_shift);
+  let rounded = if step.is_possible_tie { round_possible_tie(step.quotient, factor * entry_low, places, factor) }
+    else { step.quotient + step.half };
+  Some(value: rounded)
+}
+
+pub const fn rounded_at(bits: u64, layout: FloatLayout@std/math/generic/number, places: i64) -> Option[u64] {
+  if u64(places) > u64(max_power_of_ten@std/math/generic/tables) { None() }
+  else if bits == 0 { Some(value: 0) }
+  else {
+    let parts = bits.unpack_float(layout);
+    let normal_shift = word_bits - layout.precision;
+    let binary_power = power_of_two_for_ten(places);
+    let shift = normal_shift - parts.exponent - binary_power - 1;
+    let top_shift = shift - product_top_word_bits;
+    if u64(top_shift) < u64(word_bits) { round_normal_at(parts.significand << normal_shift, places, top_shift) }
+    else if shift >= rounded_zero_shift { Some(value: 0) }
+    else { round_edge_at(parts.significand, parts.exponent, binary_power, places) }
+  }
+}
+test rounded_at_rounds_halves_to_even {
+  let double = 0.0.layout();
+  rounded_at(0.5.to_bits(), double, 0) == Some(value: 0)
+    and rounded_at(1.5.to_bits(), double, 0) == Some(value: 2)
+    and rounded_at(2.5.to_bits(), double, 0) == Some(value: 2)
+    and rounded_at(3.5.to_bits(), double, 0) == Some(value: 4)
+    and rounded_at(0.125.to_bits(), double, 2) == Some(value: 12)
+    and rounded_at(0.375.to_bits(), double, 2) == Some(value: 38)
+    and rounded_at(1.005.to_bits(), double, 2) == Some(value: 100)
+    and rounded_at(0, double, 3) == Some(value: 0)
+}
+test rounded_at_handles_powers_of_two_and_small_and_large_floats {
+  let double = 0.0.layout();
+  let single = { let zero: f32 = 0.0; zero.layout() };
+  let half_layout = { let zero: f16 = 0.0; zero.layout() };
+  let brain_layout = { let zero: bf16 = 0.0; zero.layout() };
+  let two_to_63: u64 = 0x43E0000000000000;
+  let two_to_64: u64 = 0x43F0000000000000;
+  let single_tenth: f32 = 0.1;
+  let half_value: f16 = 2.5;
+  let brain_value: bf16 = 4.0;
+  rounded_at(1.0.to_bits(), double, 0) == Some(value: 1)
+    and rounded_at(2.0.to_bits(), double, 3) == Some(value: 2000)
+    and rounded_at(1, double, 323) == Some(value: 0)
+    and rounded_at(1, double, 324) == Some(value: 5)
+    and rounded_at(1, double, 342) == Some(value: 4940656458412465442)
+    and rounded_at(1, double, 343) == None()
+    and rounded_at(two_to_63, double, 0) == Some(value: 9223372036854775808)
+    and rounded_at(two_to_64, double, 0) == None()
+    and rounded_at(0x7FEFFFFFFFFFFFFF, double, 0) == None()
+    and rounded_at(1.0.to_bits(), double, -1) == None()
+    and rounded_at(u64(single_tenth.to_bits()), single, 10) == Some(value: 1000000015)
+    and rounded_at(u64(half_value.to_bits()), half_layout, 0) == Some(value: 2)
+    and rounded_at(u64(brain_value.to_bits()), brain_layout, 1) == Some(value: 40)
+}
+
+const fn nearest_subnormal_or_limit(high: u64, middle: u64, low: u64, tens: i64, factor: u64, binary_power: i64, zeros: i64, value_exponent: i64, layout: FloatLayout@std/math/generic/number) -> Option[u64] {
+  let min_unit = layout.smallest_unit();
+  if value_exponent >= layout.exponent_past_largest() { None() }
+  else if value_exponent < min_unit - 1 { Some(value: 0) }
+  else {
+    let top_shift = min_unit - 1 - binary_power + zeros - product_top_word_bits;
+    let step = split_halves(high, middle, top_shift);
+    let rounded = if step.is_possible_tie { round_possible_tie(step.quotient, low, tens, factor) }
+      else { step.quotient + step.half };
+    Some(value: rounded)
+  }
+}
+
+const fn nearest_normal_bits(high: u64, middle: u64, low: u64, tens: i64, factor: u64, top_bit: i64, biased_exponent: i64, layout: FloatLayout@std/math/generic/number) -> Option[u64] {
+  let top_shift = normal_nearest_shift_base + top_bit - layout.precision;
+  let step = split_halves(high, middle, top_shift);
+  let rounded = if step.is_possible_tie { round_possible_tie(step.quotient, low, tens, factor) }
+    else { step.quotient + step.half };
+  let fraction_bits = layout.precision - 1;
+  let bits = (u64(biased_exponent) << fraction_bits) + rounded;
+  let infinity_bits = ((u64(1) << layout.exponent_bits) - 1) << fraction_bits;
+  if bits >= infinity_bits { None() } else { Some(value: bits) }
+}
+
+pub const fn nearest_bits(self: WholeDecimal, layout: FloatLayout@std/math/generic/number) -> Option[u64] {
+  if self.digits == 0 { Some(value: 0) }
+  else if u64(self.tens) - u64(min_power_of_ten@std/math/generic/tables) > nearest_power_span {
+    if self.tens < min_power_of_ten@std/math/generic/tables { Some(value: 0) } else { None() }
+  } else {
+    let zeros = self.digits.leading_zeros();
+    let factor = self.digits << zeros;
+    let entry = table_entry(self.tens);
+    let product = entry.multiply_top(factor);
+    let top_bit = i64(product.high >> top_bit_shift);
+    let binary_power = power_of_two_for_ten(self.tens);
+    let value_exponent = binary_power - zeros + normalized_product_base_exponent + top_bit;
+    let max_exponent = layout.exponent_past_largest();
+    let min_normal_exponent = normal_exponent_offset - max_exponent;
+    let biased_exponent = value_exponent - min_normal_exponent;
+    if u64(biased_exponent) < u64(max_exponent - min_normal_exponent) {
+      nearest_normal_bits(product.high, product.middle, factor * entry.low, self.tens, factor, top_bit, biased_exponent, layout)
+    } else {
+      nearest_subnormal_or_limit(product.high, product.middle, factor * entry.low, self.tens, factor, binary_power, zeros, value_exponent, layout)
+    }
+  }
+}
+test nearest_bits_rounds_halves_and_powers_of_two {
+  let double = 0.0.layout();
+  let single = { let zero: f32 = 0.0; zero.layout() };
+  let half_layout = { let zero: f16 = 0.0; zero.layout() };
+  let brain_layout = { let zero: bf16 = 0.0; zero.layout() };
+  let single_half: f32 = 0.5;
+  let half_two: f16 = 2.0;
+  let brain_four: bf16 = 4.0;
+  WholeDecimal(digits: 5, tens: -1).nearest_bits(double) == Some(value: 0.5.to_bits())
+    and WholeDecimal(digits: 1, tens: 0).nearest_bits(double) == Some(value: 1.0.to_bits())
+    and WholeDecimal(digits: 2, tens: 0).nearest_bits(double) == Some(value: 2.0.to_bits())
+    and WholeDecimal(digits: 9007199254740993, tens: 0).nearest_bits(double) == Some(value: 9007199254740992.0.to_bits())
+    and WholeDecimal(digits: 9007199254740995, tens: 0).nearest_bits(double) == Some(value: 9007199254740996.0.to_bits())
+    and WholeDecimal(digits: 5, tens: -1).nearest_bits(single) == Some(value: u64(single_half.to_bits()))
+    and WholeDecimal(digits: 2, tens: 0).nearest_bits(half_layout) == Some(value: u64(half_two.to_bits()))
+    and WholeDecimal(digits: 4, tens: 0).nearest_bits(brain_layout) == Some(value: u64(brain_four.to_bits()))
+}
+test nearest_bits_handles_smallest_and_largest_floats {
+  let double = 0.0.layout();
+  let single = { let zero: f32 = 0.0; zero.layout() };
+  let half_layout = { let zero: f16 = 0.0; zero.layout() };
+  let brain_layout = { let zero: bf16 = 0.0; zero.layout() };
+  WholeDecimal(digits: 24703282292062327, tens: -340).nearest_bits(double) == Some(value: 0)
+    and WholeDecimal(digits: 24703282292062328, tens: -340).nearest_bits(double) == Some(value: 1)
+    and WholeDecimal(digits: 22250738585072011, tens: -324).nearest_bits(double) == Some(value: 0x000FFFFFFFFFFFFF)
+    and WholeDecimal(digits: 22250738585072012, tens: -324).nearest_bits(double) == Some(value: 0x0010000000000000)
+    and WholeDecimal(digits: 17976931348623158, tens: 292).nearest_bits(double) == Some(value: 0x7FEFFFFFFFFFFFFF)
+    and WholeDecimal(digits: 17976931348623159, tens: 292).nearest_bits(double) == None()
+    and WholeDecimal(digits: 1, tens: -45).nearest_bits(single) == Some(value: 1)
+    and WholeDecimal(digits: 34028235, tens: 31).nearest_bits(single) == Some(value: 0x7F7FFFFF)
+    and WholeDecimal(digits: 6, tens: -8).nearest_bits(half_layout) == Some(value: 1)
+    and WholeDecimal(digits: 65504, tens: 0).nearest_bits(half_layout) == Some(value: 0x7BFF)
+    and WholeDecimal(digits: 65520, tens: 0).nearest_bits(half_layout) == None()
+    and WholeDecimal(digits: 1, tens: -40).nearest_bits(brain_layout) == Some(value: 1)
+    and WholeDecimal(digits: 339, tens: 36).nearest_bits(brain_layout) == Some(value: 0x7F7F)
+}
+test nearest_bits_handles_limits_of_tens {
+  let double = 0.0.layout();
+  let smallest_signed: i64 = -9223372036854775807 - 1;
+  let largest_signed: i64 = 9223372036854775807;
+  WholeDecimal(digits: 0, tens: largest_signed).nearest_bits(double) == Some(value: 0)
+    and WholeDecimal(digits: 0, tens: smallest_signed).nearest_bits(double) == Some(value: 0)
+    and WholeDecimal(digits: 1, tens: smallest_signed).nearest_bits(double) == Some(value: 0)
+    and WholeDecimal(digits: 1, tens: largest_signed).nearest_bits(double) == None()
+    and WholeDecimal(digits: 9999999999999999999, tens: -343).nearest_bits(double) == Some(value: 0)
+    and WholeDecimal(digits: 9999999999999999999, tens: -342).nearest_bits(double) == Some(value: 2)
+    and WholeDecimal(digits: 9999999999999999999, tens: 289).nearest_bits(double) == Some(value: 0x7FE1CCF385EBC8A0)
+    and WholeDecimal(digits: 9999999999999999999, tens: 290).nearest_bits(double) == None()
+    and WholeDecimal(digits: 1, tens: 308).nearest_bits(double) == Some(value: 1e308.to_bits())
+    and WholeDecimal(digits: 1, tens: 309).nearest_bits(double) == None()
 }

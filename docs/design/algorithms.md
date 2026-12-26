@@ -105,9 +105,9 @@ Each is checked against what it replaces on random input before that is taken ou
 
 ## What JSON gains
 
-`bench/json` writes and reads records with one `f64` each, and more than half of that time went into the exact method for floats. The rows are 1,000 records, in qdx.
+`bench/json` writes and reads records with one `f64` each, and more than half of that time went into the exact method for floats, until numbers were scaled by a table. The rows are 1,000 records, in qdx.
 
-| ms | Today | With unrounded scaling |
+| ms | Before | With numbers scaled by a table |
 | --- | ---: | ---: |
 | Write records | 1.5 | 0.6 |
 | Read text into records | 1.9 | 0.8 |
