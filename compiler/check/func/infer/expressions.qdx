@@ -2,17 +2,17 @@ pub record TypedBlock { type: Itype@compiler/check/context, value: PBlock@compil
 
 pub record TypedStmt { env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], mut_locals: Map[string, LocalKind@compiler/check/context], value: PStmt@compiler/check/context, state: Solver@compiler/check/context }
 
-pub record TypedStmts { env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], mut_locals: Map[string, LocalKind@compiler/check/context], value: List[PStmt@compiler/check/context], state: Solver@compiler/check/context }
+pub record TypedStmts { env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], mut_locals: Map[string, LocalKind@compiler/check/context], value: Vec[PStmt@compiler/check/context], state: Solver@compiler/check/context }
 
 pub record TypedRun {
   env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], ctx: Context@compiler/check/context,
-  value: List[PStmt@compiler/check/context], state: Solver@compiler/check/context
+  value: Vec[PStmt@compiler/check/context], state: Solver@compiler/check/context
 }
 
 pub record TypedArm { type: Itype@compiler/check/context, seen: List[string], value: PArm@compiler/check/context, state: Solver@compiler/check/context }
 
 pub record TypedArms {
-  seen: List[string], result: Itype@compiler/check/context, value: List[PArm@compiler/check/context], state: Solver@compiler/check/context
+  seen: List[string], result: Itype@compiler/check/context, value: Vec[PArm@compiler/check/context], state: Solver@compiler/check/context
 }
 
 fn p_rebuilt(self: Expr@compiler/source, kind: PExprKind@compiler/check/context) -> PExpr@compiler/check/context {
@@ -205,7 +205,7 @@ fn type_operator_call(self: Context@compiler/check/context, env: OrderedMap@std/
                 empty_ordered_map@std/collections/ordered_map().with_entry(self_param@compiler/source, own));
               Typed@compiler/check/context(type: next.resolve(sig.ret.substitute_to_itype(bindings)), state: next,
                 value: e.p_rebuilt(PeCall(ctx: self, name: function, shown: function.unlabell@compiler/source(), sig: sig,
-                  type_args: itype_args_for(sig.type_params, bindings), args: [first.value, r.value])))
+                  type_args: itype_args_for(sig.type_params, bindings), args: [first.value, r.value].to_vec())))
             }
         }
       }
@@ -457,36 +457,29 @@ fn type_assign(self: Context@compiler/check/context, env: OrderedMap@std/collect
   }
 }
 
-pub record WithBindsTyped { binds: List[PAmbientBind@compiler/check/context], state: Solver@compiler/check/context }
+pub record WithBindsTyped { binds: Vec[PAmbientBind@compiler/check/context], state: Solver@compiler/check/context }
 
-fn type_ambient_binds(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], bindings: List[AmbientBind@compiler/source], st: Solver@compiler/check/context)
-  -> WithBindsTyped {
-  match bindings {
-    Nil() => WithBindsTyped(binds: [], state: st),
-    Cons(head, tail) => match self.find_ambient(head.name) {
-      None() => {
-        let next_st = st.with_error@compiler/check/func/unify(head.at, "'" ++ head.name.bare_name@compiler/source() ++ "' is not an ambient");
-        self.type_ambient_binds(env, tail, next_st)
-      },
+fn type_ambient_binds(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], bindings: List[AmbientBind@compiler/source], st: Solver@compiler/check/context) -> WithBindsTyped {
+  let mut binds = empty_vec();
+  let mut state = st;
+  for b in bindings {
+    match self.find_ambient(b.name) {
+      None() => { state = state.with_error@compiler/check/func/unify(b.at, "'" ++ b.name.bare_name@compiler/source() ++ "' is not an ambient"); },
       Some(decl) => {
-        let st_mut = if decl.type == TTuple@compiler/source(items: []) {
-          st.with_error@compiler/check/func/unify(head.at, "'" ++ decl.name.bare_name@compiler/source()
-            ++ "' is a capability and cannot be bound with 'with'")
-        } else if decl.is_mut and not head.is_mut {
-          st.with_error@compiler/check/func/unify(head.at, "mutable ambient '" ++ decl.name.bare_name@compiler/source() ++ "' must be bound with 'with mut'")
-        } else if not decl.is_mut and head.is_mut {
-          st.with_error@compiler/check/func/unify(head.at, "read-only ambient '" ++ decl.name.bare_name@compiler/source() ++ "' takes 'with', not 'with mut'")
-        } else { st };
-        let exp_t = decl.type.to_itype();
-        let val = self.type_expr(env, head.value, Some(value: exp_t), st_mut);
-        let unified = val.state.unify_assign@compiler/check/func/unify(head.value.at,
-          "value for ambient '" ++ decl.name.bare_name@compiler/source() ++ "'", exp_t, val.type);
-        let rest = self.type_ambient_binds(env, tail, unified);
-        WithBindsTyped(binds: Cons(head: PAmbientBind@compiler/check/context(name: decl.name, value: val.value), tail: rest.binds),
-          state: rest.state)
+        let shown = decl.name.bare_name@compiler/source();
+        let wrong = if decl.type == TTuple@compiler/source(items: []) { "'" ++ shown ++ "' is a capability and cannot be bound with 'with'" }
+          else if decl.is_mut and not b.is_mut { "mutable ambient '" ++ shown ++ "' must be bound with 'with mut'" }
+          else if not decl.is_mut and b.is_mut { "read-only ambient '" ++ shown ++ "' takes 'with', not 'with mut'" }
+          else { "" };
+        let before = if wrong == "" { state } else { state.with_error@compiler/check/func/unify(b.at, wrong) };
+        let want = decl.type.to_itype();
+        let value = self.type_expr(env, b.value, Some(value: want), before);
+        state = value.state.unify_assign@compiler/check/func/unify(b.value.at, "value for ambient '" ++ shown ++ "'", want, value.type);
+        binds = binds.push(PAmbientBind@compiler/check/context(name: decl.name, value: value.value));
       }
     }
   }
+  WithBindsTyped(binds: binds, state: state)
 }
 
 fn type_with(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
@@ -497,7 +490,7 @@ fn type_with(self: Context@compiler/check/context, env: OrderedMap@std/collectio
   Typed@compiler/check/context(type: b.type, value: e.p_rebuilt(PeWith(bindings: bound.binds, body: b.value)), state: b.state)
 }
 
-pub record TupleTyped { types: List[Itype@compiler/check/context], fields: List[PPlaced@compiler/check/context], state: Solver@compiler/check/context }
+pub record TupleTyped { types: List[Itype@compiler/check/context], fields: Vec[PPlaced@compiler/check/context], state: Solver@compiler/check/context }
 
 fn itype_at(self: List[Itype@compiler/check/context], index: i64) -> Itype@compiler/check/context {
   match self {
@@ -506,27 +499,23 @@ fn itype_at(self: List[Itype@compiler/check/context], index: i64) -> Itype@compi
   }
 }
 
-fn type_tuple_items(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], items: List[Expr@compiler/source],
-  expected_items: List[Itype@compiler/check/context], slot: i64, st: Solver@compiler/check/context) -> TupleTyped {
-  match items {
-    Nil() => TupleTyped(types: [], fields: [], state: st),
-    Cons(head, tail) => {
-      let exp: Option[Itype@compiler/check/context] = match expected_items {
-        Nil() => None(),
-        Cons(et, _) => Some(value: et)
-      };
-      let rest_exp: List[Itype@compiler/check/context] = match expected_items {
-        Nil() => [],
-        Cons(_, et) => et
-      };
-      let one = self.type_expr(env, head, exp, st);
-      let rest = self.type_tuple_items(env, tail, rest_exp, slot + 1, one.state);
-      TupleTyped(
-        types: Cons(head: one.type, tail: rest.types),
-        fields: Cons(head: PPlaced@compiler/check/context(slot: slot, value: one.value), tail: rest.fields),
-        state: rest.state)
-    }
+fn type_tuple_items(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], items: List[Expr@compiler/source], expected_items: List[Itype@compiler/check/context], st: Solver@compiler/check/context) -> TupleTyped {
+  let mut types = empty_vec();
+  let mut fields = empty_vec();
+  let mut state = st;
+  let mut left = expected_items;
+  for item in items {
+    let (want, later) = match left {
+      Nil() => (None(), left),
+      Cons(first, rest) => (Some(value: first), rest)
+    };
+    let one = self.type_expr(env, item, want, state);
+    fields = fields.push(PPlaced@compiler/check/context(slot: fields.len(), value: one.value));
+    types = types.push(one.type);
+    state = one.state;
+    left = later;
   }
+  TupleTyped(types: types.to_list(), fields: fields, state: state)
 }
 
 fn type_tuple(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
@@ -544,7 +533,7 @@ fn type_tuple(self: Context@compiler/check/context, env: OrderedMap@std/collecti
           IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTraits(_) | IvFixed(_) => []
         }
       };
-      let got = self.type_tuple_items(env, items, exp_items, 0, st);
+      let got = self.type_tuple_items(env, items, exp_items, st);
       Typed@compiler/check/context(
         type: IvTuple(items: got.types),
         value: e.p_rebuilt(PeMake(of: IvTuple(items: got.types), case_index: 0, fields: got.fields)),
@@ -657,9 +646,9 @@ fn type_list(self: Context@compiler/check/context, env: OrderedMap@std/collectio
       None() => {
         let fv = st.fresh_var@compiler/check/func/unify(VkGeneral(), OEmptyList(at: e.at));
         let item = IvVar@compiler/check/context(id: fv.id);
-        names.type_listed(e, item, [], fv.state)
+        names.type_listed(e, item, empty_vec(), fv.state)
       },
-      Some(item) => names.type_listed(e, item, [], st)
+      Some(item) => names.type_listed(e, item, empty_vec(), st)
     },
     Cons(head, tail) => {
       let first = self.type_expr(env, head, wanted, st);
@@ -667,55 +656,54 @@ fn type_list(self: Context@compiler/check/context, env: OrderedMap@std/collectio
         Some(item) => {
           let next1 = first.state.unify_assign@compiler/check/func/unify(head.at, "item 1 of the list", item, first.type);
           let rest = self.type_items(env, tail, item, 2, next1);
-          names.type_listed(e, item, Cons(head: first.value, tail: rest.value), rest.state)
+          names.type_listed(e, item, [first.value].to_vec() ++ rest.value, rest.state)
         },
         None() =>
           if first.state.resolve(first.type).is_never_itype@compiler/check/func/unify() {
             match tail {
-              Nil() => names.type_listed(e, first.type, [first.value], first.state),
+              Nil() => names.type_listed(e, first.type, [first.value].to_vec(), first.state),
               Cons(..) => {
                 let fv = first.state.fresh_var@compiler/check/func/unify(VkGeneral(), OEmptyList(at: e.at));
                 let item = IvVar@compiler/check/context(id: fv.id);
                 let rest = self.type_items(env, tail, item, 2, fv.state);
-                names.type_listed(e, item, Cons(head: first.value, tail: rest.value), rest.state)
+                names.type_listed(e, item, [first.value].to_vec() ++ rest.value, rest.state)
               }
             }
           } else {
             let item = first.type;
             let rest = self.type_items(env, tail, item, 2, first.state);
-            names.type_listed(e, item, Cons(head: first.value, tail: rest.value), rest.state)
+            names.type_listed(e, item, [first.value].to_vec() ++ rest.value, rest.state)
           }
       }
     }
   }
 }
 
-pub record CheckedExprs { value: List[PExpr@compiler/check/context], state: Solver@compiler/check/context }
-
-fn type_items(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], items: List[Expr@compiler/source],
-  item: Itype@compiler/check/context, number: i64, st: Solver@compiler/check/context) -> CheckedExprs {
-  match items {
-    Nil() => CheckedExprs(value: [], state: st),
-    Cons(head, tail) => {
-      let checked = self.type_expr(env, head, st.resolve(item).i_expecting(), st);
-      let next1 = checked.state.unify_assign@compiler/check/func/unify(head.at, "item " ++ number.to_text() ++ " of the list", item, checked.type);
-      let rest = self.type_items(env, tail, item, number + 1, next1);
-      CheckedExprs(value: Cons(head: checked.value, tail: rest.value), state: rest.state)
-    }
+fn type_items(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], items: List[Expr@compiler/source], item: Itype@compiler/check/context, first_number: i64, st: Solver@compiler/check/context) -> CheckedArgs {
+  let mut values = empty_vec();
+  let mut state = st;
+  for e in items {
+    let checked = self.type_expr(env, e, state.resolve(item).i_expecting(), state);
+    state = checked.state.unify_assign@compiler/check/func/unify(e.at, "item " ++ (first_number + values.len()).to_text() ++ " of the list", item, checked.type);
+    values = values.push(checked.value);
   }
+  CheckedArgs(value: values, state: state)
 }
 
-fn list(self: ListNames, e: Expr@compiler/source, of: Itype@compiler/check/context, items: List[PExpr@compiler/check/context]) -> PExpr@compiler/check/context {
-  match items {
-    Nil() => e.p_rebuilt(PeMake(of: of, case_index: self.empty.case_index, fields: [])),
-    Cons(head, tail) => e.p_rebuilt(PeMake(of: of, case_index: self.item.case_index, fields: [
-      PPlaced@compiler/check/context(slot: self.item.list_field(e.at, "head").index, value: head),
-      PPlaced@compiler/check/context(slot: self.item.list_field(e.at, "tail").index, value: self.list(e, of, tail))
-    ]))
+fn list(self: ListNames, e: Expr@compiler/source, of: Itype@compiler/check/context, items: Vec[PExpr@compiler/check/context]) -> PExpr@compiler/check/context {
+  let mut made = e.p_rebuilt(PeMake(of: of, case_index: self.empty.case_index, fields: empty_vec()));
+  let mut left = items;
+  while not left.is_empty() {
+    made = e.p_rebuilt(PeMake(of: of, case_index: self.item.case_index, fields: [
+      PPlaced@compiler/check/context(slot: self.item.list_field(e.at, "head").index, value: left.at(left.len() - 1)),
+      PPlaced@compiler/check/context(slot: self.item.list_field(e.at, "tail").index, value: made)
+    ].to_vec()));
+    left = left.without_last();
   }
+  made
 }
 
-fn type_listed(self: ListNames, e: Expr@compiler/source, item: Itype@compiler/check/context, items: List[PExpr@compiler/check/context],
+fn type_listed(self: ListNames, e: Expr@compiler/source, item: Itype@compiler/check/context, items: Vec[PExpr@compiler/check/context],
   st: Solver@compiler/check/context) -> Typed@compiler/check/context {
   let of = self.list_of(item);
   Typed@compiler/check/context(type: of, value: self.list(e, of, items), state: st)
@@ -1052,15 +1040,8 @@ fn compare_alike(self: Typed@compiler/check/context) -> Option[ComparedSides] {
             Some(right_t) => self.state.same_type(left_t, right_t)
           }
         };
-        match args {
-          Cons(left, rest) => match rest {
-            Cons(right, _) => if alike {
-              Some(value: ComparedSides(compared: self.state.resolve(own.unwrap()), left: left, right: right))
-            } else { None() },
-            Nil() => None()
-          },
-          Nil() => None()
-        }
+        if alike and args.len() > 1 { Some(value: ComparedSides(compared: self.state.resolve(own.unwrap()), left: args.at(0), right: args.at(1))) }
+        else { None() }
       }
     },
     PeInt(..) | PeFloat(..) | PeBool(_) | PeBytes(..) | PeChar(..) | PeVar(_) | PeConstant(_) | PeStatic(..) | PeNeg(..) | PeComplement(..)
@@ -1228,7 +1209,7 @@ fn let_pat_type(self: LetPattern@compiler/source, at: Pos@compiler/source, st: S
 fn bind_tuple_items(self: Context@compiler/check/context, at: Pos@compiler/source, items: List[LetPattern@compiler/source],
   elem_types: List[Itype@compiler/check/context], temp: string, tup_ty: Itype@compiler/check/context, index: i64, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], st: Solver@compiler/check/context) -> TypedStmts {
   match items {
-    Nil() => TypedStmts(env: env, mut_locals: self.mut_locals, value: [], state: st),
+    Nil() => TypedStmts(env: env, mut_locals: self.mut_locals, value: empty_vec(), state: st),
     Cons(head, tail) => {
       let et = elem_types.itype_at(index);
       let get_expr = PExpr@compiler/check/context(at: at, kind: PeGet(target: PExpr@compiler/check/context(at: at, kind: PeVar(name: temp)), index: index, of: tup_ty));
@@ -1263,14 +1244,14 @@ fn bind_let_pattern(self: Context@compiler/check/context, at: Pos@compiler/sourc
   match pat {
     LpName(name) =>
       if name == ignored_field@compiler/source {
-        TypedStmts(env: env, mut_locals: self.mut_locals, value: [PsRun(value: value)], state: st)
+        TypedStmts(env: env, mut_locals: self.mut_locals, value: [PsRun@compiler/check/context(value: value)].to_vec(), state: st)
       } else {
         TypedStmts(env: env.with_entry(name, st.resolve(pat_ty)),
           mut_locals: self.mut_locals.with_entry(name, ImmutableLocal@compiler/check/context()),
-          value: [PsBind(name: name, value: value)], state: st)
+          value: [PsBind@compiler/check/context(name: name, value: value)].to_vec(), state: st)
       },
     LpTuple(items) => match items {
-      Nil() => TypedStmts(env: env, mut_locals: self.mut_locals, value: [PsRun(value: value)], state: st),
+      Nil() => TypedStmts(env: env, mut_locals: self.mut_locals, value: [PsRun@compiler/check/context(value: value)].to_vec(), state: st),
       Cons(..) => {
         let resolved = st.resolve(pat_ty);
         let elem_types: List[Itype@compiler/check/context] = match resolved {
@@ -1285,14 +1266,14 @@ fn bind_let_pattern(self: Context@compiler/check/context, at: Pos@compiler/sourc
             let temp = "%tup" ++ hole_got.hole.to_text();
             let inner = self.bind_tuple_items(at, items, elem_types, temp, resolved, 0, env, hole_got.state);
             TypedStmts(env: inner.env, mut_locals: inner.mut_locals,
-              value: Cons(head: PsBind(name: temp, value: value), tail: inner.value), state: inner.state)
+              value: [PsBind@compiler/check/context(name: temp, value: value)].to_vec() ++ inner.value, state: inner.state)
           },
           None() => {
             let hole_got = st.reserve_hole();
             let temp = "%tup" ++ hole_got.hole.to_text();
             let inner = self.bind_tuple_items(at, items, elem_types, temp, resolved, 0, env, hole_got.state);
             TypedStmts(env: inner.env, mut_locals: inner.mut_locals,
-              value: Cons(head: PsBind(name: temp, value: value), tail: inner.value), state: inner.state)
+              value: [PsBind@compiler/check/context(name: temp, value: value)].to_vec() ++ inner.value, state: inner.state)
           }
         }
       }
@@ -1300,37 +1281,41 @@ fn bind_let_pattern(self: Context@compiler/check/context, at: Pos@compiler/sourc
   }
 }
 
-fn type_stmts_of(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], stmts: List[Stmt@compiler/source], st: Solver@compiler/check/context)
-  -> TypedRun {
-  match stmts {
-    Nil() => TypedRun(env: env, ctx: self, value: [], state: st),
-    Cons(head, tail) => match head {
-      SLetTuple(at, pat, annotation, value) => {
-        let st_ann = self.check_annotation_written(at, annotation, st);
-        let ann = self.read_annotation(annotation).option_to_itype();
-        let shape = pat.let_pat_type(at, st_ann);
-        let exp: Option[Itype@compiler/check/context] = match ann {
-          Some(_) => ann,
-          None() => Some(value: shape.type)
-        };
-        let v = self.type_expr(env, value, exp, shape.state);
-        let st1 = v.state.check_annotation(value.at, "tuple binding", ann, v.type);
-        let st2 = st1.unify_assign@compiler/check/func/unify(value.at, "tuple binding", shape.type, v.type);
-        let bound = self.bind_let_pattern(at, pat, shape.type, v.value, env, st2);
-        self.type_after_binding(bound, tail)
-      },
-      SLet(..) | SLetMut(..) | SExpr(_) | SBlock(_) => self.type_after_binding(self.type_stmt_of(env, head, st).as_run_of_one(), tail)
-    }
+fn type_stmts_of(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], stmts: List[Stmt@compiler/source], st: Solver@compiler/check/context) -> TypedRun {
+  let mut inside = self;
+  let mut names = env;
+  let mut values = empty_vec();
+  let mut state = st;
+  for s in stmts {
+    let bound = inside.type_stmts_in(names, s, state);
+    inside = { let mut updated = inside; updated.mut_locals = bound.mut_locals; updated };
+    names = bound.env;
+    state = bound.state;
+    for value in bound.value { values = values.push(value); }
+  }
+  TypedRun(env: names, ctx: inside, value: values, state: state)
+}
+
+fn type_stmts_in(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], s: Stmt@compiler/source, st: Solver@compiler/check/context) -> TypedStmts {
+  match s {
+    SLetTuple(at, pat, annotation, value) => {
+      let st_ann = self.check_annotation_written(at, annotation, st);
+      let ann = self.read_annotation(annotation).option_to_itype();
+      let shape = pat.let_pat_type(at, st_ann);
+      let exp: Option[Itype@compiler/check/context] = match ann {
+        Some(_) => ann,
+        None() => Some(value: shape.type)
+      };
+      let v = self.type_expr(env, value, exp, shape.state);
+      let st1 = v.state.check_annotation(value.at, "tuple binding", ann, v.type);
+      let st2 = st1.unify_assign@compiler/check/func/unify(value.at, "tuple binding", shape.type, v.type);
+      self.bind_let_pattern(at, pat, shape.type, v.value, env, st2)
+    },
+    SLet(..) | SLetMut(..) | SExpr(_) | SBlock(_) => self.type_stmt_of(env, s, st).as_run_of_one()
   }
 }
 
-fn as_run_of_one(self: TypedStmt) -> TypedStmts { TypedStmts(env: self.env, mut_locals: self.mut_locals, value: [self.value], state: self.state) }
-
-fn type_after_binding(self: Context@compiler/check/context, bound: TypedStmts, tail: List[Stmt@compiler/source]) -> TypedRun {
-  let inside = { let mut updated = self; updated.mut_locals = bound.mut_locals; updated };
-  let rest = inside.type_stmts_of(bound.env, tail, bound.state);
-  { let mut updated = rest; updated.value = bound.value ++ rest.value; updated }
-}
+fn as_run_of_one(self: TypedStmt) -> TypedStmts { TypedStmts(env: self.env, mut_locals: self.mut_locals, value: [self.value].to_vec(), state: self.state) }
 
 fn type_stmt_of(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], s: Stmt@compiler/source, st: Solver@compiler/check/context)
   -> TypedStmt {
