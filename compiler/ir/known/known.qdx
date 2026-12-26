@@ -15,7 +15,7 @@ union KnownKind {
 
 record KnownArg { index: i64, kind: KnownKind }
 
-record LocalClosure { target: string, caps: List[Atom@compiler/ir/tree] }
+record LocalClosure { target: string, caps: Vec[Atom@compiler/ir/tree] }
 
 record CopyRequest { key: string, label: string, known: List[KnownArg] }
 
@@ -30,17 +30,18 @@ fn index_in(self: List[string], name: string, at: i64) -> i64 {
   }
 }
 
-fn passes_of(self: List[Atom@compiler/ir/tree], params: List[string], label: string, index: i64, acc: List[PassEdge]) -> List[PassEdge] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.passes_of(params, label, index + 1, match head.kind {
+fn passes_of(self: Vec[Atom@compiler/ir/tree], params: List[string], label: string, before: List[PassEdge]) -> List[PassEdge] {
+  let mut passes = before;
+  for index in 0..self.len() {
+    match self.at(index).kind {
       AVar(name) => {
         let from = params.index_in(name, 0);
-        if from < 0 { acc } else { Cons(head: PassEdge(from: from, to_label: label, to_index: index), tail: acc) }
+        if from >= 0 { passes = Cons(head: PassEdge(from: from, to_label: label, to_index: index), tail: passes); }
       },
-      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => acc
-    })
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => {}
+    }
   }
+  passes
 }
 
 trait FactsIn {
@@ -79,7 +80,7 @@ impl FactsIn for Value@compiler/ir/tree {
   fn facts_in(self: Value@compiler/ir/tree, params: List[string], facts: ParamFacts) -> ParamFacts {
     match self.kind {
       VCall(name, type_args, args) =>
-        { let mut updated = facts; updated.passes = args.passes_of(params, name.call_label@compiler/ir/tree(type_args), 0, facts.passes); updated },
+        { let mut updated = facts; updated.passes = args.passes_of(params, name.call_label@compiler/ir/tree(type_args), facts.passes); updated },
       VCallIndirect(callee, args, _) => {
         let with_args = args.facts_in(params, facts);
         match callee.kind {
@@ -256,27 +257,22 @@ fn closures_after_step(self: OrderedMap@std/collections/ordered_map[string, Loca
   }
 }
 
-fn known_args(self: List[Atom@compiler/ir/tree], callable: List[i64], unboxable: List[i64], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure],
-  index: i64) -> List[KnownArg] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head.kind {
-      AFn(target) =>
-        if callable.contains(index) {
-          Cons(head: KnownArg(index: index, kind: KkFn(target: target)),
-            tail: tail.known_args(callable, unboxable, closures, index + 1))
-        } else { tail.known_args(callable, unboxable, closures, index + 1) },
-      AVar(name) =>
-        if unboxable.contains(index) {
-          match closures.value_of(name) {
-            Some(lc) => Cons(head: KnownArg(index: index, kind: KkClosure(target: lc.target, cap_count: lc.caps.len())),
-              tail: tail.known_args(callable, unboxable, closures, index + 1)),
-            None() => tail.known_args(callable, unboxable, closures, index + 1)
-          }
-        } else { tail.known_args(callable, unboxable, closures, index + 1) },
-      AInt(_) | ABool(_) | ABytes(_) => tail.known_args(callable, unboxable, closures, index + 1)
+fn known_args(self: Vec[Atom@compiler/ir/tree], callable: List[i64], unboxable: List[i64], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure])
+  -> List[KnownArg] {
+  let mut known: List[KnownArg] = [];
+  for index in 0..self.len() {
+    match self.at(index).kind {
+      AFn(target) => if callable.contains(index) { known = Cons(head: KnownArg(index: index, kind: KkFn(target: target)), tail: known); },
+      AVar(name) => if unboxable.contains(index) {
+        match closures.value_of(name) {
+          Some(lc) => { known = Cons(head: KnownArg(index: index, kind: KkClosure(target: lc.target, cap_count: lc.caps.len())), tail: known); },
+          None() => {}
+        }
+      },
+      AInt(_) | ABool(_) | ABytes(_) => {}
     }
   }
+  known.reverse()
 }
 
 fn known_text(self: List[KnownArg]) -> string {
@@ -296,36 +292,25 @@ fn is_known_at(self: List[KnownArg], index: i64) -> bool {
   }
 }
 
-fn without_with_known_fns(self: List[Atom@compiler/ir/tree], known: List[KnownArg], index: i64) -> List[Atom@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) =>
-      if known.is_known_at(index) { tail.without_with_known_fns(known, index + 1) }
-      else { Cons(head: head, tail: tail.without_with_known_fns(known, index + 1)) }
+fn without_with_known_fns(self: Vec[Atom@compiler/ir/tree], known: List[KnownArg]) -> Vec[Atom@compiler/ir/tree] {
+  let mut kept: Vec[Atom@compiler/ir/tree] = vec_with_capacity(self.len());
+  for index in 0..self.len() {
+    if not known.is_known_at(index) { kept = kept.push(self.at(index)); }
   }
+  kept
 }
 
-fn nth_atom(self: List[Atom@compiler/ir/tree], index: i64) -> Atom@compiler/ir/tree {
-  match self {
-    Nil() => panic("a known closure argument index was out of range"),
-    Cons(head, tail) => if index == 0 { head } else { tail.nth_atom(index - 1) }
-  }
-}
-
-fn extra_closure_args(self: List[KnownArg], args: List[Atom@compiler/ir/tree], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> List[Atom@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head.kind {
-      KkFn(_) => tail.extra_closure_args(args, closures),
-      KkClosure(..) => match args.nth_atom(head.index).kind {
-        AVar(name) => match closures.value_of(name) {
-          Some(lc) => lc.caps ++ tail.extra_closure_args(args, closures),
-          None() => panic("a known closure argument lost its local closure")
-        },
-        AInt(_) | ABool(_) | ABytes(_) | AFn(_) => panic("a known closure argument was not a variable")
-      }
+fn extra_closure_args(self: List[KnownArg], args: Vec[Atom@compiler/ir/tree], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Vec[Atom@compiler/ir/tree] {
+  self.fold(empty_vec(), |extra, known| match known.kind {
+    KkFn(_) => extra,
+    KkClosure(..) => match args.at(known.index).kind {
+      AVar(name) => match closures.value_of(name) {
+        Some(lc) => extra ++ lc.caps,
+        None() => panic("a known closure argument lost its local closure")
+      },
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => panic("a known closure argument was not a variable")
     }
-  }
+  })
 }
 
 fn without_known_params(self: List[string], known: List[KnownArg], index: i64) -> List[string] {
@@ -344,14 +329,6 @@ fn cap_param_name(param_index: i64, cap_index: i64) -> string {
 fn cap_param_names(param_index: i64, index: i64, count: i64) -> List[string] {
   if index >= count { [] }
   else { Cons(head: cap_param_name(param_index, index), tail: cap_param_names(param_index, index + 1, count)) }
-}
-
-fn cap_param_atoms(at: Pos@compiler/source, param_index: i64, index: i64, count: i64) -> List[Atom@compiler/ir/tree] {
-  if index >= count { [] }
-  else {
-    Cons(head: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: cap_param_name(param_index, index))),
-      tail: cap_param_atoms(at, param_index, index + 1, count))
-  }
 }
 
 fn extra_closure_params(self: List[KnownArg]) -> List[string] {
@@ -404,7 +381,7 @@ fn known_closure_params(self: List[KnownArg], at: Pos@compiler/source, params: L
       KkFn(_) => table,
       KkClosure(target, count) =>
         table.with_entry(params.name_at(head.index),
-          LocalClosure(target: target, caps: cap_param_atoms(at, head.index, 0, count)))
+          LocalClosure(target: target, caps: cap_param_names(head.index, 0, count).name_atoms@compiler/ir/tree(at)))
     })
   }
 }
@@ -417,7 +394,7 @@ fn request_of(self: Value@compiler/ir/tree, rules: KnownRules, closures: Ordered
         None() => None(),
         Some(indices) => {
           let unboxable = rules.unboxable.value_of(label).unwrap_or([]);
-          match args.known_args(indices, unboxable, closures, 0) {
+          match args.known_args(indices, unboxable, closures) {
             Nil() => None(),
             Cons(first, rest) => {
               let known = Cons(head: first, tail: rest);
@@ -530,7 +507,7 @@ impl Redirected for Value@compiler/ir/tree {
     match self.kind {
       VCall(_, _, args) => match self.request_of(rules, closures) {
         Some(request) => self.with_kind(VCall@compiler/ir/tree(name: request.key, type_args: [],
-          args: args.without_with_known_fns(request.known, 0) ++ request.known.extra_closure_args(args, closures))),
+          args: args.without_with_known_fns(request.known) ++ request.known.extra_closure_args(args, closures))),
         None() => self
       },
       others => self.with_kind(self.kind.redirect_calls(rules, closures))

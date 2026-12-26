@@ -42,25 +42,18 @@ fn binders_on(self: List[SwitchSeen], name: string) -> List[string] {
   }
 }
 
-fn self_args_at(self: List[CallSite], own: string, index: i64) -> List[Atom@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => if head.label != own { tail.self_args_at(own, index) } else {
-      match head.args.atom_at(index) {
-        Some(arg) => Cons(head: arg, tail: tail.self_args_at(own, index)),
-        None() => tail.self_args_at(own, index)
-      }
-    }
+fn self_args_at(self: List[CallSite], own: string, index: i64) -> Vec[Atom@compiler/ir/tree] {
+  let mut passed: Vec[Atom@compiler/ir/tree] = empty_vec();
+  for call in self {
+    if call.label == own { passed = passed.push(call.args.at(index)); }
   }
+  passed
 }
 
-fn all_parts(self: List[Atom@compiler/ir/tree], binders: List[string]) -> bool {
-  match self {
-    Nil() => true,
-    Cons(head, tail) => match head.var_name() {
-      Some(name) => binders.contains(name) and tail.all_parts(binders),
-      None() => false
-    }
+fn is_one_of(self: Atom@compiler/ir/tree, names: List[string]) -> bool {
+  match self.var_name() {
+    Some(name) => names.contains(name),
+    None() => false
   }
 }
 
@@ -69,7 +62,8 @@ fn shrinking_from(self: FuncCalls, switches: List[SwitchSeen], params: List[stri
     Nil() => None(),
     Cons(head, tail) => {
       let passed = self.sites.self_args_at(self.func.name, index);
-      if passed != [] and passed.all_parts(switches.binders_on(head)) { Some(value: index) }
+      let binders = switches.binders_on(head);
+      if not passed.is_empty() and passed.all(|a| a.is_one_of(binders)) { Some(value: index) }
       else { self.shrinking_from(switches, tail, index + 1) }
     }
   }
@@ -188,16 +182,13 @@ fn any_site_of(self: List[CallSite], own: string, labels: OrderedMap@std/collect
   }
 }
 
-record Incoming { caller: FuncCalls, args: List[Atom@compiler/ir/tree] }
+record Incoming { caller: FuncCalls, args: Vec[Atom@compiler/ir/tree] }
 
-fn any_built_arg(self: List[Atom@compiler/ir/tree], built: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => match head.var_name() {
-      Some(name) => built.contains(name) or tail.any_built_arg(built),
-      None() => tail.any_built_arg(built)
-    }
-  }
+fn any_built_arg(self: Vec[Atom@compiler/ir/tree], built: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
+  self.any(|a| match a.var_name() {
+    Some(name) => built.contains(name),
+    None() => false
+  })
 }
 
 fn seed_site_labels(self: List[CallSite], built: OrderedMap@std/collections/ordered_map[string, bool], labels: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
@@ -216,30 +207,17 @@ record RelayMemo { known: OrderedMap@std/collections/ordered_map[string, bool], 
 
 record GotRelay { relays: bool, memo: RelayMemo }
 
-fn passes_any_param(self: List[Atom@compiler/ir/tree], params: List[string]) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => match head.var_name() {
-      Some(name) => params.contains(name) or tail.passes_any_param(params),
-      None() => tail.passes_any_param(params)
-    }
-  }
-}
-
 fn sites_relay(self: Vec[FuncCalls], sites: List[CallSite], f: IrFunc@compiler/ir/tree, shrinking: OrderedMap@std/collections/ordered_map[string, i64], memo: RelayMemo)
   -> GotRelay {
   match sites {
     Nil() => GotRelay(relays: false, memo: memo),
     Cons(head, tail) => {
       let direct = head.label != f.name and match shrinking.value_of(head.label) {
-        Some(index) => match head.args.atom_at(index) {
-          Some(arg) => [arg].passes_any_param(f.params),
-          None() => false
-        },
+        Some(index) => head.args.at(index).is_one_of(f.params),
         None() => false
       };
       if direct { GotRelay(relays: true, memo: memo) }
-      else if head.label == f.name or not head.args.passes_any_param(f.params) { self.sites_relay(tail, f, shrinking, memo) }
+      else if head.label == f.name or not head.args.any(|a| a.is_one_of(f.params)) { self.sites_relay(tail, f, shrinking, memo) }
       else {
         let inner = self.relays(head.label, shrinking, memo);
         if inner.relays { inner } else { self.sites_relay(tail, f, shrinking, inner.memo) }
@@ -277,17 +255,14 @@ fn relaying(self: Vec[FuncCalls], labels: Vec[MapEntry[string, i64]], shrinking:
   found
 }
 
-fn passes_flagged(self: List[Atom@compiler/ir/tree], params: List[string], flags: List[bool]) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => match head.var_name() {
-      Some(name) => match params.param_index(name, 0) {
-        Some(index) => flags.flag_at(index) or tail.passes_flagged(params, flags),
-        None() => tail.passes_flagged(params, flags)
-      },
-      None() => tail.passes_flagged(params, flags)
-    }
-  }
+fn passes_flagged(self: Vec[Atom@compiler/ir/tree], params: List[string], flags: List[bool]) -> bool {
+  self.any(|a| match a.var_name() {
+    Some(name) => match params.param_index(name, 0) {
+      Some(index) => flags.flag_at(index),
+      None() => false
+    },
+    None() => false
+  })
 }
 
 fn forward_labels(self: List[CallSite], params: List[string], flags: List[bool], labels: OrderedMap@std/collections/ordered_map[string, i64])
@@ -355,7 +330,7 @@ fn possible_params(self: Vec[FuncCalls], roots: OrderedMap@std/collections/order
 fn all_promising(self: List[Incoming], own: IrFunc@compiler/ir/tree, index: i64, possible: OrderedMap@std/collections/ordered_map[string, List[bool]], any: bool) -> bool {
   match self {
     Nil() => any,
-    Cons(head, tail) => match head.args.atom_at(index) {
+    Cons(head, tail) => match head.args.get(index) {
       None() => false,
       Some(arg) => {
         let passes_own = head.caller.func.name == own.name and match own.params.param_index_of(index) {
@@ -415,39 +390,32 @@ fn join(self: PassedValue, given: Option[Fixed]) -> PassedValue {
   }
 }
 
-fn none_passed(self: List[Atom@compiler/ir/tree]) -> List[PassedValue] {
-  match self {
-    Nil() => [],
-    Cons(_, tail) => Cons(head: PvNone(), tail: tail.none_passed())
-  }
-}
+fn none_passed(self: Vec[Atom@compiler/ir/tree]) -> List[PassedValue] { self.map(|_| PvNone()).to_list() }
 
-fn join_args(self: List[PassedValue], args: List[Atom@compiler/ir/tree], own: List[string], env: OrderedMap@std/collections/ordered_map[string, Option[Fixed]])
+fn join_args(self: List[PassedValue], args: Vec[Atom@compiler/ir/tree], own: List[string], env: OrderedMap@std/collections/ordered_map[string, Option[Fixed]])
   -> List[PassedValue] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match args {
-      Nil() => panic("a call has fewer arguments than its function"),
-      Cons(arg, later) => {
-        let passes_own = match own {
-          Nil() => false,
-          Cons(param, _) => arg.var_name() == Some(value: param)
-        };
-        let rest_own: List[string] = match own {
-          Nil() => [],
-          Cons(_, others) => others
-        };
-        Cons(head: if passes_own { head } else { head.join(arg.fixed_atom(env).closed_only()) },
-          tail: tail.join_args(later, rest_own, env))
+  let mut joined: List[PassedValue] = [];
+  let mut later_own = own;
+  let mut at = 0;
+  for passed in self {
+    let arg = args.at(at);
+    let passes_own = match later_own {
+      Nil() => false,
+      Cons(param, others) => {
+        later_own = others;
+        arg.var_name() == Some(value: param)
       }
-    }
+    };
+    joined = Cons(head: if passes_own { passed } else { passed.join(arg.fixed_atom(env).closed_only()) }, tail: joined);
+    at = at + 1;
   }
+  joined.reverse()
 }
 
 record SiteWalk { caller: IrFunc@compiler/ir/tree, demanded: OrderedMap@std/collections/ordered_map[string, i64] }
 
 fn sites_at_call(self: OrderedMap@std/collections/ordered_map[string, List[PassedValue]], walk: SiteWalk, env: OrderedMap@std/collections/ordered_map[string, Option[Fixed]], label: string,
-  args: List[Atom@compiler/ir/tree]) -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
+  args: Vec[Atom@compiler/ir/tree]) -> OrderedMap@std/collections/ordered_map[string, List[PassedValue]] {
   if not walk.demanded.contains(label) { self } else {
     let old = match self.value_of(label) {
       Some(passed) => passed,

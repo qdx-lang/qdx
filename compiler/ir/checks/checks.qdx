@@ -156,20 +156,20 @@ record CallArgInfo {
   starts_at_zero: bool
 }
 
-fn merge_ext_args(fn_name: string, args: List[Atom@compiler/ir/tree], idx: i64,
+fn merge_ext_args(fn_name: string, args: Vec[Atom@compiler/ir/tree],
   nonneg: OrderedMap@std/collections/ordered_map[string, bool], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo]) -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
-  match args {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let key = fn_name ++ "#" ++ idx.to_text();
-      let ok = atom_is_nonneg(head, nonneg);
-      let next = match acc.value_of(key) {
-        None() => CallArgInfo(has_ext: true, ext_ok: ok, starts_at_zero: is_zero(head)),
-        Some(prev) => CallArgInfo(has_ext: true, ext_ok: prev.ext_ok and ok, starts_at_zero: prev.starts_at_zero and is_zero(head))
-      };
-      merge_ext_args(fn_name, tail, idx + 1, nonneg, acc.with_entry(key, next))
-    }
+  let mut found = acc;
+  for idx in 0..args.len() {
+    let arg = args.at(idx);
+    let key = fn_name ++ "#" ++ idx.to_text();
+    let ok = atom_is_nonneg(arg, nonneg);
+    let next = match found.value_of(key) {
+      None() => CallArgInfo(has_ext: true, ext_ok: ok, starts_at_zero: is_zero(arg)),
+      Some(prev) => CallArgInfo(has_ext: true, ext_ok: prev.ext_ok and ok, starts_at_zero: prev.starts_at_zero and is_zero(arg))
+    };
+    found = found.with_entry(key, next);
   }
+  found
 }
 
 trait ExtCalls {
@@ -193,7 +193,7 @@ impl ExtCalls for Value@compiler/ir/tree {
     match self.kind {
       VCall(name, type_args, args) => {
         let label = name.instance_label@compiler/source(type_args);
-        if label == cur_fn { acc } else { merge_ext_args(label, args, 0, nonneg, acc) }
+        if label == cur_fn { acc } else { merge_ext_args(label, args, nonneg, acc) }
       },
       others => self.kind.scan_ext_calls(cur_fn, nonneg, acc)
     }
@@ -271,7 +271,7 @@ fn record_step_facts(env: CheckEnv, name: string, val: Value@compiler/ir/tree) -
 
 test record_step_facts_ignores_a_name_bound_twice {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let length = Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MLen@compiler/check/builtins(), args: [Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "v"))]));
+  let length = Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MLen@compiler/check/builtins(), args: [Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "v"))].to_vec()));
   let both = { let mut updated = empty_check_env(); updated.once = empty_ordered_map@std/collections/ordered_map[string, bool]().with_entry("n", true).with_entry("v", true); updated };
   let only_n = { let mut updated = empty_check_env(); updated.once = empty_ordered_map@std/collections/ordered_map[string, bool]().with_entry("n", true); updated };
   record_step_facts(both, "n", length).len_of.value_of("n") == Some(value: "v")
@@ -288,17 +288,14 @@ fn record_facts(env: CheckEnv, name: string, val: Value@compiler/ir/tree) -> Che
         else { env }
     },
     VBuiltin(which, args) => match which {
-      MLen() => match args {
-        Cons(first, _) => match first.kind {
-          AVar(seq) => {
-            let mut updated = env;
-            updated.nonneg = env.nonneg.with_entry(name, true);
-            updated.len_of = env.len_of.with_entry(name, env.first_as_long(seq));
-            updated
-          },
-          AInt(_) | ABool(_) | ABytes(_) | AFn(_) => { let mut updated = env; updated.nonneg = env.nonneg.with_entry(name, true); updated }
-        },
-        Nil() => { let mut updated = env; updated.nonneg = env.nonneg.with_entry(name, true); updated }
+      MLen() => {
+        let mut updated = env;
+        updated.nonneg = env.nonneg.with_entry(name, true);
+        match args.at(0).kind {
+          AVar(seq) => { updated.len_of = env.len_of.with_entry(name, env.first_as_long(seq)); },
+          AInt(_) | ABool(_) | ABytes(_) | AFn(_) => {}
+        }
+        updated
       },
       MHalt() | MStop() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte() | MByteAt()
         | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_)
@@ -422,7 +419,7 @@ fn self_arg_preserves_nonneg(param: string, arg: Atom@compiler/ir/tree, env: Che
 }
 
 trait SelfCallsChecked {
-  fn self_calls_pass(self, fn_name: string, env: CheckEnv, holds: fn(List[Atom@compiler/ir/tree], CheckEnv) -> bool) -> bool {
+  fn self_calls_pass(self, fn_name: string, env: CheckEnv, holds: fn(Vec[Atom@compiler/ir/tree], CheckEnv) -> bool) -> bool {
     $(fold_holding[Value@compiler/ir/tree](code { self }, code { true },
       fn[F: SelfCallsChecked]|kept, part| code { $kept and $part.self_calls_pass(fn_name, env, holds) }))
   }
@@ -437,7 +434,7 @@ impl[T: SelfCallsChecked] SelfCallsChecked for List[T] {}
 impl[T: SelfCallsChecked] SelfCallsChecked for Vec[T] {}
 
 impl SelfCallsChecked for Value@compiler/ir/tree {
-  fn self_calls_pass(self: Value@compiler/ir/tree, fn_name: string, env: CheckEnv, holds: fn(List[Atom@compiler/ir/tree], CheckEnv) -> bool) -> bool {
+  fn self_calls_pass(self: Value@compiler/ir/tree, fn_name: string, env: CheckEnv, holds: fn(Vec[Atom@compiler/ir/tree], CheckEnv) -> bool) -> bool {
     match self.kind {
       VCall(name, type_args, args) => name.instance_label@compiler/source(type_args) != fn_name or holds(args, env),
       VIf(c, t, e) =>
@@ -449,7 +446,7 @@ impl SelfCallsChecked for Value@compiler/ir/tree {
 }
 
 impl SelfCallsChecked for Term@compiler/ir/tree {
-  fn self_calls_pass(self: Term@compiler/ir/tree, fn_name: string, env: CheckEnv, holds: fn(List[Atom@compiler/ir/tree], CheckEnv) -> bool) -> bool {
+  fn self_calls_pass(self: Term@compiler/ir/tree, fn_name: string, env: CheckEnv, holds: fn(Vec[Atom@compiler/ir/tree], CheckEnv) -> bool) -> bool {
     let mut known = env;
     let mut pass = true;
     for step in self.steps {
@@ -467,13 +464,6 @@ fn with_step(self: CheckEnv, step: Step@compiler/ir/tree) -> CheckEnv {
   }
 }
 
-fn atom_at_opt(xs: List[Atom@compiler/ir/tree], idx: i64) -> Option[Atom@compiler/ir/tree] {
-  match xs {
-    Nil() => None(),
-    Cons(head, tail) => if idx == 0 { Some(value: head) } else { atom_at_opt(tail, idx - 1) }
-  }
-}
-
 fn func_nonneg_params(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], params: List[string], idx: i64, root: string,
   fn_refs: OrderedMap@std/collections/ordered_map[string, bool], ext_calls: OrderedMap@std/collections/ordered_map[string, CallArgInfo],
   acc: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
@@ -488,7 +478,7 @@ fn func_nonneg_params(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collectio
           None() => false
         };
         let next = if ext_ok and once.is_set@compiler/ir/tree(p) and f.body.self_calls_pass(f.name, { let mut updated = empty_check_env(); updated.once = once; updated },
-            |args, env| atom_at_opt(args, idx).map(|a| self_arg_preserves_nonneg(p, a, env)).unwrap_or(false)) {
+            |args, env| args.get(idx).map(|a| self_arg_preserves_nonneg(p, a, env)).unwrap_or(false)) {
           acc.with_entry(p, true)
         } else { acc };
         func_nonneg_params(f, once, tail, idx + 1, root, fn_refs, ext_calls, next)
@@ -522,17 +512,9 @@ fn steps_within(self: CheckEnv, arg: Option[Atom@compiler/ir/tree], param: strin
 }
 
 fn measured_names(self: Value@compiler/ir/tree, found: List[string]) -> List[string] {
-  match self.kind {
-    VBuiltin(which, args) => if which != MLen() { found } else {
-      match args {
-        Cons(first, _) => match first.kind {
-          AVar(name) => if found.contains(name) { found } else { Cons(head: name, tail: found) },
-          AInt(_) | ABool(_) | ABytes(_) | AFn(_) => found
-        },
-        Nil() => found
-      }
-    },
-    others => self.kind.fold_parts[Value@compiler/ir/tree](found, |so_far, v| v.measured_names(so_far))
+  match self.measured_param() {
+    Some(name) => if found.contains(name) { found } else { Cons(head: name, tail: found) },
+    None() => self.kind.fold_parts[Value@compiler/ir/tree](found, |so_far, v| v.measured_names(so_far))
   }
 }
 
@@ -555,29 +537,23 @@ fn with_indexes_within(self: CheckEnv, f: IrFunc@compiler/ir/tree, ext_calls: Or
     starting.fold(self, |known, index| seqs.fold(known, |env, seq| {
       let assumed = env.with_within(index.1, seq.1);
       let holds = f.body.self_calls_pass(f.name, assumed, |args, inner|
-        atom_at_opt(args, seq.0).is_as_long_as(inner, seq.1) and inner.steps_within(atom_at_opt(args, index.0), index.1, seq.1));
+        args.get(seq.0).is_as_long_as(inner, seq.1) and inner.steps_within(args.get(index.0), index.1, seq.1));
       if holds { ({ let mut updated = assumed; updated.nonneg = assumed.nonneg.with_entry(index.1, true); updated }) } else { env }
     }))
   }
 }
 
-fn index_below(self: CheckEnv, args: List[Atom@compiler/ir/tree]) -> bool {
-  match args {
-    Cons(seq_a, rest) => match rest {
-      Cons(idx_a, _) => match seq_a.kind {
-        AVar(seq) => match idx_a.kind {
-          AVar(idx) => self.nonneg.value_of(idx) == Some(value: true) and self.is_below_seq(idx, self.first_as_long(seq)),
-          AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
-        },
-        AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
-      },
-      Nil() => false
+fn index_below(self: CheckEnv, args: Vec[Atom@compiler/ir/tree]) -> bool {
+  match args.at(0).kind {
+    AVar(seq) => match args.at(1).kind {
+      AVar(idx) => self.nonneg.value_of(idx) == Some(value: true) and self.is_below_seq(idx, self.first_as_long(seq)),
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
     },
-    Nil() => false
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
   }
 }
 
-fn rewrite_checked_builtin(which: MachineOp@compiler/check/builtins, args: List[Atom@compiler/ir/tree],
+fn rewrite_checked_builtin(which: MachineOp@compiler/check/builtins, args: Vec[Atom@compiler/ir/tree],
   env: CheckEnv) -> MachineOp@compiler/check/builtins {
   match which {
     MVec(op) => match op {
@@ -646,21 +622,19 @@ fn empty_self_scan() -> SelfCallScan {
   SelfCallScan(tail_count: 0, non_tail: false, mutated: empty_ordered_map@std/collections/ordered_map(), varied: empty_ordered_map@std/collections/ordered_map(), as_long: empty_ordered_map@std/collections/ordered_map())
 }
 
-fn mark_varied_params(params: List[string], args: List[Atom@compiler/ir/tree],
+fn mark_varied_params(params: List[string], args: Vec[Atom@compiler/ir/tree],
   varied: OrderedMap@std/collections/ordered_map[string, bool], as_long: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  match params {
-    Nil() => varied,
-    Cons(p, ptail) => match args {
-      Nil() => varied.with_entry(p, true),
-      Cons(a, atail) => {
-        let same = match a.kind {
-          AVar(n) => n == p or as_long.value_of(n) == Some(value: p),
-          AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
-        };
-        mark_varied_params(ptail, atail, if same { varied } else { varied.with_entry(p, true) }, as_long)
-      }
-    }
+  let mut found = varied;
+  let mut at = 0;
+  for p in params {
+    let same = match args.at(at).kind {
+      AVar(n) => n == p or as_long.value_of(n) == Some(value: p),
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
+    };
+    if not same { found = found.with_entry(p, true); }
+    at = at + 1;
   }
+  found
 }
 
 trait LicmScanned {
@@ -689,12 +663,9 @@ impl LicmScanned for Value@compiler/ir/tree {
       VBuiltin(which, args) => match which {
         MVec(op) => match op {
           VoPutRange(_) | VoPushedInPlace(_) | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) =>
-            match args {
-              Cons(first, _) => match first.kind {
-                AVar(n) => { let mut updated = acc; updated.mutated = acc.mutated.with_entry(n, true); updated },
-                AInt(_) | ABool(_) | ABytes(_) | AFn(_) => acc
-              },
-              Nil() => acc
+            match args.at(0).kind {
+              AVar(n) => { let mut updated = acc; updated.mutated = acc.mutated.with_entry(n, true); updated },
+              AInt(_) | ABool(_) | ABytes(_) | AFn(_) => acc
             },
           VoWithAtInPlace(_) | VoEmpty() | VoWithCapacity(_) | VoOfLength(_) | VoAt(_) | VoAtUnchecked(_) | VoWithAt(_) | VoPushed(_) | VoTruncated(_) => acc
         },
@@ -723,7 +694,7 @@ fn changed_in_place_from(self: Value@compiler/ir/tree) -> Option[string] {
     VBuiltin(which, args) => {
       let elem = which.vec_item()?;
       if which != MVec@compiler/check/builtins(op: VoWithAtInPlace@compiler/check/builtins(elem: elem)) { None() } else {
-        match atom_at_opt(args, 0)?.kind {
+        match args.get(0)?.kind {
           AVar(name) => Some(value: name),
           AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
         }
@@ -756,7 +727,7 @@ record HoistedLen {
 fn measured_param(self: Value@compiler/ir/tree) -> Option[string] {
   match self.kind {
     VBuiltin(which, args) => if which != MLen@compiler/check/builtins() { None() } else {
-      match atom_at_opt(args, 0)?.kind {
+      match args.get(0)?.kind {
         AVar(name) => Some(value: name),
         AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
       }
@@ -798,7 +769,7 @@ fn split_lengths(self: Vec[Step@compiler/ir/tree], params: List[string], scan: S
   SplitLengths(hoisted: hoisted.reverse(), measures: measures, kept: kept)
 }
 
-pub fn rename_self_calls(self: Value@compiler/ir/tree, old_name: string, new_name: string, extra_args: List[Atom@compiler/ir/tree]) -> Value@compiler/ir/tree {
+pub fn rename_self_calls(self: Value@compiler/ir/tree, old_name: string, new_name: string, extra_args: Vec[Atom@compiler/ir/tree]) -> Value@compiler/ir/tree {
   match self.kind {
     VCall(name, targs, args) =>
       if name.instance_label@compiler/source(targs) == old_name { let mut updated = self; updated.kind = VCall@compiler/ir/tree(name: new_name, type_args: [], args: args ++ extra_args); updated }
@@ -814,24 +785,14 @@ fn hoist_names(xs: List[HoistedLen]) -> List[string] {
   }
 }
 
-fn hoist_atoms(xs: List[HoistedLen]) -> List[Atom@compiler/ir/tree] {
-  match xs {
-    Nil() => [],
-    Cons(h, tail) => Cons(head: Atom@compiler/ir/tree(at: h.at, kind: AVar@compiler/ir/tree(name: h.name)), tail: hoist_atoms(tail))
-  }
+fn hoist_atoms(xs: List[HoistedLen]) -> Vec[Atom@compiler/ir/tree] {
+  xs.map(|h| Atom@compiler/ir/tree(at: h.at, kind: AVar@compiler/ir/tree(name: h.name))).to_vec()
 }
 
 fn hoist_ymms(xs: List[HoistedLen]) -> List[bool] {
   match xs {
     Nil() => [],
     Cons(_, tail) => Cons(head: false, tail: hoist_ymms(tail))
-  }
-}
-
-fn licm_param_atoms(params: List[string], at: Pos@compiler/source) -> List[Atom@compiler/ir/tree] {
-  match params {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: head)), tail: licm_param_atoms(tail, at))
   }
 }
 
@@ -858,7 +819,7 @@ fn licm_func(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collections/ordere
             ret_places: f.ret_places,
             body: inner_body);
           let wrapper_call = Value@compiler/ir/tree(at: first.at,
-            kind: VCall@compiler/ir/tree(name: inner_name, type_args: [], args: licm_param_atoms(f.params, first.at) ++ extra_atoms));
+            kind: VCall@compiler/ir/tree(name: inner_name, type_args: [], args: f.params.name_atoms@compiler/ir/tree(first.at) ++ extra_atoms));
           let wrapper = { let mut updated = f; updated.body = Term@compiler/ir/tree(steps: split.measures, result: wrapper_call); updated };
           [wrapper, inner].to_vec()
         }
@@ -926,18 +887,18 @@ test with_checks_and_licm_eliminates_bounds_check_and_hoists_len {
   let next_i_a = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "ni"));
   let next_acc_a = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "na"));
   let else_t = Term@compiler/ir/tree(steps: [
-    StLet@compiler/ir/tree(name: "e", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoAt@compiler/check/builtins(elem: i64_t)), args: [v_a, i_a]))),
+    StLet@compiler/ir/tree(name: "e", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoAt@compiler/check/builtins(elem: i64_t)), args: [v_a, i_a].to_vec()))),
     StLet@compiler/ir/tree(name: "ni", made: false, value: Value@compiler/ir/tree(at: at, kind: VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(), left: i_a, right: Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 1))))),
     StLet@compiler/ir/tree(name: "na", made: false, value: Value@compiler/ir/tree(at: at, kind: VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(), left: acc_a, right: elem_a)))
-  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [], args: [v_a, next_i_a, next_acc_a])));
+  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [], args: [v_a, next_i_a, next_acc_a].to_vec())));
   let sum_body = Term@compiler/ir/tree(steps: [
-    StLet@compiler/ir/tree(name: "n", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MLen@compiler/check/builtins(), args: [v_a]))),
+    StLet@compiler/ir/tree(name: "n", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MLen@compiler/check/builtins(), args: [v_a].to_vec()))),
     StLet@compiler/ir/tree(name: "c", made: false, value: Value@compiler/ir/tree(at: at, kind: VCompare@compiler/ir/tree(op: CmpGe@compiler/check/checked(), compared: i64_t, left: i_a, right: n_a)))
   ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VIf@compiler/ir/tree(cond: c_a, then_term: Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: acc_a))), else_term: else_t)));
   let sum_f = IrFunc@compiler/ir/tree(name: "sum", params: ["v", "i", "acc"], param_ymm: [false, false, false], ret_ymm: false, ret_places: [], body: sum_body);
   let main_body = Term@compiler/ir/tree(steps: [
-    StLet@compiler/ir/tree(name: "v", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoEmpty@compiler/check/builtins()), args: [])))
-  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [], args: [v_a, Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0)), Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0))])));
+    StLet@compiler/ir/tree(name: "v", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoEmpty@compiler/check/builtins()), args: empty_vec())))
+  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [], args: [v_a, Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0)), Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0))].to_vec())));
   let main_f = IrFunc@compiler/ir/tree(name: "main", params: [], param_ymm: [], ret_ymm: false, ret_places: [], body: main_body);
   let empty_shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map());
   let prog = ir_program_of@compiler/ir/tree(empty_shapes, [main_f, sum_f].to_vec(), "main", empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash());
@@ -956,18 +917,18 @@ test with_checks_and_licm_hoists_the_length_of_a_generic_function {
   let next_i_a = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "ni"));
   let next_acc_a = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "na"));
   let else_t = Term@compiler/ir/tree(steps: [
-    StLet@compiler/ir/tree(name: "e", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoAt@compiler/check/builtins(elem: i64_t)), args: [v_a, i_a]))),
+    StLet@compiler/ir/tree(name: "e", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoAt@compiler/check/builtins(elem: i64_t)), args: [v_a, i_a].to_vec()))),
     StLet@compiler/ir/tree(name: "ni", made: false, value: Value@compiler/ir/tree(at: at, kind: VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(), left: i_a, right: Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 1))))),
     StLet@compiler/ir/tree(name: "na", made: false, value: Value@compiler/ir/tree(at: at, kind: VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(), left: acc_a, right: elem_a)))
-  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [i64_t], args: [v_a, next_i_a, next_acc_a])));
+  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [i64_t], args: [v_a, next_i_a, next_acc_a].to_vec())));
   let sum_body = Term@compiler/ir/tree(steps: [
-    StLet@compiler/ir/tree(name: "n", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MLen@compiler/check/builtins(), args: [v_a]))),
+    StLet@compiler/ir/tree(name: "n", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MLen@compiler/check/builtins(), args: [v_a].to_vec()))),
     StLet@compiler/ir/tree(name: "c", made: false, value: Value@compiler/ir/tree(at: at, kind: VCompare@compiler/ir/tree(op: CmpGe@compiler/check/checked(), compared: i64_t, left: i_a, right: n_a)))
   ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VIf@compiler/ir/tree(cond: c_a, then_term: Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: acc_a))), else_term: else_t)));
   let sum_f = IrFunc@compiler/ir/tree(name: "sum".instance_label@compiler/source([i64_t]), params: ["v", "i", "acc"], param_ymm: [false, false, false], ret_ymm: false, ret_places: [], body: sum_body);
   let main_body = Term@compiler/ir/tree(steps: [
-    StLet@compiler/ir/tree(name: "v", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoEmpty@compiler/check/builtins()), args: [])))
-  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [i64_t], args: [v_a, Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0)), Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0))])));
+    StLet@compiler/ir/tree(name: "v", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoEmpty@compiler/check/builtins()), args: empty_vec())))
+  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [i64_t], args: [v_a, Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0)), Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0))].to_vec())));
   let main_f = IrFunc@compiler/ir/tree(name: "main", params: [], param_ymm: [], ret_ymm: false, ret_places: [], body: main_body);
   let empty_shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map());
   let prog = ir_program_of@compiler/ir/tree(empty_shapes, [main_f, sum_f].to_vec(), "main", empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash());

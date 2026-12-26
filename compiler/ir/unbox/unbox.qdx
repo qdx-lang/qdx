@@ -234,17 +234,11 @@ fn param_plans(self: List[string], body: Term@compiler/ir/tree, made_at_every_ca
   }
 }
 
-fn known_atoms(self: List[Atom@compiler/ir/tree], env: List[Known]) -> List[bool] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: match head.kind {
-      AVar(name) => match env.fields_of(name) {
-        Some(_) => true,
-        None() => false
-      },
-      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
-    }, tail: tail.known_atoms(env))
-  }
+fn known_atoms(self: Vec[Atom@compiler/ir/tree], env: List[Known]) -> List[bool] {
+  self.map(|a| match a.kind {
+    AVar(name) => env.fields_of(name) != None(),
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
+  }).to_list()
 }
 
 fn both_known(self: List[bool], other: List[bool]) -> List[bool] {
@@ -266,7 +260,7 @@ fn any_known(self: List[bool]) -> bool {
   }
 }
 
-fn with_call(self: Scan, label: string, args: List[Atom@compiler/ir/tree], env: List[Known]) -> Scan {
+fn with_call(self: Scan, label: string, args: Vec[Atom@compiler/ir/tree], env: List[Known]) -> Scan {
   match self.sites.value_of(label) {
     Some(before) => if before.any_known() {
       Scan(sites: self.sites.with_entry(label, before.both_known(args.known_atoms(env))), forwards: self.forwards)
@@ -489,34 +483,37 @@ fn split_field(self: Rewriting, target: Atom@compiler/ir/tree, index: i64) -> Op
   }
 }
 
-fn field_args(self: List[FieldUse@compiler/ir/tree], arg: Atom@compiler/ir/tree, env: List[Known], args: List[Atom@compiler/ir/tree]) -> List[Atom@compiler/ir/tree] {
-  match self {
-    Nil() => args,
-    Cons(head, tail) => match env.known_field(arg, head.index) {
+fn push_field_args(self: Vec[Atom@compiler/ir/tree], uses: List[FieldUse@compiler/ir/tree], arg: Atom@compiler/ir/tree, env: List[Known]) -> Vec[Atom@compiler/ir/tree] {
+  let mut args = self;
+  for use in uses {
+    match env.known_field(arg, use.index) {
       Some(field) => {
         unbox_pinned = env.pin_from(arg, unbox_pinned);
-        tail.field_args(arg, env, Cons(head: field, tail: args))
+        args = args.push(field);
       },
       None() => {
         let name = got_field_mark ++ fresh_unbox_id().to_text();
         emit_unbox_step(StLet@compiler/ir/tree(name: name, made: true,
-          value: Value@compiler/ir/tree(at: arg.at, kind: VGet@compiler/ir/tree(target: arg, index: head.index, place: head.place))));
-        tail.field_args(arg, env, Cons(head: Atom@compiler/ir/tree(at: arg.at, kind: AVar@compiler/ir/tree(name: name)), tail: args))
+          value: Value@compiler/ir/tree(at: arg.at, kind: VGet@compiler/ir/tree(target: arg, index: use.index, place: use.place))));
+        args = args.push(Atom@compiler/ir/tree(at: arg.at, kind: AVar@compiler/ir/tree(name: name)));
       }
     }
   }
+  args
 }
 
-fn expand_args(self: List[Atom@compiler/ir/tree], plans: List[ParamPlan], env: List[Known], args: List[Atom@compiler/ir/tree]) -> List[Atom@compiler/ir/tree] {
-  match self {
-    Nil() => args,
-    Cons(head, tail) => match plans {
-      Nil() => panic("a call has more arguments than its function"),
-      Cons(plan, later) => match plan {
-        PKept() => tail.expand_args(later, env, Cons(head: head, tail: args)),
-        PSplit(uses) => tail.expand_args(later, env, uses.field_args(head, env, args))
+fn expand_args(self: Vec[Atom@compiler/ir/tree], plans: List[ParamPlan], env: List[Known]) -> Vec[Atom@compiler/ir/tree] {
+  if self.len() > plans.len() { panic("a call has more arguments than its function") } else {
+    let mut args: Vec[Atom@compiler/ir/tree] = vec_with_capacity(self.len());
+    let mut at = 0;
+    for plan in plans {
+      match plan {
+        PKept() => { args = args.push(self.at(at)); },
+        PSplit(uses) => { args = args.push_field_args(uses, self.at(at), env); }
       }
+      at = at + 1;
     }
+    args
   }
 }
 
@@ -540,7 +537,7 @@ fn rewritten_value(self: Rewriting, v: Value@compiler/ir/tree, env: List[Known])
     },
     VCall(name, type_args, args) => match self.plans.value_of(name.call_label@compiler/ir/tree(type_args)) {
       Some(plans) =>
-        Value@compiler/ir/tree(at: v.at, kind: VCall@compiler/ir/tree(name: name, type_args: type_args, args: args.expand_args(plans, env, []).reverse())),
+        Value@compiler/ir/tree(at: v.at, kind: VCall@compiler/ir/tree(name: name, type_args: type_args, args: args.expand_args(plans, env))),
       None() => v
     },
     VShort(op, left, right) =>

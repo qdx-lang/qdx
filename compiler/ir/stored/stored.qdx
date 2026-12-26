@@ -66,14 +66,10 @@ fn find_known(self: Seen, a: Atom@compiler/ir/tree) -> Option[Known] {
   }
 }
 
-fn find_all(self: Seen, atoms: List[Atom@compiler/ir/tree]) -> Option[List[Known]] {
-  match atoms {
-    Nil() => Some(value: []),
-    Cons(head, tail) => {
-      let first = self.find_known(head)?;
-      Some(value: Cons(head: first, tail: self.find_all(tail)?))
-    }
-  }
+fn find_all(self: Seen, atoms: Vec[Atom@compiler/ir/tree]) -> Option[List[Known]] {
+  let mut found: List[Known] = [];
+  for atom in atoms { found = Cons(head: self.find_known(atom)?, tail: found); }
+  Some(value: found.reverse())
 }
 
 fn as_number(self: Known) -> Option[i64] {
@@ -120,7 +116,7 @@ test fill_places_puts_each_field_at_its_place {
 }
 
 fn store_make(self: Seen, form: BlockForm@compiler/check/checked, case_index: i64, fields: List[PlacedAtom@compiler/ir/tree]) -> Option[Known] {
-  let values = self.find_all(fields.map(|f| f.value))?;
+  let values = self.find_all(fields.map(|f| f.value).to_vec())?;
   let places = fields.map(|f| f.place);
   if not form.has_block() { case_number(form, case_index, places, values) }
   else if fields == [] and not form.is_case() { Some(value: KnNumber(value: 0)) }
@@ -131,7 +127,7 @@ fn store_make(self: Seen, form: BlockForm@compiler/check/checked, case_index: i6
   }
 }
 
-fn store_vec(self: Seen, elem: Ty@compiler/source, items: List[Atom@compiler/ir/tree]) -> Option[Known] {
+fn store_vec(self: Seen, elem: Ty@compiler/source, items: Vec[Atom@compiler/ir/tree]) -> Option[Known] {
   let values = self.find_all(items)?;
   let size = elem.item_size@compiler/check/checked();
   let count = values.len().to_le_bytes();
@@ -147,7 +143,7 @@ fn is_vector(self: Known) -> bool {
   }
 }
 
-fn store_closure(self: Seen, label: string, captures: List[Atom@compiler/ir/tree]) -> Option[Known] {
+fn store_closure(self: Seen, label: string, captures: Vec[Atom@compiler/ir/tree]) -> Option[Known] {
   let values = self.find_all(captures)?;
   let places = closure_kinds_places@compiler/check/checked(values.map(|v| v.is_vector()));
   let start = Filled(last_first: [], end: 0).with_part(0, SpClosure@compiler/ir/tree(name: label));
@@ -156,18 +152,15 @@ fn store_closure(self: Seen, label: string, captures: List[Atom@compiler/ir/tree
 
 fn lanes(bits: i64, size: i64, room: i64) -> bytes { if room <= 0 { "" } else { bytes_in(bits, size) ++ lanes(bits, size, room - size) } }
 
-fn vector_known(self: Seen, op: SimdOp@compiler/check/builtins, args: List[Atom@compiler/ir/tree]) -> Option[Known] {
+fn vector_known(self: Seen, op: SimdOp@compiler/check/builtins, args: Vec[Atom@compiler/ir/tree]) -> Option[Known] {
   match op {
     SoReadItems(..) | SoWriteItems(..) => None(),
-    SoLoadLe(_) => match args {
-      Cons(text, rest) => match text.kind {
-        ABytes(data) => {
-          let at = self.find_all(rest)?.first_number()?;
-          if at >= 0 and at + vector_size <= data.len() { Some(value: KnWide(data: data.slice(at, at + vector_size))) } else { None() }
-        },
-        AInt(_) | ABool(_) | AVar(_) | AFn(_) => None()
+    SoLoadLe(_) => match args.at(0).kind {
+      ABytes(data) => {
+        let at = self.find_all(args.slice(1, args.len()))?.first_number()?;
+        if at >= 0 and at + vector_size <= data.len() { Some(value: KnWide(data: data.slice(at, at + vector_size))) } else { None() }
       },
-      Nil() => None()
+      AInt(_) | ABool(_) | AVar(_) | AFn(_) => None()
     },
     SoFloat(float_op, kind) => match float_op {
       FvConstant(bits) => Some(value: KnWide(data: lanes(bits, TFloat@compiler/source(kind: kind).item_size@compiler/check/checked(), vector_size))),
@@ -208,9 +201,9 @@ fn joined_words(self: List[Known]) -> Option[Known] {
   }
 }
 
-fn wide_float(self: Seen, words: List[Atom@compiler/ir/tree]) -> Option[Known] { self.find_all(words)?.joined_words() }
+fn wide_float(self: Seen, words: Vec[Atom@compiler/ir/tree]) -> Option[Known] { self.find_all(words)?.joined_words() }
 
-fn store_builtin(self: Seen, which: MachineOp@compiler/check/builtins, args: List[Atom@compiler/ir/tree]) -> Option[Known] {
+fn store_builtin(self: Seen, which: MachineOp@compiler/check/builtins, args: Vec[Atom@compiler/ir/tree]) -> Option[Known] {
   match which {
     MRaw(op) => match op {
       RoStoredVec(elem) => self.store_vec(elem, args),
@@ -223,7 +216,7 @@ fn store_builtin(self: Seen, which: MachineOp@compiler/check/builtins, args: Lis
       if which == MFloat@compiler/check/builtins(op: FoFromWords()) { self.wide_float(args) }
       else { which.float_constant_bits().map(|bits| KnFloat(bits: bits)) },
     MSimd(op) => self.vector_known(op, args),
-    MVec(op) => if op == VoEmpty@compiler/check/builtins() { self.store_vec(TInt@compiler/source(kind: IkI64@compiler/source()), []) } else { None() },
+    MVec(op) => if op == VoEmpty@compiler/check/builtins() { self.store_vec(TInt@compiler/source(kind: IkI64@compiler/source()), empty_vec()) } else { None() },
     MHalt() | MStop() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MByte() | MByteAt() | MByteAtUnchecked()
       | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_)
       | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_)
@@ -246,7 +239,7 @@ fn with_known(self: Value@compiler/ir/tree, known: Known) -> Value@compiler/ir/t
     KnAddress(part) => match part {
       SpBlock(id) => {
         let mut stored = self;
-        stored.kind = VBuiltin@compiler/ir/tree(which: MRaw@compiler/check/builtins(op: RoStored(id: id)), args: []);
+        stored.kind = VBuiltin@compiler/ir/tree(which: MRaw@compiler/check/builtins(op: RoStored(id: id)), args: empty_vec());
         stored
       },
       SpData(_) | SpText(_) | SpFunction(_) | SpClosure(_) => self

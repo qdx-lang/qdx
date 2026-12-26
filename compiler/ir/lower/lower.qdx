@@ -1,7 +1,7 @@
 union RawStep {
   RsStep(s: Step@compiler/ir/tree),
   RsTry(at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, ok_name: string, shape: TryShape@compiler/check/checked,
-    kept: List[Atom@compiler/ir/tree]),
+    kept: Vec[Atom@compiler/ir/tree]),
   RsLeave(at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, ok_name: string, left_type: Ty@compiler/source)
 }
 
@@ -204,14 +204,10 @@ fn lower_atom(self: Expr@compiler/check/checked, env: LowerEnv) -> Atom@compiler
   }
 }
 
-fn lower_atoms(self: List[Expr@compiler/check/checked], env: LowerEnv) -> List[Atom@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let first = head.lower_atom(env);
-      Cons(head: first, tail: tail.lower_atoms(env))
-    }
-  }
+fn lower_atoms(self: List[Expr@compiler/check/checked], env: LowerEnv) -> Vec[Atom@compiler/ir/tree] {
+  let mut atoms: Vec[Atom@compiler/ir/tree] = vec_with_capacity(self.len());
+  for e in self { atoms = atoms.push(e.lower_atom(env)); }
+  atoms
 }
 
 fn lower_places(self: List[Placed@compiler/check/checked], env: LowerEnv, places: List[FieldPlace@compiler/check/checked])
@@ -349,7 +345,7 @@ fn wrap_compound(self: Expr@compiler/check/checked, compound: Value@compiler/ir/
   let held = Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: res_name));
   emit_raw(if sh.kept != [] { RsLeave(at: self.at, scrutinee: held, ok_name: ok_name, left_type: sh.made_type) } else {
     RsTry(at: self.at, scrutinee: held, ok_name: ok_name,
-      shape: { let mut updated = sh.unwrap(); updated.operand_type = sh.made_type; updated.made_type = sh.returned_type; updated }, kept: [])
+      shape: { let mut updated = sh.unwrap(); updated.operand_type = sh.made_type; updated.made_type = sh.returned_type; updated }, kept: empty_vec())
   });
   self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: ok_name))))
 }
@@ -410,7 +406,7 @@ fn lower_value(self: Expr@compiler/check/checked, env: LowerEnv, in_tail: bool,
       let l = left.lower_atom(env);
       let r = right.lower_atom(env);
       self.to_value(match compared.float_kind_of() {
-        Some(kind) => VBuiltin@compiler/ir/tree(which: MFloat(op: FoCompare(by: op.float_comparison(), kind: kind)), args: [l, r]),
+        Some(kind) => VBuiltin@compiler/ir/tree(which: MFloat(op: FoCompare(by: op.float_comparison(), kind: kind)), args: [l, r].to_vec()),
         None() => VCompare@compiler/ir/tree(op: op, compared: compared, left: l, right: r)
       })
     },
@@ -459,17 +455,11 @@ fn lower_value(self: Expr@compiler/check/checked, env: LowerEnv, in_tail: bool,
           args: args.lower_atoms(env))),
       MClosure(_) => panic("a closure reached lowering as a machine operation"),
       MRaw(family_op) => match family_op {
-        RoNumberOf() | RoPointerAt() => match args.lower_atoms(env) {
-          Cons(only, _) => self.to_value(VAtom@compiler/ir/tree(a: only)),
-          Nil() => panic("a conversion between a pointer and its number reached lowering with nothing to convert")
-        },
-        RoOffset() => match args.lower_atoms(env) {
-          Cons(at, rest) => match rest {
-            Cons(by, _) => self.to_value(VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(),
-              left: at, right: by)),
-            Nil() => panic("'raw_offset' reached lowering with no distance to move by")
-          },
-          Nil() => panic("'raw_offset' reached lowering with no pointer to move")
+        RoNumberOf() | RoPointerAt() => self.to_value(VAtom@compiler/ir/tree(a: args.lower_atoms(env).at(0))),
+        RoOffset() => {
+          let given = args.lower_atoms(env);
+          self.to_value(VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(),
+            left: given.at(0), right: given.at(1)))
         },
         RoStorePointer() => self.to_value(VBuiltin@compiler/ir/tree(which: MRaw(op: RoStore()), args: args.lower_atoms(env))),
         RoPointerWord() => self.to_value(VBuiltin@compiler/ir/tree(which: MRaw(op: RoWord()), args: args.lower_atoms(env))),
@@ -607,26 +597,23 @@ fn try_err_term(self: Shapes@compiler/check/checked, at: Pos@compiler/source, sh
   }
 }
 
-fn place_atoms(self: List[Atom@compiler/ir/tree], layout: BlockLayout@compiler/check/checked, slot: i64) -> List[PlacedAtom@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: PlacedAtom@compiler/ir/tree(slot: slot, place: layout.field_at(slot), value: head),
-      tail: tail.place_atoms(layout, slot + 1))
+fn place_atoms(self: Vec[Atom@compiler/ir/tree], layout: BlockLayout@compiler/check/checked) -> List[PlacedAtom@compiler/ir/tree] {
+  let mut placed: List[PlacedAtom@compiler/ir/tree] = [];
+  for slot in 0..self.len() {
+    placed = Cons(head: PlacedAtom@compiler/ir/tree(slot: slot, place: layout.field_at(slot), value: self.at(slot)), tail: placed);
   }
+  placed.reverse()
 }
 
 fn with_kept(self: Term@compiler/ir/tree, shapes: Shapes@compiler/check/checked, shape: TryShape@compiler/check/checked,
-  kept: List[Atom@compiler/ir/tree]) -> Term@compiler/ir/tree {
-  match kept {
-    Nil() => self,
-    Cons(..) => {
-      let err_name = fresh_lower_name();
-      let held = Atom@compiler/ir/tree(at: self.result.at, kind: AVar@compiler/ir/tree(name: err_name));
-      let block = shapes.made_block_of(shape.whole_answer(), 0);
-      Term@compiler/ir/tree(steps: self.steps.push(StLet@compiler/ir/tree(name: err_name, made: true, value: self.result)),
-        result: Value@compiler/ir/tree(at: self.result.at, kind: VMake@compiler/ir/tree(form: block.form, case_index: block.number,
-          fields: Cons(head: held, tail: kept).place_atoms(block.layout, 0))))
-    }
+  kept: Vec[Atom@compiler/ir/tree]) -> Term@compiler/ir/tree {
+  if kept.is_empty() { self } else {
+    let err_name = fresh_lower_name();
+    let held = [err_name].name_atoms@compiler/ir/tree(self.result.at);
+    let block = shapes.made_block_of(shape.whole_answer(), 0);
+    Term@compiler/ir/tree(steps: self.steps.push(StLet@compiler/ir/tree(name: err_name, made: true, value: self.result)),
+      result: Value@compiler/ir/tree(at: self.result.at, kind: VMake@compiler/ir/tree(form: block.form, case_index: block.number,
+        fields: (held ++ kept).place_atoms(block.layout))))
   }
 }
 
@@ -664,7 +651,7 @@ fn finish_after(self: Shapes@compiler/check/checked, done: Vec[Step@compiler/ir/
       },
       RsTry(at, scrutinee, ok_name, shape, kept) => {
         let returned = match wrap_ok {
-          Some(outer) => if kept != [] { shape } else { let mut updated = shape; updated.made_type = outer.made_type; updated },
+          Some(outer) => if not kept.is_empty() { shape } else { let mut updated = shape; updated.made_type = outer.made_type; updated },
           None() => shape
         };
         let ok_res = self.finish_term(tail, result, wrap_ok);
@@ -672,7 +659,7 @@ fn finish_after(self: Shapes@compiler/check/checked, done: Vec[Step@compiler/ir/
         let failed = self.try_err_term(at, returned, err_name).with_kept(self, returned, kept);
         let err_res = match wrap_ok {
           None() => failed,
-          Some(outer) => if kept == [] { failed } else { failed.as_left_answer(self, outer) }
+          Some(outer) => if kept.is_empty() { failed } else { failed.as_left_answer(self, outer) }
         };
         let err_binders: List[string] = if shape.has_error { [err_name] } else { [] };
         let cases = [CaseMatch@compiler/check/checked(case_index: shape.ok_index, binders: [ok_name]),
