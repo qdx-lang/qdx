@@ -84,7 +84,7 @@ Taking the first item of a `Vec` copies all the others. 40,000 steps of a queue 
 
 ### `BinaryHeap` gives the smallest first
 
-Rust gives the largest. What a heap is used for mostly wants the smallest, such as the next moment in a schedule or the nearest place in a search. Its functions say so in their names, `pop_smallest` and `smallest`, so nobody has to remember which it is. It is one `Vec`, and `Order` decides.
+Rust gives the largest. What a heap is used for mostly wants the smallest, such as the next moment in a schedule or the nearest place in a search. Its functions say so in their names, `smallest` and `without_smallest`, so nobody has to remember which it is. It is one `Vec`, and `Order` decides.
 
 ### `LinkedList` stays small
 
@@ -92,23 +92,102 @@ It is for programs that keep many lists with the same end, which a `Vec` would c
 
 ## What each type offers
 
-The names are those `Vec` and `Map` have today. `O1` changes how a change is written, for all of them at once.
+Checked on 26 December 2026 against the source of Rust 1.99.1, function by function, and against what `compiler/`, `std/`, `tasks/`, `qdx-ir`, `grep`, `time` and `engine` write by hand. "New" is what is missing today. `O1` changes how a change is written, for all types at once.
 
-| Type | Functions | Time |
+### Rules
+
+1. **The same job has the same name in every type.** Whoever knows `Vec` and `Map` knows the others.
+2. **One way to do a thing.** What another function already does in one call gets no second name. `retain` is `filter`, `extend` is `append`, and a superset is `is_subset` asked the other way round.
+3. **Looking and taking are two functions.** `last` gives the item and `without_last` gives the rest, and every type has such a pair for each end it can take from. `Vec` also has `pop`, which gives both in a type of its own, `VecPop`. Only tests and one benchmark use it, so both go. `O1` adds a `pop` that takes the item out in place.
+4. **A walk is a function that runs at once,** or a `for`. There are no lazy iterators. In their place come the few functions that do two steps in one walk, such as `filter_map`.
+
+### `Vec[T]`
+
+| | Built | New |
 | --- | --- | --- |
-| `VecDeque` | `push_back`, `push_front`, `pop_back`, `pop_front`, `first`, `last`, `at`, `with_at`, `len` | the same at any length |
-| | `to_vec`, `for` | each item once |
-| `Map` | `value_of`, `contains`, `with_entry`, `with_first_entry`, `without`, `len` | the same at any length |
-| | `entries`, `keys`, `values`, `for` | each entry once, in the order added |
-| `Set` | `contains`, `with`, `without`, `len` | the same at any length |
-| | `union`, `intersection`, `difference`, `is_subset`, `to_vec`, `for` | each item once |
-| `OrderedMap` | `value_of`, `contains`, `with_entry`, `with_first_entry`, `without`, `first`, `last`, `next_after`, `last_before` | grows with the logarithm |
-| | `range`, `entries`, `keys`, `values`, `for` | each entry once, in key order |
-| `OrderedSet` | those of `Set`, and `first`, `last`, `next_after`, `last_before` and `range` | as `OrderedMap` |
-| `BinaryHeap` | `push`, `pop_smallest`, `smallest`, `len` | grows with the logarithm, and `smallest` the same at any length |
+| Make | `empty_vec`, `vec_with_capacity`, `vec_repeat` | |
+| Read | `len`, `is_empty`, `at`, `get`, `last`, `slice` | `first` |
+| Change | `with_at`, `push`, `append`, `without_last`, `truncate`, `clear` | `without_first`, `insert`, `remove`, `swap` |
+| Look for | `contains`, `index_of`, `first_where`, `any`, `all` | `index_where`, `count_where`, `search_sorted` |
+| Turn into another | `map`, `filter`, `reverse`, `sort`, `sort_by` | `filter_map`, `flat_map`, `zip`, `partition`, `unique` |
+| Work out one value | `fold`, `join` | `sum`, `min`, `max`, `min_by`, `max_by` |
+| Give another type | `to_bytes`, `to_list` | `to_set`, `to_map`, `to_deque`, `to_heap`, `group_by` |
 
-- **`without`, `first`, `last`, `range`, `next_after` and `last_before` are missing from `OrderedMap` today.** A name cannot be taken out of one.
-- **All of them have** `Equal`, `Hash`, `Show`, `Encode` and `Decode`. Two maps or sets are equal when they hold the same, whatever the order they were filled in. `OrderedMap` and `OrderedSet` have `Order` as well.
+- **`filter_map` and `flat_map`** are written by hand as a `fold` that pushes in about 70 places, though not each of them would fit. `.filter(..).map(..)` makes a `Vec` in between in about 30 more.
+- **`to_map`** takes pairs, `Vec[(K, V)]`. A map is filled by a `fold` in about 70 places. A later pair with the same key wins, as with `with_entry`.
+- **`group_by(key)`** gives `Map[K, Vec[T]]`, with the groups in the order their first item came.
+- **`unique`** keeps the first of equal items and the order. The `dedup` of Rust drops only neighbours, which surprises people.
+- **`search_sorted(item)`** gives `Ok(at)` or `Err(at)` with the place the item would go, as `binary_search` does.
+- **`min_by` and `max_by`** take a key, as `sort_by` does. Of equal items the first one wins in both.
+
+### `VecDeque[T]`
+
+| | Functions |
+| --- | --- |
+| Make | `empty_deque`, `deque_with_capacity` |
+| Read | `len`, `is_empty`, `first`, `last`, `at`, `get` |
+| Change | `push_last`, `push_first`, `without_first`, `without_last`, `with_at`, `append`, `clear` |
+| Walk | `for`, `fold`, `any`, `all`, `contains`, `to_vec` |
+
+`push_first` and `push_last` go with `first` and `last`, so there is no `front` and `back` beside them.
+
+### `Map[K, V]` and `OrderedMap[K, V]`
+
+| | Built | New |
+| --- | --- | --- |
+| Make | `empty_map`, `empty_ordered_map` | `map_with_capacity` |
+| Read | `len`, `is_empty`, `contains`, `value_of` | `len` of `OrderedMap` |
+| Change | `with_entry`, `with_first_entry`, `without` | `without` of `OrderedMap`, `update`, `with_entries` |
+| Walk | `entries` | `for`, `keys`, `values`, `fold`, `any`, `all`, `filter`, `map_values` |
+| In key order, only `OrderedMap` | | `first`, `last`, `without_first`, `without_last`, `next_after`, `last_before`, `range` |
+
+- **`update(key, start, change)`** changes the value of a key, and starts from `start` when the key is new. It looks the key up once, where the 26 places that do this by hand look it up twice. It does the work of `entry` in Rust, and `ownership.md` has it under the same name.
+- **`with_entries(other)`** adds all entries of another map. Where both have a key, the added one wins.
+- **`fold`, `any`, `all` and `for`** go through the map itself. Today 24 places copy all entries with `entries()` to walk them once.
+- **`range(from, to)`** gives the entries from `from` up to but not including `to`, as `slice` and `0..n` count.
+
+### `Set[T]` and `OrderedSet[T]`
+
+| | Functions |
+| --- | --- |
+| Make | `empty_set`, `empty_ordered_set`, `set_with_capacity` |
+| Read | `len`, `is_empty`, `contains` |
+| Change | `with`, `without`, `union`, `intersection`, `difference` |
+| Compare | `is_subset`, `is_disjoint` |
+| Walk | `for`, `fold`, `any`, `all`, `filter`, `to_vec` |
+| In order, only `OrderedSet` | `first`, `last`, `without_first`, `without_last`, `next_after`, `last_before`, `range` |
+
+### `BinaryHeap[T]`
+
+| | Functions |
+| --- | --- |
+| Make | `empty_heap`, `heap_with_capacity` |
+| Read | `len`, `is_empty`, `smallest` |
+| Change | `push`, `append`, `without_smallest`, `clear` |
+| Walk | `to_vec`, in no order, and `to_sorted_vec` |
+
+`to_heap` of `Vec` builds one in a time that grows with the number of items, where pushing them one by one takes longer. A program that wants an item with a rank uses a tuple with the rank first.
+
+### What all of them have
+
+`Equal`, `Hash`, `Show`, `Encode` and `Decode`, except that a heap has no `Equal` and no `Hash`, since two heaps with the same items may lie differently. Two maps or sets are equal when they hold the same, whatever order they were filled in. `Vec`, `OrderedMap` and `OrderedSet` have `Order` as well.
+
+### What Rust has and qdx leaves out
+
+| In Rust | Why not |
+| --- | --- |
+| `get_mut`, `iter_mut`, `first_mut`, `entry` and about 50 others with `_mut` in the name | They need `&mut`. `get_mut` and `update` come with step 8 of `O1`, for all types. |
+| `chunks`, `windows`, `split_at`, `split_first`, `as_slice`, `starts_with` | They give parts without a copy, so they come with the `&[T]` of `O1`. |
+| `capacity`, `reserve`, `shrink_to_fit` and four more like them | Making room at the start is enough, and `O1` settles how memory is given back. |
+| `as_ptr`, `set_len`, `get_unchecked`, `from_raw_parts` | They can break memory. `std` has its own functions for that. |
+| `sort_unstable`, `select_nth_unstable` | They are faster because equal items may change places. `sort` is about half as fast as in Rust at 1,000 random numbers (`docs/bench/vec.md`), and making it faster serves every program. |
+| `drain`, `splice`, `split_off`, `swap_remove`, `extract_if`, `rotate_left` | Each is a `slice` and an `append`, or a `partition`. |
+| `peekable`, `scan`, `take_while`, `step_by`, `cycle`, `chain` | They are steps of a lazy iterator. A `for` with `break` says the same. |
+| `symmetric_difference`, `is_superset`, `get_or_insert`, `replace`, `take` of sets | They are rare, and each is one line with the functions above. |
+
+### Still open
+
+- **The number of an item in a `for`.** 52 places keep a counter beside a loop. `zip` does not solve it without making a `Vec`, so it belongs to the language (`loops.md`).
 
 ## What was left out
 
@@ -120,9 +199,10 @@ The names are those `Vec` and `Map` have today. `O1` changes how a change is wri
 
 Each step has unit tests, a comparison with a simple model on random operations, and a run of `docs/bench/maps_rust`.
 
-1. **`Set` and `OrderedSet`,** and `Map[K, bool]` in `compiler/` and `std/` moves to them.
-2. **`VecDeque`.**
-3. **`Map` in groups,** measured on the compiler's own build too. Its entries stay where they are, so `O1` changes nothing in it.
-4. **`BinaryHeap`.**
-5. **`OrderedMap` as a shared B-tree,** with the functions it lacks, after `Rc[T]` of `O1`.
-6. **The compiler's scope tables** are measured on it, which decides about the hash trie.
+1. **The new functions of `Vec`,** and `pop` and `VecPop` go.
+2. **The new functions of `Map`,** then **`Set` and `OrderedSet`** on top of the maps, and `Map[K, bool]` or `OrderedMap[K, bool]` in `compiler/` and `std/` moves to them.
+3. **`VecDeque`.**
+4. **`Map` in groups,** measured on the compiler's own build too. Its entries stay where they are, so `O1` changes nothing in it.
+5. **`BinaryHeap`.**
+6. **`OrderedMap` as a shared B-tree,** with the functions it lacks, after `Rc[T]` of `O1`. `OrderedSet` gets `without` and its functions in order with it.
+7. **The compiler's scope tables** are measured on it, which decides about the hash trie.
