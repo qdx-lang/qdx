@@ -258,53 +258,24 @@ fn fused_with_next(t: Term@compiler/ir/tree, next: i64, name: string, unboxed: V
   }
 }
 
-fn without_unread_cases(t: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
-  let mut read = t.result.names_read_in(empty_ordered_map@std/collections/ordered_map());
-  let mut last_first: Vec[Step@compiler/ir/tree] = vec_with_capacity(t.steps.len());
-  let mut at = t.steps.len() - 1;
-  while at >= 0 {
-    let step = t.steps.at(at);
-    at = at - 1;
-    let is_unread = match step {
-      StLet(name, _, value) => not read.contains(name) and match case_made(value) { Some(_) => true, None() => false },
-      StRun(_) | StFields(..) => false
-    };
-    if is_unread { continue; }
-    read = step.names_read_in(read);
-    last_first = last_first.push(step);
-  }
-  Term@compiler/ir/tree(steps: last_first.reverse(), result: t.result)
-}
-test without_unread_cases_drops_a_case_that_only_a_dropped_case_reads {
-  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name));
-  let holding: fn(string, string) -> Step@compiler/ir/tree = |name, held| StLet@compiler/ir/tree(name: name, made: true, value: Value@compiler/ir/tree(at: at,
-    kind: VMake@compiler/ir/tree(form: LoneCaseForm@compiler/check/checked(), case_index: 1,
-      fields: [PlacedAtom@compiler/ir/tree(slot: 0, place: word_place@compiler/check/checked(0), value: named(held))])));
-  let steps = [holding("a", "x"), holding("b", "a"), holding("c", "x")].to_vec();
-  let given: fn(string) -> Term@compiler/ir/tree = |name| Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: named(name))));
-  without_unread_cases(given("c")).steps.len() == 1 and without_unread_cases(given("b")).steps.len() == 2 and without_unread_cases(given("x")).steps.is_empty()
-}
-
 fn unbox_unions_term(t: Term@compiler/ir/tree, known_before: OrderedMap@std/collections/ordered_map[string, Option[UnionMade]]) -> Term@compiler/ir/tree {
   let mut known = known_before;
   let mut done: Vec[Step@compiler/ir/tree] = vec_with_capacity(t.steps.len());
   let mut fused_result: Option[Value@compiler/ir/tree] = None();
-  let mut makes_cases = false;
   let mut at = 0;
   while at < t.steps.len() {
     let step = t.steps.at(at);
     at = at + 1;
     let unboxed = unbox_unions_value(step.value_in(), known);
     match step {
-      StLet(name, made, _) => {
+      StLet(name, _, _) => {
         let killed = known.with_entry(name, None());
         match fused_with_next(t, at, name, unboxed, killed) {
           Some(fused) => {
             match t.steps.get(at) {
               Some(reader) => match reader {
-                StLet(read_name, read_made, _) => {
-                  done = done.push(StLet@compiler/ir/tree(name: read_name, made: read_made, value: fused));
+                StLet(read_name, _, _) => {
+                  done = done.push(reader.with_value(fused));
                   known = killed.with_entry(read_name, None());
                 },
                 StRun(_) | StFields(..) => {}
@@ -314,16 +285,14 @@ fn unbox_unions_term(t: Term@compiler/ir/tree, known_before: OrderedMap@std/coll
             at = at + 1;
           },
           None() => {
-            let case_here = case_made(unboxed);
-            makes_cases = makes_cases or match case_here { Some(_) => true, None() => false };
-            done = done.push(StLet@compiler/ir/tree(name: name, made: made, value: unboxed));
-            known = known.with_entry(name, case_here);
+            done = done.push(step.with_value(unboxed));
+            known = known.with_entry(name, case_made(unboxed));
           }
         }
       },
-      StRun(_) => { done = done.push(StRun@compiler/ir/tree(value: unboxed)); },
-      StFields(names, vectors, _) => {
-        done = done.push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: unboxed));
+      StRun(_) => { done = done.push(step.with_value(unboxed)); },
+      StFields(names, _, _) => {
+        done = done.push(step.with_value(unboxed));
         known = kill_names(known, names);
       }
     }
@@ -332,8 +301,7 @@ fn unbox_unions_term(t: Term@compiler/ir/tree, known_before: OrderedMap@std/coll
     Some(fused) => fused,
     None() => unbox_unions_value(t.result, known)
   };
-  let whole = Term@compiler/ir/tree(steps: done, result: result);
-  if makes_cases { without_unread_cases(whole) } else { whole }
+  Term@compiler/ir/tree(steps: done, result: result).without_unread(|value| match case_made(value) { Some(_) => true, None() => false })
 }
 
 fn unbox_unions_funcs(funcs: List[IrFunc@compiler/ir/tree]) -> List[IrFunc@compiler/ir/tree] {
