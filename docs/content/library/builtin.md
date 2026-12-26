@@ -92,6 +92,7 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.to_bytes()` | `bytes` | The items of a `Vec[u8]` as `bytes`. | One allocation, and a copy of each byte. |
 | `items.to_vec()`, `v.to_list()` | `Vec[T]`, `List[T]` | Convert between `List[T]` and `Vec[T]`. | Linear. |
 | `v.reverse()` | `Vec[T]` | The items of `v` in reverse order. | |
+| `v.join(separator)` | `string` or `bytes` | The items of a `Vec[string]` or a `Vec[bytes]` in one run, with `separator` between each two. | One allocation, and one copy of each item. |
 | `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: Equal`. | |
 | `v.index_of(item: T)` | `Option[i64]` | The first position holding `item`, or `None()`, for `T: Equal`. | Grows with the length. |
 | `v.map(f: fn(T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |

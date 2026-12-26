@@ -18,6 +18,7 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_word(at: pointer)` | `i64` | The 64-bit value at that address. |
 | `raw_store(at: pointer, value: i64)` | `i64` | Writes `value` as 64 bits at that address. Returns `value`. |
 | `raw_copy(from: pointer, to: pointer, count: i64)` | `i64` | Copies `count` bytes from one address to another. Returns 0. |
+| `put_data@std/collections/list(at: pointer, data: bytes)` | `pointer` | Copies `data` to the memory at `at`, and gives the place after it. |
 | `raw_kernel_call@std/os/syscall/linux(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. Uses `io`. |
 | `raw_args@std/os/syscall/linux()` | `pointer` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
 | `raw_pages(count: i64)` | `pointer` | The address of `count` new pages of zeros outside the heap, or `no_pointer()` when the OS gives no memory. |
