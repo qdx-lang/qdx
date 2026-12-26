@@ -1,0 +1,347 @@
+record Local { name: string, kind: string, changes: bool }
+
+record Place { locals: Vec[Local], made: Vec[Made], depth: i64, indent: string, calls: bool, notes: bool, stops: bool }
+
+record Made { name: string, takes: Vec[string], gives: string }
+
+const deepest_value: i64 = 3
+
+const functions_in_typed_program: i64 = 5
+
+const narrow: List[string] = ["u8", "i8", "u16", "i16", "u32", "i32", "u64"]
+
+const kinds: List[string] = ["i64", "bool", "string", "Vec[i64]", "Spot", "Wide", "Option[i64]", "Shape", "u8", "i32", "u32", "u64", "i8", "u16", "i16"]
+
+const typed_helpers: string = "ambient mut seen: i64\n\n"
+  ++ "#[derive(Equal, Show)]\nrecord Spot { a: i64, small: u8, text: string, items: Vec[i64] }\n\n"
+  ++ "#[derive(Equal, Show)]\nrecord Wide { a: i64, b: u32, c: i64, d: string, e: i64, f: i32, g: i64, h: bool, i: i64, j: u64, k: i64, spot: Spot }\n\n"
+  ++ "#[derive(Equal, Show)]\nunion Shape { Dot(), Line(size: i64), Held(spot: Spot, n: i64), Named(text: string) }\n\n"
+  ++ "const fn note(n: i64) -> () { seen = (seen + n) & 1023; }\n\n"
+  ++ "const fn noted[T](x: T, n: i64) -> T { note(n); x }\n\n"
+  ++ "const fn cut(text: string) -> string { if text.len() > 40 { text.slice(0, 40) } else { text } }\n\n"
+  ++ "const fn trim_items(items: Vec[i64]) -> Vec[i64] { if items.len() > 12 { items.truncate(12) } else { items } }\n\n"
+  ++ "const fn odd(n: i64) -> Option[i64] { if n % 2 == 0 { None() } else { Some(value: n) } }\n\n"
+  ++ "const fn first_of[T, U](pair: (T, U)) -> T { pair.0 }\n\n"
+  ++ "const fn twice[T](x: T, f: fn(T) -> T) -> T { f(f(x)) }\n\n"
+  ++ "const fn put[T](to: &mut T, x: T) -> () { to = x; }\n\n"
+  ++ "const fn size_of_shape(s: Shape) -> i64 { match s { Dot() => 1, Line(size) => size, Held(spot, n) => spot.a + n, Named(text) => text.len() } }\n"
+
+fn deeper(self: Place) -> Place { let mut updated = self; updated.depth = self.depth + 1; updated.indent = self.indent ++ "  "; updated }
+
+fn with_local(self: Place, name: string, kind: string, changes: bool) -> Place {
+  let mut updated = self;
+  updated.locals = self.locals.filter(|l| l.name != name).push(Local(name: name, kind: kind, changes: changes));
+  updated
+}
+test with_local_replaces_a_local_of_the_same_name {
+  let start = Place(locals: [Local(name: "a", kind: "i64", changes: true)].to_vec(), made: empty_vec(), depth: 0, indent: "", calls: true, notes: true, stops: false);
+  start.with_local("a", "bool", false).locals.map(|l| l.kind) == ["bool"].to_vec()
+}
+
+fn in_closure(self: Place) -> Place {
+  let mut updated = self.deeper();
+  updated.locals = self.locals.filter(|l| not l.changes);
+  updated.notes = false;
+  updated.calls = false;
+  updated.stops = false;
+  updated
+}
+
+fn is_number(kind: string) -> bool { kind == "i64" or narrow.contains(kind) }
+
+fn new_name(random: &mut Random@std/test/fuzz, start: string) -> string { start ++ random.choices_made().len().to_text() }
+
+fn simplest(random: &mut Random@std/test/fuzz, place: Place, kind: string) -> string {
+  let known = place.locals.filter(|l| l.kind == kind);
+  if known.len() > 0 and random.chance(4, 5) { random.one_of(known).name }
+  else if kind == "i64" { random.number(0, 9).to_text() }
+  else if is_number(kind) { kind ++ "(" ++ random.number(0, 9).to_text() ++ ")" }
+  else if kind == "bool" { random.one_of(["false", "true"].to_vec()) }
+  else if kind == "string" { random.one_of(["\"\"", "\"a\"", "\"bc\\n\"", "\"0123456789abcdef0123\""].to_vec()) }
+  else if kind == "Vec[i64]" { random.one_of(["empty_vec[i64]()", "[1].to_vec()", "[5, 3, 9, 1].to_vec()"].to_vec()) }
+  else if kind == "Option[i64]" { random.one_of(["odd(0)", "odd(1)"].to_vec()) }
+  else if kind == "Shape" { "Dot()" }
+  else {
+    let inside = place.deeper();
+    let a = simplest(&mut random, inside, "i64");
+    if kind == "Spot" { "Spot(a: " ++ a ++ ", small: 3, text: " ++ simplest(&mut random, inside, "string") ++ ", items: [" ++ a ++ "].to_vec())" }
+    else {
+      "Wide(a: " ++ a ++ ", b: 2, c: 3, d: \"w\", e: " ++ simplest(&mut random, inside, "i64") ++ ", f: 4, g: 5, h: true, i: 6, j: 7, k: 8, spot: "
+        ++ simplest(&mut random, inside, "Spot") ++ ")"
+    }
+  }
+}
+
+fn arguments_for(random: &mut Random@std/test/fuzz, place: Place, takes: Vec[string]) -> string {
+  let mut texts: Vec[string] = empty_vec();
+  for kind in takes { texts = texts.push(value(&mut random, place, kind)); }
+  texts.to_list().join(", ")
+}
+
+fn value(random: &mut Random@std/test/fuzz, place: Place, kind: string) -> string {
+  if place.depth >= deepest_value or random.chance(1, 4) { simplest(&mut random, place, kind) }
+  else if random.chance(1, 3) { value_of_any_kind(&mut random, place, kind) }
+  else if is_number(kind) { number_value(&mut random, place.deeper(), kind) }
+  else if kind == "bool" { truth_value(&mut random, place.deeper()) }
+  else { built_value(&mut random, place.deeper(), kind) }
+}
+
+fn value_of_any_kind(random: &mut Random@std/test/fuzz, outer: Place, kind: string) -> string {
+  let place = outer.deeper();
+  let form = random.number(0, 11);
+  let callable = if place.calls { place.made.filter(|m| m.gives == kind) } else { empty_vec() };
+  if form == 0 { "(if " ++ value(&mut random, place, "bool") ++ " { " ++ value(&mut random, place, kind) ++ " } else { " ++ value(&mut random, place, kind) ++ " })" }
+  else if form == 1 {
+    let other = random.one_of(kinds.to_vec());
+    let name = if place.locals.len() > 0 and random.chance(1, 3) { random.one_of(place.locals).name } else { new_name(&mut random, "b") };
+    let made = value(&mut random, place, other);
+    "{ let " ++ name ++ ": " ++ other ++ " = " ++ made ++ "; " ++ value(&mut random, place.with_local(name, other, false), kind) ++ " }"
+  }
+  else if form == 2 { "region { " ++ value(&mut random, place, kind) ++ " }" }
+  else if form == 3 {
+    let name = new_name(&mut random, "g");
+    "(match " ++ value(&mut random, place, "Option[i64]") ++ " { Some(" ++ name ++ ") => " ++ value(&mut random, place.with_local(name, "i64", false), kind)
+      ++ ", None() => " ++ value(&mut random, place, kind) ++ " })"
+  }
+  else if form == 4 {
+    let other = value(&mut random, place, random.one_of(kinds.to_vec()));
+    if random.chance(1, 2) { "(" ++ value(&mut random, place, kind) ++ ", " ++ other ++ ").0" } else { "(" ++ other ++ ", " ++ value(&mut random, place, kind) ++ ").1" }
+  }
+  else if form == 5 { "first_of((" ++ value(&mut random, place, kind) ++ ", " ++ value(&mut random, place, random.one_of(kinds.to_vec())) ++ "))" }
+  else if form == 6 {
+    let name = new_name(&mut random, "q");
+    "twice(" ++ value(&mut random, place, kind) ++ ", |" ++ name ++ "| " ++ value(&mut random, place.in_closure().with_local(name, kind, false), kind) ++ ")"
+  }
+  else if form > 8 and place.notes { "noted(" ++ value(&mut random, place, kind) ++ ", " ++ value(&mut random, place, "i64") ++ ")" }
+  else if callable.len() > 0 { let f = random.one_of(callable); f.name ++ "(" ++ arguments_for(&mut random, place, f.takes) ++ ")" }
+  else { simplest(&mut random, place, kind) }
+}
+
+fn number_value(random: &mut Random@std/test/fuzz, place: Place, kind: string) -> string {
+  let form = random.number(0, if kind == "i64" { 17 } else { 7 });
+  let first = if form < 5 { value(&mut random, place, kind) } else { "" };
+  if form < 2 { "(" ++ first ++ " " ++ random.one_of(["+", "-", "*", "&", "|", "^"].to_vec()) ++ " " ++ value(&mut random, place, kind) ++ ")" }
+  else if form == 2 {
+    let by = value(&mut random, place, kind);
+    let op = random.one_of(["/", "%"].to_vec());
+    if place.stops and random.chance(1, 2) { "(" ++ first ++ " " ++ op ++ " " ++ by ++ ")" } else { "(" ++ first ++ " " ++ op ++ " ((" ++ by ++ " & 7) + 1))" }
+  }
+  else if form == 3 { "(" ++ first ++ " " ++ random.one_of(["<<", ">>", ">>>"].to_vec()) ++ " " ++ random.number(0, 7).to_text() ++ ")" }
+  else if form == 4 { first ++ "." ++ random.one_of(["min", "max", "saturating_add", "saturating_sub"].to_vec()) ++ "(" ++ value(&mut random, place, kind) ++ ")" }
+  else if form < 8 {
+    let from = random.one_of(narrow.to_vec().push("i64"));
+    if from == kind { "(~" ++ value(&mut random, place, kind) ++ ")" } else { kind ++ "(" ++ value(&mut random, place, from) ++ ")" }
+  }
+  else if form == 8 { value(&mut random, place, "Vec[i64]") ++ ".len()" }
+  else if form == 9 { value(&mut random, place, "string") ++ ".len()" }
+  else if form == 10 {
+    let items = value(&mut random, place, "Vec[i64]");
+    if place.stops and random.chance(1, 2) { items ++ ".at(" ++ value(&mut random, place, "i64") ++ ")" }
+    else { items ++ ".get(" ++ value(&mut random, place, "i64") ++ ").unwrap_or(" ++ value(&mut random, place, "i64") ++ ")" }
+  }
+  else if form == 11 {
+    let so_far = new_name(&mut random, "t");
+    let item = so_far ++ "x";
+    value(&mut random, place, "Vec[i64]") ++ ".fold(" ++ value(&mut random, place, "i64") ++ ", |" ++ so_far ++ ", " ++ item ++ "| "
+      ++ value(&mut random, place.in_closure().with_local(so_far, "i64", false).with_local(item, "i64", false), "i64") ++ ")"
+  }
+  else if form == 12 { value(&mut random, place, "Spot") ++ ".a" }
+  else if form == 13 { value(&mut random, place, "Wide") ++ random.one_of([".a", ".e", ".i", ".k", ".spot.a"].to_vec()) }
+  else if form == 14 { "size_of_shape(" ++ value(&mut random, place, "Shape") ++ ")" }
+  else if form == 15 { value(&mut random, place, "Option[i64]") ++ ".unwrap_or(" ++ value(&mut random, place, "i64") ++ ")" }
+  else if form == 16 { "[" ++ value(&mut random, place, "i64") ++ ", " ++ value(&mut random, place, "i64") ++ "].len()" }
+  else {
+    let name = new_name(&mut random, "s");
+    "(match " ++ value(&mut random, place, "Shape") ++ " { Dot() => " ++ value(&mut random, place, "i64") ++ ", Line(" ++ name ++ ") => "
+      ++ value(&mut random, place.with_local(name, "i64", false), "i64") ++ ", Held(" ++ name ++ ", _) => " ++ value(&mut random, place.with_local(name, "Spot", false), "i64")
+      ++ ", Named(" ++ name ++ ") => " ++ value(&mut random, place.with_local(name, "string", false), "i64") ++ " })"
+  }
+}
+
+fn truth_value(random: &mut Random@std/test/fuzz, place: Place) -> string {
+  let form = random.number(0, 6);
+  if form < 3 {
+    let kind = random.one_of(if form == 0 { ["i64"].to_vec() } else { narrow.to_vec().push("string") });
+    "(" ++ value(&mut random, place, kind) ++ " " ++ random.one_of(["<", ">", "<=", ">=", "==", "!="].to_vec()) ++ " " ++ value(&mut random, place, kind) ++ ")"
+  }
+  else if form == 3 {
+    let kind = random.one_of(kinds.to_vec());
+    "(" ++ value(&mut random, place, kind) ++ " == " ++ value(&mut random, place, kind) ++ ")"
+  }
+  else if form == 4 { "(" ++ value(&mut random, place, "bool") ++ " and " ++ value(&mut random, place, "bool") ++ ")" }
+  else if form == 5 { "(" ++ value(&mut random, place, "bool") ++ " or not " ++ value(&mut random, place, "bool") ++ ")" }
+  else { value(&mut random, place, "Vec[i64]") ++ ".contains(" ++ value(&mut random, place, "i64") ++ ")" }
+}
+
+fn built_value(random: &mut Random@std/test/fuzz, place: Place, kind: string) -> string {
+  if kind == "string" { text_value(&mut random, place) }
+  else if kind == "Vec[i64]" { items_value(&mut random, place) }
+  else if kind == "Option[i64]" {
+    let form = random.number(0, 2);
+    let inside = value(&mut random, place, "i64");
+    if form == 0 { "odd(" ++ inside ++ ")" }
+    else if form == 1 { "Some(value: " ++ inside ++ ")" }
+    else { value(&mut random, place, "Vec[i64]") ++ ".first_where(|w| w > " ++ value(&mut random, place.in_closure(), "i64") ++ ")" }
+  }
+  else if kind == "Shape" {
+    let form = random.number(0, 2);
+    if form == 0 { "Line(size: " ++ value(&mut random, place, "i64") ++ ")" }
+    else if form == 1 { "Held(spot: " ++ value(&mut random, place, "Spot") ++ ", n: " ++ value(&mut random, place, "i64") ++ ")" }
+    else { "Named(text: " ++ value(&mut random, place, "string") ++ ")" }
+  }
+  else {
+    let name = new_name(&mut random, "w");
+    let fields = if kind == "Spot" { [("a", "i64"), ("small", "u8"), ("text", "string"), ("items", "Vec[i64]")].to_vec() }
+      else { [("a", "i64"), ("b", "u32"), ("d", "string"), ("f", "i32"), ("g", "i64"), ("h", "bool"), ("j", "u64"), ("k", "i64"), ("spot", "Spot")].to_vec() };
+    let start = "{ let mut " ++ name ++ ": " ++ kind ++ " = " ++ value(&mut random, place, kind) ++ "; ";
+    let mut text = start;
+    for _ in 0..random.number(1, 3) {
+      let field = random.one_of(fields);
+      text = text ++ name ++ "." ++ field.0 ++ " = " ++ value(&mut random, place.with_local(name, kind, true), field.1) ++ "; ";
+    }
+    text ++ name ++ " }"
+  }
+}
+
+fn text_value(random: &mut Random@std/test/fuzz, place: Place) -> string {
+  let form = random.number(0, 4);
+  if form < 2 { "cut(" ++ value(&mut random, place, "string") ++ " ++ " ++ value(&mut random, place, "string") ++ ")" }
+  else if form == 2 { value(&mut random, place, random.one_of(["i64", "u8", "i32", "u64"].to_vec())) ++ ".to_text()" }
+  else if form == 3 { value(&mut random, place, "Spot") ++ ".text" }
+  else { value(&mut random, place, "Wide") ++ random.one_of([".d", ".spot.text"].to_vec()) }
+}
+
+fn items_value(random: &mut Random@std/test/fuzz, place: Place) -> string {
+  let form = random.number(0, 9);
+  if form == 0 { "[" ++ value(&mut random, place, "i64") ++ ", " ++ value(&mut random, place, "i64") ++ "].to_vec()" }
+  else if form == 9 { value(&mut random, place, "Spot") ++ ".items" }
+  else {
+    let items = value(&mut random, place, "Vec[i64]");
+    let name = new_name(&mut random, "v");
+    if form < 3 { "trim_items(" ++ items ++ ".push(" ++ value(&mut random, place, "i64") ++ "))" }
+    else if form == 3 { "trim_items(" ++ items ++ " ++ " ++ value(&mut random, place, "Vec[i64]") ++ ")" }
+    else if form == 4 { items ++ ".map(|" ++ name ++ "| " ++ value(&mut random, place.in_closure().with_local(name, "i64", false), "i64") ++ ")" }
+    else if form == 5 { items ++ ".filter(|" ++ name ++ "| " ++ value(&mut random, place.in_closure().with_local(name, "i64", false), "bool") ++ ")" }
+    else if form == 6 { items ++ ".reverse()" }
+    else if form == 7 { items ++ ".sort()" }
+    else { "{ let " ++ name ++ " = " ++ items ++ ".push(7); " ++ name ++ ".with_at(" ++ name ++ ".len() - 1, " ++ value(&mut random, place, "i64") ++ ") }" }
+  }
+}
+
+fn change(random: &mut Random@std/test/fuzz, place: Place) -> string {
+  let target = random.one_of(place.locals.filter(|l| l.changes));
+  let made = value(&mut random, place, target.kind);
+  let name = new_name(&mut random, "n");
+  if random.chance(1, 4) { place.indent ++ "{ let " ++ name ++ " = " ++ made ++ "; put(&mut " ++ target.name ++ ", " ++ name ++ "); }\n" }
+  else { place.indent ++ target.name ++ " = " ++ made ++ ";\n" }
+}
+
+fn steps(random: &mut Random@std/test/fuzz, place: Place, most: i64, in_loop: bool) -> string {
+  let mut text = "";
+  for _ in 0..most {
+    let start = random.place();
+    if not random.chance(3, 4) { break; }
+    text = text ++ if place.depth < 2 and random.chance(1, 4) {
+      place.indent ++ "if " ++ value(&mut random, place, "bool") ++ " {\n" ++ steps(&mut random, place.deeper(), 2, in_loop) ++ place.indent ++ "}\n"
+    } else { change(&mut random, place) };
+    random.piece_from(start);
+  }
+  if in_loop and place.depth > 1 and random.chance(1, 4) { text ++ place.indent ++ random.one_of(["break;\n", "continue;\n"].to_vec()) } else { text }
+}
+
+fn loop_body(random: &mut Random@std/test/fuzz, start: Place, gives: string) -> string {
+  let mut place = start;
+  let mut text = "";
+  for _ in 0..random.number(1, 5) {
+    let name = new_name(&mut random, "m");
+    let kind = random.one_of(kinds.to_vec());
+    text = text ++ place.indent ++ "let mut " ++ name ++ ": " ++ kind ++ " = " ++ value(&mut random, place, kind) ++ ";\n";
+    place = place.with_local(name, kind, true);
+  }
+  let by_items = random.chance(1, 3);
+  let name = new_name(&mut random, "r");
+  let items = if by_items { value(&mut random, place, "Vec[i64]") } else { random.number(0, 4).to_text() };
+  let inside = { let mut updated = place.deeper().with_local(name, "i64", false); updated.calls = false; updated };
+  let head = if by_items { "let " ++ name ++ "s = " ++ items ++ ";\n  for " ++ name ++ " in " ++ name ++ "s {\n" } else { "for " ++ name ++ " in 0.." ++ items ++ " {\n" };
+  text ++ place.indent ++ head ++ steps(&mut random, inside, 4, true) ++ place.indent ++ "}\n" ++ place.indent ++ value(&mut random, place, gives) ++ "\n"
+}
+
+fn repeated_body(random: &mut Random@std/test/fuzz, start: Place, name: string, takes: Vec[string], gives: string) -> string {
+  let place = { let mut updated = start; updated.calls = false; updated };
+  let mut given = "rounds - 1";
+  for kind in takes.slice(1, takes.len()) { given = given ++ ", " ++ value(&mut random, place, kind); }
+  let again = name ++ "(" ++ given ++ ")";
+  let last = value(&mut random, place, gives);
+  let ends = "  if rounds <= 0 or rounds > 4 { " ++ last ++ " } else { ";
+  if random.chance(2, 3) { ends ++ again ++ " }\n" }
+  else { ends ++ "let back: " ++ gives ++ " = " ++ again ++ "; " ++ value(&mut random, place.with_local("back", gives, false), gives) ++ " }\n" }
+}
+
+fn typed_function(random: &mut Random@std/test/fuzz, name: string, made: Vec[Made], stops: bool) -> (string, Made) {
+  let gives = random.one_of(kinds.to_vec());
+  let repeats = random.chance(1, 3);
+  let count = random.number(1, if repeats { 14 } else { 6 });
+  let mut takes = if repeats { ["i64"].to_vec() } else { empty_vec() };
+  for _ in 0..count { takes = takes.push(if random.chance(1, 2) { "i64" } else { random.one_of(kinds.to_vec()) }); }
+  let mut place = Place(locals: empty_vec(), made: made, depth: 0, indent: "  ", calls: true, notes: true, stops: stops);
+  let mut params = "";
+  for i in 0..takes.len() {
+    let param = if repeats and i == 0 { "rounds" } else { "a" ++ i.to_text() };
+    params = params ++ (if i == 0 { "" } else { ", " }) ++ param ++ ": " ++ takes.at(i);
+    place = place.with_local(param, takes.at(i), false);
+  }
+  let body = if repeats { repeated_body(&mut random, place, name, takes, gives) }
+    else if random.chance(2, 3) { loop_body(&mut random, place, gives) }
+    else { "  " ++ value(&mut random, place, gives) ++ "\n" };
+  ((if stops { "fn " } else { "const fn " }) ++ name ++ "(" ++ params ++ ") -> " ++ gives ++ " {\n" ++ body ++ "}\n", Made(name: name, takes: takes, gives: gives))
+}
+
+fn given_value(kind: string, number: i64) -> string {
+  let n = "zero + " ++ number.to_text();
+  let spot = "Spot(a: " ++ n ++ ", small: 9, text: \"spot\", items: [zero, 4].to_vec())";
+  if kind == "i64" { n }
+  else if is_number(kind) { kind ++ "(" ++ n ++ ")" }
+  else if kind == "bool" { "zero == " ++ (number & 1).to_text() }
+  else if kind == "string" { "(" ++ n ++ ").to_text()" }
+  else if kind == "Vec[i64]" { "[" ++ n ++ ", 3, 8].to_vec()" }
+  else if kind == "Option[i64]" { "odd(" ++ n ++ ")" }
+  else if kind == "Shape" { "Held(spot: " ++ spot ++ ", n: " ++ n ++ ")" }
+  else if kind == "Spot" { spot }
+  else { "Wide(a: " ++ n ++ ", b: 1, c: zero, d: \"wide\", e: 2, f: 3, g: 4, h: true, i: 5, j: 6, k: 7, spot: " ++ spot ++ ")" }
+}
+
+fn run_text(self: Made, stops: bool) -> string {
+  let given = "(" ++ self.gives ++ ", i64)";
+  let mut runs = "";
+  for from in [0, 5, 200].to_vec() {
+    let mut texts: Vec[string] = empty_vec();
+    for i in 0..self.takes.len() { texts = texts.push(given_value(self.takes.at(i), if i == 0 { from & 7 } else { from * (i + 1) })); }
+    runs = runs ++ (if runs == "" { "" } else { ",\n    " }) ++ "with mut seen = 1 { let made = " ++ self.name ++ "(" ++ texts.to_list().join(", ") ++ "); (made, seen) }";
+  }
+  (if stops { "\nfn all_" } else { "\nconst fn all_" }) ++ self.name ++ "(zero: i64) -> Vec[" ++ given ++ "] {\n  [" ++ runs ++ "].to_vec()\n}\n"
+    ++ if stops { "" } else { "\nconst known_" ++ self.name ++ ": Vec[" ++ given ++ "] = all_" ++ self.name ++ "(0)\n" }
+}
+
+pub fn typed_program(random: &mut Random@std/test/fuzz, stops: bool) -> string {
+  let mut text = typed_helpers;
+  let mut checks = "";
+  let mut made: Vec[Made] = empty_vec();
+  for i in 0..random.number(1, functions_in_typed_program) {
+    let start = random.place();
+    let one = typed_function(&mut random, "f" ++ i.to_text(), made, stops);
+    random.piece_from(start);
+    made = made.push(one.1);
+    text = text ++ "\n" ++ one.0 ++ one.1.run_text(stops);
+    let name = one.1.name;
+    checks = checks ++ "  let made_" ++ name ++ " = all_" ++ name ++ "(opaque(0));\n  print(\"{}\", made_" ++ name ++ ".show());\n"
+      ++ if stops { "" } else {
+        "  if made_" ++ name ++ " != known_" ++ name ++ " { print_error(\"the evaluator gives {}\", known_" ++ name ++ ".show()); return_status = 1; }\n"
+      };
+  }
+  text ++ "\nfn main() -> i64 {\n  let mut return_status = 0;\n" ++ checks ++ "  return_status\n}\n"
+}
+test typed_program_gives_the_same_text_for_the_same_choices {
+  let mut a = random_of@std/test/fuzz(3, 1);
+  let mut b = random_of@std/test/fuzz(3, 1);
+  typed_program(&mut a, false) == typed_program(&mut b, false)
+}

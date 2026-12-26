@@ -66,8 +66,9 @@ It makes a valid qdx program and gets its answer in more than one way.
 | Any valid program | A compiler that stops or refuses it |
 
 - **It takes the compiler as a library,** as `qdx-ir` does, so it can leave passes out.
-- **It starts with** whole numbers, `if`, `match`, unions, `while`, `region`, `with`, `?`, `&mut` and names that hide other names. The Python script covers these today.
-- **A new feature of the language comes with its part of the generator,** in the same commit. One of the five bugs stayed hidden until the script learnt to use a name twice.
+- **It writes four kinds of program.** The first changes numbers through `if`, `match`, unions, `while`, `for`, `region`, `with`, `?`, `&mut` and names that hide other names. The second does the same without changing anything. The third, in `fuzz/compiler/typed.qdx`, picks a type and writes any value of it, from whole numbers of every size, `bool`, `string`, `Vec`, `Option`, two records and a union, with closures, generic functions, calls that go round and up to 15 parameters, so every shape meets every other. The fourth is the third with indexes and divisions that may stop, and compares only the two builds, since the evaluator does not run a program that stops.
+- **What it does not write, it does not find.** On 26 December 2026 two old bugs had stayed hidden because no program held a value with an effect that nothing read. The third kind of program was added that day, and found `~a & ~b` failing to build within an hour. Still missing are floats, SIMD vectors, `bytes`, `char`, `Map`, `List`, traits written by the program, `&mut` to a field and the order of printed lines.
+- **A new feature of the language comes with its part of the generator,** in the same commit. So does a bug found by hand, since the generator could not have written it. After it is taught the new shape, it is run on the compiler from before the fix, and has to fail there. One of the five bugs stayed hidden until the script learnt to use a name twice.
 - **A failure becomes a `.case` file** once it is shrunk.
 - **`tasks -- check` makes 40 programs from seed 1,** beside the cases. Longer runs are started by hand, as `bootstrap/qdx run fuzz/compiler -- --seed 7 --tries 1000`.
 
