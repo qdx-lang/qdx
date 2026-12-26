@@ -190,7 +190,7 @@ fn main() -> i64 { len_of([4, 5, 6], 0) }
 3
 ```
 
-A recursion that never ends stops with the same message. See [repetition]({{< relref "/language/functions#repetition" >}}).
+A recursion that never ends stops with the same message. See [repetition]({{< relref "/language/functions#calls-that-repeat" >}}).
 
 ## the system has no room for a stack of 64 MB
 

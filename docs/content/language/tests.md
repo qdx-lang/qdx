@@ -1,6 +1,6 @@
 ---
 title: Tests
-weight: 8
+weight: 9
 ---
 
 A function's tests come right after its body. Each states one rule the function keeps, as a name, and checks it with one claim.

@@ -111,7 +111,8 @@ The build reads every page in `docs/content/` and the directories under it, and 
 
 | Kind | Meaning |
 | --- | --- |
-| `qdx` | A complete program in one file. It must compile. |
+| `qdx` | A complete program in one file. It must compile. A line that starts with `~` is compiled and left out of the page. |
+| `fixed` | The same, shown as the corrected form of the program before it. |
 | `output` | Follows a program. The program must exit with 0 and print exactly this. |
 | `status` | Follows a program. The program must exit with this status. |
 | `error` | Follows a program. The compiler must refuse the program with a message containing each line. |

@@ -1,6 +1,6 @@
 ---
 title: Type parameters and traits
-weight: 9
+weight: 10
 ---
 
 ## Type parameters

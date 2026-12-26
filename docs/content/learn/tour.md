@@ -39,12 +39,12 @@ fn main() -> i64 {
   let mut total = 0;
   for price in prices { total = total + price; }
   let cheap = prices.filter(|p| p < 40);
-  print("{} in all, {} of them cheap: {}", total, cheap.len(), cheap)
+  print("{total} in all, and the cheap ones are {cheap}")
 }
 ```
 
 ```output
-87 in all, 2 of them cheap: Vec[30, 12]
+87 in all, and the cheap ones are Vec[30, 12]
 ```
 
 ## Errors are values

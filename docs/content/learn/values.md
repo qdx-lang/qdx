@@ -147,7 +147,7 @@ fn main() -> i64 {
 12
 ```
 
-A `while` repeats for as long as a condition holds. [Repetition]({{< relref "/language/functions#repetition" >}}) in the reference has the rules of both.
+A `while` repeats for as long as a condition holds. [Repetition]({{< relref "/language/loops" >}}) in the reference has the rules of both.
 
 A function can also repeat by calling itself. Whatever would change from one round to the next is passed as an argument. When that call is the last thing the function does, it reuses the same stack frame, so it can repeat millions of times.
 

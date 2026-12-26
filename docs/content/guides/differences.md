@@ -3,185 +3,255 @@ title: Coming from other languages
 weight: 1
 ---
 
-qdx leaves out many features that other languages have. This page lists them, each with what to write instead. These are the usual mistakes when qdx is written like another language.
+What you know from another language, and how it is written in qdx. Python stands on the left, since most programmers can read it.
 
 ## A loop
 
-`for` walks a list or a range and `while` repeats on a condition. There is no `for (init; test; step)`, no `loop` and no `do`, and a loop gives no value. What changes from one round to the next is a `let mut` declared before it.
+{{< beside >}}
+```python
+total = 0
+for n in range(1, 11):
+    total += n
+```
 
 ```qdx
-fn sum_to(limit: i64) -> i64 {
-  let mut total = 0;
-  for next in 1..limit + 1 { total = total + next; }
-  total
+~fn main() -> i64 {
+let mut total = 0;
+for n in 1..11 {
+  total = total + n;
 }
-
-fn main() -> i64 { sum_to(10) }
+~total }
 ```
 
 ```status
 55
 ```
+{{< /beside >}}
 
-A function that calls itself last costs the same as a loop. See [repetition]({{< relref "/language/functions#repetition" >}}).
+There is no `for (init; test; step)`, and a loop gives no value. See [loops]({{< relref "/language/loops" >}}).
 
 ## Changing a variable
 
-A `let` binding cannot be assigned to, and `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name, or declare the binding `let mut` when a local variable needs `x = x + 1` across branches. See [`let mut`]({{< relref "/language/functions#let-mut" >}}).
+{{< beside >}}
+```python
+count = 10
+count += 5
+```
 
 ```qdx
-fn main() -> i64 {
-  let total = 10;
-  let total = total + 5;
-  total
-}
+~fn main() -> i64 {
+let mut count = 10;
+count = count + 5;
+~count }
 ```
 
 ```status
 15
 ```
+{{< /beside >}}
+
+A plain `let` cannot be assigned. `x += 1` and `x++` do not exist. See [`let mut`]({{< relref "/language/functions#let-mut" >}}).
 
 ## Changing a field
 
-A field of a `let mut` or a `&mut` parameter is assigned with `p.x = v`. A copy taken earlier keeps the old values, because no two names share a value.
+{{< beside >}}
+```python
+def add(player, n):
+    player.points += n
+
+add(mira, 7)
+```
 
 ```qdx
-record Player { name: string, points: i64, rounds: i64 }
-
-fn after_round(self: &mut Player, scored: i64) -> () {
-  self.points = self.points + scored;
-  self.rounds = self.rounds + 1;
+~record Player { name: string, points: i64 }
+fn add(self: &mut Player, n: i64) -> () {
+  self.points = self.points + n;
 }
 
-fn main() -> i64 {
-  let mut mira = Player(name: "mira", points: 10, rounds: 1);
-  mira.after_round(7);
-  mira.points
-}
+~fn main() -> i64 {
+~let mut mira = Player(name: "mira", points: 10);
+mira.add(7);
+~mira.points }
 ```
 
 ```status
 17
 ```
+{{< /beside >}}
+
+A function changes a value of its caller only through `&mut`. A copy taken earlier keeps the old values, because no two names share a value.
 
 ## A comment
 
-qdx has no comment syntax (`//`, `#` or `/* */`). Use descriptive names instead, and turn any number that needs explaining into a [constant]({{< relref "/language/functions#constants" >}}) or a function.
+{{< beside >}}
+```python
+# a double scores twice
+score = 6 * 2
+```
 
 ```qdx
 const points_for_a_double: i64 = 2
 
-fn main() -> i64 { 6 * points_for_a_double }
+~fn main() -> i64 {
+let score = 6 * points_for_a_double;
+~score }
 ```
 
 ```status
 12
 ```
+{{< /beside >}}
+
+qdx has no comments. A name says what a number or a step is for.
 
 ## Comparing objects by identity
 
-`==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sort` works on them too. See [comparing values]({{< relref "/language/operators#comparing-values" >}}).
+{{< beside >}}
+```python
+a = [1, 2]
+b = [1, 2]
+a == b  # True
+a is b  # False
+```
 
 ```qdx
-#[derive(Equal)]
-record Player { name: string, points: i64 }
-
-fn main() -> i64 {
-  if Player(name: "mira", points: 3) == Player(name: "mi" ++ "ra", points: 3) { 1 } else { 0 }
-}
+~fn main() -> i64 {
+let a = [1, 2];
+let b = [1, 2];
+~if
+a == b
+~{ 1 } else { 0 } }
 ```
 
 ```status
 1
 ```
+{{< /beside >}}
 
-## Joining text with +, and numbers inside text
+`==` compares contents, and there is no `is` or `===`. A record or a union needs `#[derive(Equal)]` for it. See [comparing values]({{< relref "/language/operators#comparing-values" >}}).
 
-`+` is for numbers. `print` and `format` put values of any type in the `{}` of a template, as in Rust. Join strings with `++`, as in Haskell, and a list of them with `join`. Outside a template a number never turns into text by itself, so convert it with `to_text`. A `{round}` is filled only in a template, so other text with braces is left as it is.
+## Numbers inside text
+
+{{< beside >}}
+```python
+n = 3
+print(f"round {n} is over")
+text = "a" + str(n)
+```
 
 ```qdx
-fn main() -> i64 {
-  print("round {} is over", 3)
-}
+~fn main() -> i64 {
+let n = 3;
+print("round {n} is over");
+let text = "a" ++ n.to_text();
+~print("{text}") }
 ```
 
 ```output
 round 3 is over
+a3
 ```
+{{< /beside >}}
+
+`+` is for numbers and `++` joins text. A `{}` is filled only in a template, as in `print` and `format`.
 
 ## Printing a value on its own
 
-The first argument of `print` is a template that the compiler reads, so it is written out.
-
-```qdx
-fn main() -> i64 {
-  let total = 5;
-  print(total)
-}
+{{< beside >}}
+```python
+total = 5
+print(total)
 ```
 
-```error
-'print' needs this argument when the program is compiled, so write it out or use a constant
-```
-
-Write `print("{}", total)`.
-
-## An if without else
-
-Every `if` produces a value. An `if` without `else` produces `()`, the empty tuple, so its branch must produce `()` too, which a block ending in `;` does. When the branch produces something else, write the `else`. As in Rust, such an `if` on a line of its own needs no `;` after its brace.
-
 ```qdx
-fn warned(self: i64) -> i64 {
-  if self < 0 { print("negative points"); }
-  self
-}
-
-fn main() -> i64 { (-1).warned() + 1 }
+~fn main() -> i64 {
+let total = 5;
+print("{}", total)
+~}
 ```
 
 ```output
-negative points
+5
 ```
+{{< /beside >}}
+
+The first argument of `print` is a template that the compiler reads, so it is written out.
+
+## An if without else
+
+{{< beside >}}
+```python
+if points < 0:
+    print("negative")
+```
+
+```qdx
+~fn main() -> i64 {
+~let points = -1;
+if points < 0 { print("negative"); }
+~0 }
+```
+
+```output
+negative
+```
+{{< /beside >}}
+
+Every `if` is a value. Without an `else` it gives `()`, so its block ends with `;`.
 
 ## An early return
 
-There is no `return`. The result of a function is the value of its body, so the early case becomes the first branch and the rest goes in the `else`.
+{{< beside >}}
+```python
+def share(sum, players):
+    if players == 0:
+        return 0
+    return sum // players
+```
 
 ```qdx
-fn share(total: i64, players: i64) -> i64 {
-  if players == 0 { 0 } else {
-    let each = total / players;
-    each
-  }
+fn share(sum: i64, players: i64) -> i64 {
+  if players == 0 { 0 }
+  else { sum / players }
 }
-
-fn main() -> i64 { share(12, 0) + share(12, 4) }
+~fn main() -> i64 { share(12, 0) + share(12, 4) }
 ```
 
 ```status
 3
 ```
+{{< /beside >}}
+
+There is no `return`. The early case is the first branch, and the rest goes in the `else`.
 
 ## A default case in match
 
-There is no `_` or `default` arm. A `match` names every case, and cases that share an answer can be joined with `|` in one arm.
+{{< beside >}}
+```python
+match light:
+    case "green":
+        go = True
+    case _:
+        go = False
+```
 
 ```qdx
-union Light { Red(), Amber(), Green() }
-
-fn may_go(self: Light) -> bool {
-  match self {
-    Red() | Amber() => false,
-    Green() => true
-  }
+~union Light { Red(), Amber(), Green() }
+~fn may_go(light: Light) -> bool {
+match light {
+  Green() => true,
+  Red() | Amber() => false
 }
-
-fn main() -> i64 { if Green().may_go() { 1 } else { 0 } }
+~}
+~fn main() -> i64 { if may_go(Green()) { 1 } else { 0 } }
 ```
 
 ```status
 1
 ```
+{{< /beside >}}
+
+There is no `_` arm. Every case is named, so a new case shows each `match` that has to change.
 
 ## An enum
 

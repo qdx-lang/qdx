@@ -1,6 +1,6 @@
 ---
 title: Built-in functions
-weight: 13
+weight: 14
 ---
 
 These functions are provided by the compiler and safe to call anywhere. The ones that take a position check it, and stop the program with the place of the call if it is outside.

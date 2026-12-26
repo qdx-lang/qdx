@@ -1,6 +1,6 @@
 ---
 title: Macros
-weight: 10
+weight: 11
 ---
 
 A macro is a function that runs in the compiler and writes code for the program. It is written in ordinary qdx, and the code it writes is checked like any other.
