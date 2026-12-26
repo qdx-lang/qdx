@@ -11,6 +11,8 @@ kinds = [
     ("qdx `Map`", "qdx", "map"),
     ("`HashMap`", "rust", "std"),
     ("`HashMap`, our hash", "rust", "same hash"),
+    ("Go `map`", "go", "go"),
+    ("Chez hashtable", "chez", "chez"),
     ("our `Map` in Rust", "rust", "plain"),
     ("tagged", "rust", "tagged"),
     ("grouped", "rust", "grouped"),
@@ -34,16 +36,22 @@ def built(name, command):
 
 
 programs = {
-    "qdx": built("qdx", ["bootstrap/qdx", "build", "docs/bench/maps_rust"]),
+    "qdx": built("qdx", ["bootstrap/qdx", "build", "docs/bench/maps"]),
     "rust": built("rust", ["rustc", "--edition", "2021", os.path.join(here, "main.rs"), "-C", "opt-level=3", "-C", "target-cpu=x86-64-v3", "-C", "codegen-units=1"]),
+    "go": os.path.join(work, "go"),
+    "chez": os.path.join(work, "chez.so"),
 }
+subprocess.run(["go", "build", "-o", programs["go"], os.path.join(here, "main.go")], check=True, env={**os.environ, "GOAMD64": "v3"})
+compiling = f'(optimize-level 3) (compile-program "{os.path.join(here, "main.ss")}" "{programs["chez"]}")'
+subprocess.run(["scheme", "-q"], input=compiling, text=True, check=True, stdout=subprocess.DEVNULL)
 
 
 def seconds(program, kind, key, operation, length, repeats, tries):
+    command = ["scheme", "--program", programs[program]] if program == "chez" else [programs[program]]
     times = []
     for _ in range(tries):
         started = time.perf_counter()
-        subprocess.run([programs[program], kind, key, operation, str(length), str(repeats)], check=True, capture_output=True)
+        subprocess.run(command + [kind, key, operation, str(length), str(repeats)], check=True, capture_output=True)
         times.append(time.perf_counter() - started)
     return min(times)
 

@@ -1,6 +1,6 @@
 # Collections
 
-Status: decided on 26 December 2026, after measuring against Rust. `Vec`, `Map`, `OrderedMap` and the linked list are built. What each of the others holds, and what changes inside the built ones, is below. `maps.md` keeps the measurements of the compiler's own tables, and `arrays.md` has fixed arrays.
+Status: decided on 26 December 2026, after measuring against Rust, Go and Chez Scheme. `Vec`, `Map`, `OrderedMap` and the linked list are built. What each of the others holds, and what changes inside the built ones, is below. `maps.md` keeps the measurements of the compiler's own tables, and `arrays.md` has fixed arrays.
 
 ## Goal
 
@@ -41,7 +41,8 @@ A collection is used everywhere and changes rarely. So the names, what each type
 
 - **The order costs little** when entries are found in groups, and walking them is up to twice as fast as walking a `HashMap`. A second type would save about 1 ns in a large map.
 - **Rust's own `HashMap` is slower** because its hash function guards against keys chosen by an attacker. A program that needs this takes a keyed hash from `std/crypto`. It is not a reason for another map.
-- **An order that changes from run to run** would break the third goal.
+- **An order that changes from run to run** would break the third goal. Go gives its entries in a random order on purpose, so that no program comes to depend on one. Keeping the order they were added in answers the same worry.
+- **Go and Chez Scheme** find a number in 4.4 and 3.5 ns at 1,000 entries and in 7.2 and 9.3 ns at 100,000, both slower than the second row.
 
 ### `Map` finds its entries in groups
 
@@ -51,7 +52,10 @@ Today a bucket holds the number of an entry, and the entry has to be read to see
 - **`numbers: Vec[u32]`** holds the number of the entry. With the marks a bucket takes 5 bytes instead of 8, and a map holds at most 4,294,967,295 entries.
 - **`slots`** stays what it is, the entries in the order they were added.
 - **The table is at most 7/8 full** instead of 3/4, since looking further costs little.
-- **A map of up to 8 entries has no table.** It compares its entries one after another. Many maps are this small (`maps.md`).
+- **A map of up to 8 entries has no table.** It compares its entries one after another. Many maps are this small (`maps.md`), and Go does the same up to 8.
+- **Taking an entry out marks its bucket empty** when the group it lies in still has an empty one, as in Go, since no search goes on past such a group. Only a full group needs the mark for a removed entry, which every later search has to step over.
+- **Text keys** are where the order costs most, 26.0 ns against 16.5 ns in Go at 100,000 entries. Part of that is our hash function, so one built on wide multiplication or the AES instructions is measured in the same step.
+- **Growing moves the whole table at once.** Go splits a large map into tables of 1,024 entries so that no single insert takes long. That costs every lookup a step, and no program here needs it.
 
 A bucket that holds 32 bits of the hash beside the number was measured too. It is simpler and needs no vectors, and it was hardly faster than today at 10,000 entries (6.5 ns), because its table takes 8 bytes for each bucket and leaves the cache as early.
 
@@ -68,6 +72,7 @@ A bucket that holds 32 bits of the hash beside the number was measured too. It i
 
 - **One type does both jobs.** A node holds up to 15 keys. A change copies the nodes on its way only when another map holds them too, and otherwise changes them where they are.
 - **It is as cheap to copy as today,** and close to `BTreeMap` in everything else. So there is no `BTreeMap` beside it.
+- **Two maps that share nodes are compared and joined quickly,** since a node that both hold is the same in both and is skipped. Racket does this in its maps. The compiler compares and joins tables that differ in a few names.
 - **It needs `O1`.** Whether a node is held by another map is the count of an `Rc[T]`. Without it every insert copies its way through the tree, and only finding and walking would gain.
 
 ### Sets are types of their own
@@ -84,7 +89,7 @@ Taking the first item of a `Vec` copies all the others. 40,000 steps of a queue 
 
 ### `BinaryHeap` gives the smallest first
 
-Rust gives the largest. What a heap is used for mostly wants the smallest, such as the next moment in a schedule or the nearest place in a search. Its functions say so in their names, `smallest` and `without_smallest`, so nobody has to remember which it is. It is one `Vec`, and `Order` decides.
+Rust gives the largest and Go the smallest. What a heap is used for mostly wants the smallest, such as the next moment in a schedule or the nearest place in a search. Its functions say so in their names, `smallest` and `without_smallest`, so nobody has to remember which it is. It is one `Vec`, and `Order` decides.
 
 ### `LinkedList` stays small
 
@@ -92,7 +97,7 @@ It is for programs that keep many lists with the same end, which a `Vec` would c
 
 ## What each type offers
 
-Checked on 26 December 2026 against the source of Rust 1.99.1, function by function, and against what `compiler/`, `std/`, `tasks/`, `qdx-ir`, `grep`, `time` and `engine` write by hand. "New" is what is missing today. `O1` changes how a change is written, for all types at once.
+Checked on 26 December 2026 function by function against the source of Rust 1.99.1, Go 1.27.5 and Chez Scheme 10.4.1, and against what `compiler/`, `std/`, `tasks/`, `qdx-ir`, `grep`, `time` and `engine` write by hand. "New" is what is missing today. `O1` changes how a change is written, for all types at once.
 
 ### Rules
 
@@ -105,20 +110,22 @@ Checked on 26 December 2026 against the source of Rust 1.99.1, function by funct
 
 | | Built | New |
 | --- | --- | --- |
-| Make | `empty_vec`, `vec_with_capacity`, `vec_repeat` | |
+| Make | `empty_vec`, `vec_with_capacity`, `vec_repeat` | `vec_from` |
 | Read | `len`, `is_empty`, `at`, `get`, `last`, `slice` | `first` |
 | Change | `with_at`, `push`, `append`, `without_last`, `truncate`, `clear` | `without_first`, `insert`, `remove`, `swap` |
-| Look for | `contains`, `index_of`, `first_where`, `any`, `all` | `index_where`, `count_where`, `search_sorted` |
-| Turn into another | `map`, `filter`, `reverse`, `sort`, `sort_by` | `filter_map`, `flat_map`, `zip`, `partition`, `unique` |
+| Look for | `contains`, `index_of`, `first_where`, `any`, `all` | `index_where`, `count_where`, `search_sorted`, `is_sorted` |
+| Turn into another | `map`, `filter`, `reverse`, `sort`, `sort_by` | `filter_map`, `flat_map`, `zip_with`, `partition`, `unique` |
 | Work out one value | `fold`, `join` | `sum`, `min`, `max`, `min_by`, `max_by` |
 | Give another type | `to_bytes`, `to_list` | `to_set`, `to_map`, `to_deque`, `to_heap`, `group_by` |
 
 - **`filter_map` and `flat_map`** are written by hand as a `fold` that pushes in about 70 places, though not each of them would fit. `.filter(..).map(..)` makes a `Vec` in between in about 30 more.
+- **`vec_from(count, make)`** calls `make` with 0, 1 and so on up to `count`. About 35 places write it as a loop that pushes.
+- **`zip_with(other, join)`** goes through two at once and makes one item of each pair, as `vector-map` of Scheme does with two vectors. The `zip` of Rust needs a lazy iterator to be worth having, since it would make a `Vec` of pairs only to be walked. `loops.md` counted about 200 places that go through two lists at once. Two of different lengths stop the program, where Rust leaves out the rest without a word.
 - **`to_map`** takes pairs, `Vec[(K, V)]`. A map is filled by a `fold` in about 70 places. A later pair with the same key wins, as with `with_entry`.
 - **`group_by(key)`** gives `Map[K, Vec[T]]`, with the groups in the order their first item came.
 - **`unique`** keeps the first of equal items and the order. The `dedup` of Rust drops only neighbours, which surprises people.
-- **`search_sorted(item)`** gives `Ok(at)` or `Err(at)` with the place the item would go, as `binary_search` does.
-- **`min_by` and `max_by`** take a key, as `sort_by` does. Of equal items the first one wins in both.
+- **`search_sorted(item)`** gives `Ok(at)` or `Err(at)` with the place the item would go. Of equal items it is the first, as in Go. Rust gives any of them.
+- **`min_by` and `max_by`** take a key, as `sort_by` does. Of equal items the first one wins in both, as in Go. In Rust the last one wins in `max_by_key`.
 
 ### `VecDeque[T]`
 
@@ -141,7 +148,7 @@ Checked on 26 December 2026 against the source of Rust 1.99.1, function by funct
 | Walk | `entries` | `for`, `keys`, `values`, `fold`, `any`, `all`, `filter`, `map_values` |
 | In key order, only `OrderedMap` | | `first`, `last`, `without_first`, `without_last`, `next_after`, `last_before`, `range` |
 
-- **`update(key, start, change)`** changes the value of a key, and starts from `start` when the key is new. It looks the key up once, where the 26 places that do this by hand look it up twice. It does the work of `entry` in Rust, and `ownership.md` has it under the same name.
+- **`update(key, start, change)`** changes the value of a key, and starts from `start` when the key is new. It looks the key up once, where the 26 places that do this by hand look it up twice. It does the work of `entry` in Rust, `hashtable-update!` in Scheme takes the same three, and `ownership.md` has it under the same name.
 - **`with_entries(other)`** adds all entries of another map. Where both have a key, the added one wins.
 - **`fold`, `any`, `all` and `for`** go through the map itself. Today 24 places copy all entries with `entries()` to walk them once.
 - **`range(from, to)`** gives the entries from `from` up to but not including `to`, as `slice` and `0..n` count.
@@ -177,7 +184,7 @@ Checked on 26 December 2026 against the source of Rust 1.99.1, function by funct
 | In Rust | Why not |
 | --- | --- |
 | `get_mut`, `iter_mut`, `first_mut`, `entry` and about 50 others with `_mut` in the name | They need `&mut`. `get_mut` and `update` come with step 8 of `O1`, for all types. |
-| `chunks`, `windows`, `split_at`, `split_first`, `as_slice`, `starts_with` | They give parts without a copy, so they come with the `&[T]` of `O1`. |
+| `chunks` (also in Go), `windows`, `split_at`, `split_first`, `as_slice`, `starts_with` | They give parts without a copy, so they come with the `&[T]` of `O1`. |
 | `capacity`, `reserve`, `shrink_to_fit` and four more like them | Making room at the start is enough, and `O1` settles how memory is given back. |
 | `as_ptr`, `set_len`, `get_unchecked`, `from_raw_parts` | They can break memory. `std` has its own functions for that. |
 | `sort_unstable`, `select_nth_unstable` | They are faster because equal items may change places. `sort` is about half as fast as in Rust at 1,000 random numbers (`docs/bench/vec.md`), and making it faster serves every program. |
@@ -187,17 +194,22 @@ Checked on 26 December 2026 against the source of Rust 1.99.1, function by funct
 
 ### Still open
 
-- **The number of an item in a `for`.** 52 places keep a counter beside a loop. `zip` does not solve it without making a `Vec`, so it belongs to the language (`loops.md`).
+These belong to the language and not to a function, since a function would have to make a `Vec` first (`loops.md`).
+
+- **The number of an item in a `for`.** 52 places keep a counter beside a loop. Go gives it in every loop, as `for i, x := range v`.
+- **Two at once in a `for`,** where `zip_with` does not fit because the body does more than make an item.
+- **A `for` from the end.** Go has `Backward` for it and Rust `rev`. Today it is a `while` that counts down, or a `reverse` that copies.
 
 ## What was left out
 
-- **A persistent hash map** was planned for the compiler's scopes (`maps.md`). The shared B-tree has cheap copies too, so it is measured first, and the hash trie is built only if it is still clearly faster there.
-- **A set of bits** waits for a table that needs one.
+- **A persistent hash map** was planned for the compiler's scopes (`maps.md`). The shared B-tree has cheap copies too, so it is measured first, and a trie is built only if it is still clearly faster there. Racket had three and says what it found in its source. A Patricia trie was the fastest and took the most memory, and a hash trie took about a third of that memory and was up to twice as slow at some things. Both are candidates.
+- **A set of bits** waits for a table that needs one. Chez Scheme has one for a fixed list of names (`enum-set`), which would suit the cases of a union without fields.
+- **Fewer types,** as in Go, which has no set, no queue and no ordered map. Its programs write a `map[K]bool` for a set, as ours do today, and a slice for a queue. The first says less than it means and the second is what took 785 MB here.
 - **A vec of up to a few items without a heap block** is what `[T; N]` and records side by side are for.
 
 ## Order of work
 
-Each step has unit tests, a comparison with a simple model on random operations, and a run of `docs/bench/maps_rust`.
+Each step has unit tests, a comparison with a simple model on random operations, and a run of `docs/bench/maps`.
 
 1. **The new functions of `Vec`,** and `pop` and `VecPop` go.
 2. **The new functions of `Map`,** then **`Set` and `OrderedSet`** on top of the maps, and `Map[K, bool]` or `OrderedMap[K, bool]` in `compiler/` and `std/` moves to them.
