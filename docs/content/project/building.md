@@ -125,13 +125,11 @@ The build also fails if the [library]({{< relref "/library" >}}) pages do not na
 
 The pages are Markdown, turned into a site by Hugo with the templates in `docs/layouts/`. Each directory under `docs/content/` is one group in the sidebar, and its `_index.md` gives the group's title, order and introduction. This is the one part of the repository that needs tools from outside it. They are pinned in `flake.nix`, so building the site needs Nix and nothing installed by hand.
 
-`flake.nix` also lists every page in reading order, which is the order of `qdx.md`, and the build stops if a page is missing from that list, so a new page is added there too.
-
 ```sh
 nix build .#docs
 ```
 
-The site is written to `result/`, together with `qdx.md`, which is every page joined into one plain file. A link to a page that does not exist stops the build.
+The site is written to `result/`. A link to a page that does not exist stops the build.
 
 To preview the site while editing:
 

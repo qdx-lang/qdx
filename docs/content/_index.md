@@ -28,5 +28,3 @@ The language is at an early stage. [Status]({{< relref "/project/status" >}}) sa
 ## Checked examples
 
 Every complete program on these pages is compiled and run each time the project is built, and the result shown next to it is compared with what it actually produced. A page that disagrees with the compiler fails the build.
-
-The whole documentation is also available as [one plain file](/qdx.md), for reading in one piece or handing to a program.
