@@ -1,6 +1,6 @@
 # Canonical Code Formatter (`F1`)
 
-Status: proposed 30 November 2026.
+Status: proposed 30 November 2026. It was written before `std/fmt` became the module that turns values into text, so the formatter needs another folder. Where this document says `std/fmt`, read that folder, whose name is open.
 
 ## Motivation
 
@@ -11,7 +11,7 @@ At the same time, formatting rules, line-breaking heuristics and CLI options evo
 ## Requirements
 
 1. **Zero configuration, one canonical form.** No config file and no style flags. Every valid qdx file has one canonical formatting, so human and agent edits produce minimal, consistent diffs.
-2. **Minimal compiler bridge.** The compiler piece (`compiler/fmt/`) depends only on `workspace`, `lex`, `parse` and `source`, never on `resolve`, `check`, `ir` or `codegen`. It exposes only the flat token stream from `compiler/lex` (whose 7 token kinds rarely change). Adding new language syntax does not require editing the compiler bridge.
+2. **Minimal compiler bridge.** The compiler piece (`compiler/fmt/`) depends only on `workspace`, `lex`, `parse` and `source`, never on `resolve`, `check`, `ir` or `codegen`. It exposes only the flat token stream from `compiler/lex` (whose token kinds rarely change). Adding new language syntax does not require editing the compiler bridge.
 3. **Live-editable `std/fmt` with fast cached runs.** Editing `std/fmt` takes effect on the next `qdx fmt` run without rebuilding `bootstrap/qdx`, while steady-state runs execute in milliseconds with zero compilation.
 4. **Safety and idempotence.**
    - Syntactically invalid files are refused before any file is modified.
@@ -31,7 +31,7 @@ At the same time, formatting rules, line-breaking heuristics and CLI options evo
    - On a cache miss (first run or after editing `std/fmt`), compiles `std/fmt` once, writes the executable to `build/fmt/`, and runs it. `qdx clean` removes `build/fmt/` along with the rest of `build/`.
 3. **Stable token handoff:** Passes the flat token list (`kind`, `at` with `line`/`col`, `written`) to the `std/fmt` process (encoded via the prelude's `Encode`/`Decode` format) and receives the formatted bytes back.
 
-Because the bridge only hands over the 7 primitive `TokenKind` variants (`TkInt`, `TkBytes`, `TkIdent`, `TkKeyword`, `TkSymbol`, `TkAddress`, `TkEnd`), the compiler-side code stays small and stable even as the language and `std/fmt` grow.
+Because the bridge only hands over the variants of `TokenKind`, the compiler-side code stays small and stable even as the language and `std/fmt` grow.
 
 ### 2. Formatter library (`std/fmt`)
 

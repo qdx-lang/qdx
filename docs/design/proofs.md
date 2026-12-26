@@ -52,7 +52,7 @@ A branch is added when code needs it.
 | 5 | Induction | Facts that hold in every round of a recursion |
 | 6 | Abstract algebra | Whether a function is associative |
 
-The first two come first and together. What branch 4 knows about wrapping is needed from the start. Branch 6 would let the compiler check what `ambient.md` leaves to documentation, that the function of a `reduce` ambient is associative. It holds for `+` on integers and not for `+` on floats.
+The first two come first and together. What branch 4 knows about wrapping is needed from the start. Branch 6 would let the compiler check that a function given to a parallel `reduce` is associative. It holds for `+` on integers and not for `+` on floats.
 
 **Theorems are functions.** A function that returns a proof is a theorem, and one that calls itself is a proof by induction, so libraries can add mathematics without the compiler growing.
 

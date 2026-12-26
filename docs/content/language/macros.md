@@ -59,7 +59,7 @@ fn main() -> i64 {
 
 The `x` of the caller and the `x` of the closure stay two different names.
 
-A mistake in a `code` block is found where the macro is written, even when nothing uses the macro.
+A mistake in a `code` block is found where the macro is written, even when nothing uses the macro. A `const fn` that calls itself with the same arguments is refused, since it would never end. One that keeps growing, as with `n + 1`, runs until it is interrupted or memory runs out.
 
 ## Refusing a use
 

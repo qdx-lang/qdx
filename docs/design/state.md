@@ -1,42 +1,15 @@
 # Constants, statics and ambients (`C4`)
 
-Status: decided 24 December 2026. `const` and plain `static` with `#[keep]` are built, on the same storage. The rest is not built.
+Status: decided 24 December 2026. `const` and plain `static` with `#[keep]` are built and documented in `docs/content/language/functions.md`. `static mut` and what replaces ambients are not.
 
-## `const`, `static` and `static mut`
+## `static mut`
+
+A `static mut` is a `static` that can be assigned. Its first value is worked out when compiling. Code that runs in the compiler can read a `static` and not a `static mut`, since the second changes while the program runs and the compiler has no value to give. `#[keep]` holds for both.
 
 ```qdx
-const page: i64 = 4096
-
-static limit: i64 = 5
-
 #[uses(counters)]
 static mut calls: i64 = 0
 ```
-
-| | What it promises |
-| --- | --- |
-| `const` | A value that never changes. It promises no place, so the compiler can put it into the code, copy it or store it once. A use of it never takes heap. |
-| `static` | A value that is in the binary whenever the program reaches it. |
-| `static mut` | A `static` that can be assigned. |
-
-Each of them writes its type, as everything declared at the top level does. Each is private to its directory unless `pub` comes before it, a `static mut` too.
-
-- **The first value of a static is worked out when compiling,** as the value of a `const` is, since it is written into the binary.
-- **Code that runs in the compiler can read a `static` and not a `static mut`.** The first never changes. The second changes while the program runs, so the compiler has no value to give. The word `mut` shows which one it is.
-
-### `#[keep]`
-
-A `static` or a `static mut` that the program does not reach is left out, as a function is. `#[keep]` keeps it in the binary even then.
-
-```qdx
-#[keep]
-static build: string = "qdx-build 1.2.0"
-```
-
-- **It is for a value that something outside the program reads,** such as a tool that searches the file for a build stamp. The compiler cannot see such a use.
-- **It holds in every directory the program loads,** so one in a library is in every program that uses that directory.
-- **On a `const` it is an error,** since a `const` promises no place.
-- **The word is not Rust's `used`,** which is one letter away from `uses` and says the opposite of why it is written.
 
 ### The permission of a `static mut`
 

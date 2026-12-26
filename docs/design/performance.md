@@ -46,7 +46,7 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
    - Inlining copies a function with several callers only when it neither branches nor calls. Clear code is made of small helpers that do branch, such as `move_left` in `std/math/generic/number/f128.qdx`, so an `f128` addition makes 35 calls. That breaks Requirement 1.
    - Copying every body under a size was measured on 30 November 2026 and was slower (`docs/content/internals/numbers.md`), so size alone is not the rule.
    - Not designed yet. One rule to measure first is to copy a function where the numbers written in a call decide its branches, as `move_left(58)` decides all three of its own, since only the arm that runs is left in the copy. It is best measured after step 3 of `O1`, which changes what a call that passes a record costs.
-   - *Target:* `f128` operations within reach of gcc's software `__float128`, listed in `floats.md`, with the library unchanged.
+   - *Target:* `f128` operations within reach of gcc's software `__float128`, listed in `docs/bench/floats.md`, with the library unchanged.
 
 ### Stage 2, qdx-specific passes beyond what C and Rust can do
 

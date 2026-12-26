@@ -33,6 +33,28 @@ Recorded on 24 December 2026. Re-run `qdx bench` to refresh.
 | Intel Core i7-14650HX (WSL2) | `exponentials/exp_f32/10000` | 48.0 us | 1.4 us | 208.4 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `exponentials/ln_f32/10000` | 57.6 us | 795 ns | 173.7 Mops/s |
 
+## Against C
+
+Measured on 24 December 2026 on an Intel Core i7-14650HX (WSL2) with `time compare`, five interleaved pairs pinned to one core. CORE-MATH also gives the nearest float every time, and the ratio is against it. glibc allows small errors. Both were built by gcc with `-O2 -mavx2 -mfma`. The times are nanoseconds for one call with the loop included, over 10 million calls on 1,048,576 different inputs. The sum of the results had the same bits in qdx and CORE-MATH for every function.
+
+| Function | glibc `f64` | CORE-MATH `f64` | qdx `f64` | Ratio | glibc `f32` | CORE-MATH `f32` | qdx `f32` | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `exp` | 2.9 | 4.6 | 6.0 | 1.28 | 2.1 | 3.2 | 4.6 | 1.41 |
+| `ln` | 2.7 | 3.8 | 6.2 | 1.64 | 2.2 | 2.9 | 5.0 | 1.75 |
+
+The same for `f128`, without the loop and inside a region.
+
+| Function | qdx | CORE-MATH | glibc |
+| --- | ---: | ---: | ---: |
+| `exp` | 33 | 21 | 523 |
+| `exp2` | 33 | 19 | |
+| `exp_m1` | 47 | 31 | 577 |
+| `ln` | 34 | 29 | 484 |
+| `log2` | 47 | | 551 |
+| `ln_1p` | 49 | | 617 |
+
+The exact path takes 8 to 10 microseconds.
+
 ## Notes
 
 - Sums the exponentials over 4,096 inputs from about -8 to 8, and the logarithms over 4,096 inputs up to about 16.

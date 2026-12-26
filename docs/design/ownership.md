@@ -14,7 +14,7 @@ A tracing GC would break "nothing needs to find a register" in `docs/content/int
 
 Runtime speed is the goal. Where a choice trades the speed of the program against the effort of writing it or the time to compile it, speed wins.
 
-- **What a program means is checked one directory at a time.** Whether a call moves, borrows or is refused follows from the `pub` signatures of other directories and never from their bodies. The one body that counts is a `const fn`'s, which its signature makes part of its interface (`const-fn.md`). Whole-program analysis may only make a program faster.
+- **What a program means is checked one directory at a time.** Whether a call moves, borrows or is refused follows from the `pub` signatures of other directories and never from their bodies. The one body that counts is a `const fn`'s, which its signature makes part of its interface. Whole-program analysis may only make a program faster.
 - **Whole-program passes start from summaries.** Each function's summary is small, a pass reads summaries instead of walking every body again for each caller, and a change stops spreading where a summary stays the same. A more precise and more costly analysis is allowed when it measurably speeds up the program.
 - **Explicit code.** A mistake is an error that the compiler explains, never a silent slowdown. The language is written by agents as well as people.
 - **Complete from the start.** The rules for memory are hard to change once `std` is written on them, so they are settled before it is.
@@ -39,7 +39,7 @@ Today every record and every union case with fields is a heap block, and making 
 - **Inline values.** A record, tuple or union value of any size is its words, kept in registers or on the stack and moved by copying them, with no allocation. The compiler never puts one on the heap by itself. Moving a large one copies all its words, and a writer who wants to avoid that writes `box`.
 - **Recursive fields.** A field whose type contains the type itself, such as a list's tail or a tree's children, is written `Box[T]`. Without it the type is refused, and the error shows where to put the `box`.
 - **Unions.** A union value is its case number and the words of its largest case. A union whose one case holds a single address and whose other cases have no fields is one word, with each fieldless case a small number no address can be, so `Option[Box[T]]` costs what a pointer costs.
-- **Items.** A `Vec` and a record field hold inline values themselves, side by side, which settles most of `S3`.
+- **Items.** A `Vec` and a record field hold inline values themselves, side by side, which settles records inside a `Vec`.
 
 ### `Box[T]`
 
@@ -216,7 +216,7 @@ Without held `&mut`, the standard library carries the updates that would otherwi
 
 ## Runtime allocator
 
-- **Bump heap.** Unchanged (`compiler/codegen/program/runtime/regions.qdx`).
+- **Bump heap.** Unchanged (`compiler/runtime/regions`).
 - **Small blocks.** Size-class freelists. Every size is known at compile time from `compiler/check/checked/layout.qdx`, so an allocation pops the freelist of its class and a free pushes it, inline at the call site, with no call into the runtime and no size header.
 - **Large buffers.** `Vec`, `bytes` and hash tables take whole pages, from `mmap` on Linux and `NtAllocateVirtualMemory` on Windows. A buffer that grows is moved with `mremap` on Linux, which remaps its pages and copies no byte. On Windows a large buffer reserves address space ahead and commits pages as it grows. Freed large blocks go into a cache, so the next large allocation takes no system call and no page fault, and the cache returns memory to the OS only above `large_cache_bytes`, set by the measurements of step 9.
 - **Threads.** Each thread has its own freelists, so `P11` workers never share them. The heads sit in the block `r13` points at, which each worker gets its own of, so an allocation reaches its list with one load and no thread-local lookup. A block freed by a thread other than the one that made it, such as one returned from a `join` branch, goes onto a remote list of the thread that made it, with one atomic operation, and that thread takes the list back when its own freelist runs empty. A free on the thread that made the block takes no atomic operation.
@@ -233,7 +233,7 @@ With `&mut self`, a method that changes a value is called for its effect and ret
 - **Shared ownership.** `Rc[T]` (not atomic) and `Arc[T]` (atomic) are opt-in, with an $O(1)$ `.clone()` and a drop when the count reaches zero. Values are immutable, so no cycle can form and neither needs a `Weak` type. Cyclic graphs use indexes into a `Vec`. Persistent structures (`S4`) share their nodes through `Rc[T]`.
 - **Tasks.** `mutex`, `atomic` and `channel` are not part of `O1`. They belong to the design of tasks (`tasks.md`), which relies on `linear` handles so that a task can borrow.
 - **Incremental checking (`I1`).** A `pub fn`'s modes and lifetimes are part of its signature, so they are in its interface hash with no summary of their own.
-- **Records inside a `Vec` (`S3`).** Inline values are stored in a `Vec` themselves, and reading a whole item loads its words, so the cost `storage.md` names for a whole record out of a `Vec` goes away. Large records are stored the same way, so nothing is left for `S3`.
+- **Records inside a `Vec`.** Inline values are stored in a `Vec` themselves, and reading a whole item loads its words, so taking a whole record out builds no block. Large records are stored the same way.
 - **Unboxing in `compiler/ir`.** Inline values need no unboxing, so the passes keep their work for values in a `box`.
 
 ## Later, owned regions and task regions (`O2`)
@@ -299,9 +299,9 @@ Steps 1 and 2 are built.
 
 1. **Plain verb names.** Rename the past-participle functions in `std/` (`pushed` to `push`, `truncated` to `truncate`, `reversed` to `reverse`, `sorted` to `sort`, `sorted_by` to `sort_by`, `joined` to `join`, `filtered` to `filter`, `folded` to `fold`, `mapped` to `map`, `mapped_err` to `map_err`), keep `self`-function families apart from type names in the symbol table, and update callers and docs.
 2. **Audit `compiler/` and `std/`.** The section above holds the result.
-3. **Representation.** After `Vec` has taken the place of the linked list (`library.md`, Track 2), make records, tuples and unions of every size inline, add `Box[T]` and write it in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
+3. **Representation.** After `Vec` has taken the place of the linked list (`library.md`), make records, tuples and unions of every size inline, add `Box[T]` and write it in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
 4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
-5. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away (`loops.md`). `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` (`loops.md`) would end.
+5. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away. `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` would end.
 6. **Drop and lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower `&mut` parameters and returned `&mut` as addresses, lower closures and two-word slices, free `Vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
 7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile-regions`.
 8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.

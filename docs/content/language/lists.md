@@ -42,7 +42,7 @@ The brackets and `++` stand for ordinary names, looked up from the file where th
 
 `Vec[T]` is an immutable contiguous array of values of type `T` with O(1) indexing. Like every other value in qdx, updating a vector produces a new vector and leaves any earlier binding unchanged. When the compiler proves a vector is not read again after `push`, `with_at` or `truncate`, it performs the update in place with no runtime reference counting.
 
-A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, and `std/collections/vec/` provides `at`, `with_at`, `push`, `truncate`, `pop` (returning `VecPop[T]` with `VecEmpty()` and `vec_item(value, rest)`), `++` (via `append`), `sort_by` and the rest on [the library page]({{< relref "/library/builtin#dynamic-arrays" >}}). `v.len()` gives the number of items, and `Vec[T]` implements `Equal`, `Order`, `Hash`, `Show`, `Encode`, `Decode` and `Report` over its items when `T` does.
+A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, and `std/collections/vec/` provides `at`, `with_at`, `push`, `truncate`, `pop` (returning `VecPop[T]` with `VecEmpty()` and `VecItem(value, rest)`), `++` (via `append`), `sort_by` and the rest on [the library page]({{< relref "/library/builtin#dynamic-arrays" >}}). `v.len()` gives the number of items, and `Vec[T]` implements `Equal`, `Order`, `Hash`, `Show`, `Encode`, `Decode` and `Report` over its items when `T` does.
 
 ## SIMD vectors
 

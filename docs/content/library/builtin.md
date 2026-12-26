@@ -81,7 +81,7 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.with_at(index: i64, value: T)` | `Vec[T]` | A `Vec` with `value` at `index`. Stops if `index` is outside `v`. | |
 | `v.push(value: T)` | `Vec[T]` | A `Vec` with `value` appended at the end. | |
 | `v.truncate(new_len: i64)` | `Vec[T]` | A `Vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
-| `v.pop()` | `VecPop[T]` | `VecEmpty()` when empty, or `vec_item(value, rest)` with the last item and the shortened `Vec`. | |
+| `v.pop()` | `VecPop[T]` | `VecEmpty()` when empty, or `VecItem(value, rest)` with the last item and the shortened `Vec`. | |
 | `v.last()` | `Option[T]` | `Some` with the last item, or `None()` when empty. | |
 | `v.is_empty()` | `bool` | Whether `v.len() == 0`. | |
 | `v.clear()` | `Vec[T]` | An empty `Vec` (`v.truncate(0)`). | |

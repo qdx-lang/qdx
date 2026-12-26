@@ -5,7 +5,7 @@ weight: 4
 
 ## Lists
 
-In `std/collections/list/`. Declares the type `List[T]`, with its cases `Nil` and `Cons`, and the functions on lists. The functions that compare items, which are `sort`, `sort_by` and `contains`, are in `std/slices/`. The record `Part[V, S]` that `map_fields_with` and `build_case` carry their state in is in `std/reflect/`. List literals and `++` are written as [lists]({{< relref "/language/lists#lists" >}}) describes.
+In `std/collections/list/`. Declares the type `List[T]`, with its cases `Nil` and `Cons`, and the functions on lists. The functions that compare items, which are `sort`, `sort_by` and `contains`, are in `std/slices/`. List literals and `++` are written as [lists]({{< relref "/language/lists#lists" >}}) describes.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -239,7 +239,7 @@ pub record MapEntry[K, V] { key: K, value: V }
 
 ### Hash maps
 
-In `std/collections/map/map.qdx`. The key type has `Equal` and `Hash`, as integers, `bool`, `string`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in.
+In `std/collections/map/map.qdx`. The key type has `Equal` and `Hash`, as integers, `bool`, `string`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in. A map of up to 8 entries compares its keys one after another and has no table of buckets.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |

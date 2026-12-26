@@ -3,7 +3,7 @@ title: Status
 weight: 1
 ---
 
-What exists and what does not. These pages describe the `main` branch as of 14 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
+What exists and what does not. These pages describe the `main` branch as of 26 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it. The engine is a separate library, [qdx-lang/engine](https://github.com/qdx-lang/engine), with its own status.
 
@@ -11,7 +11,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The language**
 
-- Functions, `let`, `let mut` (local SSA-lowered mutable bindings), blocks, `if` (with optional `else` defaulting to `()`), and calls in last position, to the function itself or any other, that run in constant stack.
+- Functions, `let`, `let mut` (local SSA-lowered mutable bindings), blocks, `if` (with optional `else` defaulting to `()`), `for` over a `Vec`, a list or a range, `while`, `break` and `continue`, constants, `static` values, and calls in last position, to the function itself or any other, that run in constant stack.
 - Parameters whose argument is known when compiling (`const name: T`), with a copy of the function for each value, and a last parameter that takes the rest of the arguments as a tuple (`..name: T`).
 - Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, `extern qdx` blocks declaring OS primitives under capabilities, `extern "<library>"` blocks through which a Windows program calls a system library such as `ntdll.dll`, and the `io` and `arguments` capabilities of the prelude, implicitly provided in `main` and erased to zero runtime instructions.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
@@ -53,7 +53,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Raw `bytes`, with slicing, joining, comparing, finding a byte, readers for numbers, and hexadecimal text.
 - Functions on `string` and `char`, for reading by position and by character, searching, splitting, trimming, replacing, the case of ASCII letters, decimal parsing into any integer or float type (`parse` returning `Result[T, ParseError]`), and a checked conversion from bytes. The whole library takes and gives `string` for text.
 - Functions for `f16`, `bf16`, `f32` and `f64`, which are showing as the shortest text that reads back, square root, rounding, `mul_add`, `min`, `max`, `clamp` and `abs`, which integers have too, their bits as integers, and operations and conversions that give `None()` where the plain ones stop, with the exponentials and logarithms `exp`, `exp2`, `exp_m1`, `ln`, `log2`, `log10` and `ln_1p`, and with `pow`, `cbrt`, `hypot`, `sin`, `cos`, `tan`, the inverses `asin`, `acos`, `atan` and `atan2`, and the hyperbolic `sinh`, `cosh`, `tanh`, `asinh`, `acosh` and `atanh`, which `f128` has too.
-- Printing with templates whose holes are checked when compiling (`print`, `print_part`, `print_error`, `print_error_part`, `format`), and `panic`, with named holes, widths, alignment, digits and number bases, where any value that can be shown fills a hole, through the traits `Display` and `Format`.
+- Printing with templates whose holes are checked when compiling (`print`, `print_part`, `print_error`, `print_error_part`, `format`), and `panic`, with named holes, widths, alignment, digits and number bases, where any value that can be shown fills a hole, through the traits `Show` and `Display`.
 - SHA-256 and BLAKE3.
 - Showing, hashing, encoding and test-reporting any value whose types allow it, through the traits `Show`, `Hash`, `Encode`, `Decode` (returning `Result[..., DecodeError]`) and `Report`, plus the `std/test` runner.
 - Lists of any type with [equality]({{< relref "/language/generics#type-parameters" >}}) or [ordering]({{< relref "/language/generics#type-parameters" >}}) (`reverse`, `sort`, `sort_by`, `map`, `filter`, `fold`, `any`, `all`, `first_where`, `contains`), and joining a list of strings or bytes (`join`).
@@ -78,15 +78,10 @@ These are intended, and nothing below works today.
 - Any target other than `x86_64-linux` and `x86_64-windows`. On `x86_64-linux`, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
 - Part of a Windows program. A program built for `x86_64-windows` prints, reads its standard input and its arguments, reads the clock, works with files and directories and starts other programs, but an interrupt ends a program it is watching without `WatchInterrupted()`. `qdx test --mutants` and `--coverage` build only for the machine they run on.
 
-**The standard library**
-
-- Mathematical functions such as `sin`, `exp` and `log`.
-
 ## Known problems
 
 - A `raw_` function given a wrong address crashes or corrupts the program.
 - Joining many small pieces of text one at a time with `++` takes time that grows with the square of the size.
-- `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
 - Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
 - Leaving a region that keeps a value takes scratch memory of twice what the region used, which stays reserved on the heap afterwards.
 - An address held as an `i64` is not moved when a region ends. If it points into the region, it is wrong afterwards.

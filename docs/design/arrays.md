@@ -7,7 +7,7 @@ Status: draft of 24 November 2026. What `[1, 2, 3]` makes and when arrays are bu
 SHA-256 (`std/crypto/sha256`), BLAKE3 (`std/crypto/blake3`), future `M2` codecs (`gzip` sliding windows, Huffman tables, TLS/ChaCha20 state) and `engine` grids all need small, fixed-size indexed buffers such as 16 `u32` words. Today a qdx author has only two choices:
 
 1. **Name every word by hand** (as `std/crypto/sha256` does with the fields `w0` to `w15` of its `Window` record, or `std/crypto/blake3` packing `u32` pairs into `u64`).
-2. **Use `List[T]`** (heap-allocated linked list with O(n) indexing, which took about 10 times the instructions in a SHA-256 benchmark since removed).
+2. **Use a `Vec[T]`,** which takes a heap block and checks an index against a length known only when the program runs.
 
 Neither satisfies requirement 1 of `performance.md` (clean code is never slower than hand-flattened code).
 
@@ -52,4 +52,4 @@ After the representation of `O1` (step 3 of `ownership.md`), which decides how a
 2. Add const integer parameters to `compiler/source`, `compiler/parse` and `compiler/check`.
 3. Add `[T; N]` with `at`, `with_at`, `len` and derived traits (`Equal`, `Order`, `Show`, `Hash`, `Encode`, `Decode`).
 4. Extend static uniqueness in `compiler/ir/unique` to lower array `with_at` in place, and measure on `sha256` and `gzip`.
-5. Make `[1, 2, 3]` an array, once `&[T]` has taken the parser off the linked list. `List` is then gone (step 10 of `library.md`).
+5. Make `[1, 2, 3]` an array, once `&[T]` has taken the parser off the linked list. `List` is then gone (step 3 of `library.md`).

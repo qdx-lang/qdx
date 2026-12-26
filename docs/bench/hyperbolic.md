@@ -39,6 +39,30 @@ Recorded on 24 December 2026. Re-run `qdx bench` to refresh.
 | Intel Core i7-14650HX (WSL2) | `hyperbolic/acosh_f32/10000` | 72.2 us | 1.4 us | 138.5 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `hyperbolic/atanh_f32/10000` | 81.6 us | 936 ns | 122.5 Mops/s |
 
+## Against C
+
+Measured on 24 December 2026 on an Intel Core i7-14650HX (WSL2) with `time compare`, five interleaved pairs pinned to one core. CORE-MATH also gives the nearest float every time, and the ratio is against it. glibc allows small errors. Both were built by gcc with `-O2 -mavx2 -mfma`. The times are nanoseconds for one call with the loop included, over 10 million calls on 1,048,576 different inputs. The sum of the results had the same bits in qdx and CORE-MATH for every function.
+
+| Function | glibc `f64` | CORE-MATH `f64` | qdx `f64` | Ratio | glibc `f32` | CORE-MATH `f32` | qdx `f32` | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sinh` | 8.0 | 6.6 | 9.7 | 1.48 | 8.6 | 3.7 | 7.1 | 1.91 |
+| `cosh` | 3.7 | 6.5 | 9.5 | 1.46 | 3.4 | 3.7 | 6.2 | 1.68 |
+| `tanh` | 7.2 | 8.1 | 13.9 | 1.71 | 8.0 | 2.9 | 6.7 | 2.32 |
+| `asinh` | 5.9 | 7.0 | 13.1 | 1.85 | 5.1 | 3.9 | 8.8 | 2.22 |
+| `acosh` | 5.3 | 7.0 | 12.9 | 1.83 | 4.5 | 4.0 | 7.2 | 1.80 |
+| `atanh` | 6.4 | 7.0 | 10.1 | 1.45 | 7.2 | 4.2 | 8.5 | 2.05 |
+
+The same for `f128`, without the loop and inside a region.
+
+| Function | qdx | CORE-MATH | glibc |
+| --- | ---: | ---: | ---: |
+| `sinh` | 49 | | 647 |
+| `cosh` | 41 | | 598 |
+| `tanh` | 65 | | 517 |
+| `asinh` | 69 | | 1,124 |
+| `acosh` | 130 | | 1,031 |
+| `atanh` | 80 | | 792 |
+
 ## Notes
 
 - `atanh` takes 4,096 inputs from about -1 to 1, and `acosh` 4,096 from 1 to about 17.

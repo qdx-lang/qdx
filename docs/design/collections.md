@@ -1,6 +1,6 @@
 # Collections
 
-Status: decided on 26 December 2026, after measuring against Rust, Go and Chez Scheme and reading the sources of these and of Python. `Vec`, `Map`, `OrderedMap` and the linked list are built. What each of the others holds, and what changes inside the built ones, is below. `maps.md` keeps the measurements of the compiler's own tables, and `arrays.md` has fixed arrays.
+Status: decided on 26 December 2026, after measuring against Rust, Go and Chez Scheme and reading the sources of these and of Python. `Vec`, `Map`, `OrderedMap` and the linked list are built. What each of the others holds, and what changes inside the built ones, is below. `arrays.md` has fixed arrays.
 
 ## Goal
 
@@ -54,7 +54,7 @@ Today a bucket holds the number of an entry, and the entry has to be read to see
 - **`hashes: Vec[u64]`** holds the whole hash of each entry, which only growing needs. It is made together with the marks, so a map of up to 8 entries has none. Today it lies in the entry, where every lookup and every walk reads past it. Moving it out made walking about twice as fast, a lookup in a large map up to 13% faster and a copy 20 to 27% cheaper, and building at most 8% slower at 1,000 entries and more (`docs/bench/map.md`).
 - **Which entries are gone** is a table made when the first one is taken out, so a map that only grows never asks.
 - **The table is at most 7/8 full** instead of 3/4, since looking further costs little.
-- **A map of up to 8 entries has no table.** It compares its entries one after another. Many maps are this small (`maps.md`), and Go does the same up to 8.
+- **A map of up to 8 entries has no table.** It compares its entries one after another. Many maps are this small, and Go does the same up to 8.
 - **Taking an entry out marks its bucket empty** when the group it lies in still has an empty one, as in Go, since no search goes on past such a group. Only a full group needs the mark for a removed entry, which every later search has to step over.
 - **Text keys** are where the order costs most, 26.0 ns against 16.5 ns in Go at 100,000 entries. Part of that is our hash function. One that multiplies to 128 bits and folds the halves together takes its place in the same step, which finds a text key a quarter to a third faster (`algorithms.md`).
 - **Growing moves the whole table at once.** Go splits a large map into tables of 1,024 entries so that no single insert takes long. That costs every lookup a step, and no program here needs it.
@@ -65,7 +65,7 @@ A bucket that holds 32 bits of the hash beside the number was measured too. It i
 
 ### `OrderedMap` becomes a B-tree whose nodes are shared
 
-`OrderedMap` is a balanced binary tree. The compiler needs its cheap copies, since it goes back to the names of an outer block (`maps.md`). `BTreeMap` in Rust is faster to build and to search, and is copied whole.
+`OrderedMap` is a balanced binary tree. The compiler needs its cheap copies, since it goes back to the names of an outer block. `BTreeMap` in Rust is faster to build and to search, and is copied whole.
 
 | 10,000 entries, number keys | Find | Build, each key | Walk, each key | Change one and keep the old |
 | --- | ---: | ---: | ---: | ---: |
@@ -126,7 +126,7 @@ Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5,
 - **`append`** makes a new `Vec` today even when nothing else holds the old one, so a queue that grows by `append` copies itself each time. One such queue in the compiler took 200 MB more on 26 December 2026, a quarter of what building itself needs. It has to grow in place where `push` does.
 - **`filter_map` and `flat_map`** are written by hand as a `fold` that pushes in about 70 places, though not each of them would fit. `.filter(..).map(..)` makes a `Vec` in between in about 30 more.
 - **`vec_from(count, make)`** calls `make` with 0, 1 and so on up to `count`. About 35 places write it as a loop that pushes.
-- **`zip_with(other, join)`** goes through two at once and makes one item of each pair, as `vector-map` of Scheme does with two vectors. The `zip` of Rust needs a lazy iterator to be worth having, since it would make a `Vec` of pairs only to be walked. `loops.md` counted about 200 places that go through two lists at once. Two of different lengths stop the program. Rust leaves out the rest without a word, and Python does too unless it is asked with `strict=True`, which was added because leaving them out hid mistakes.
+- **`zip_with(other, join)`** goes through two at once and makes one item of each pair, as `vector-map` of Scheme does with two vectors. The `zip` of Rust needs a lazy iterator to be worth having, since it would make a `Vec` of pairs only to be walked. About 200 places go through two lists at once. Two of different lengths stop the program. Rust leaves out the rest without a word, and Python does too unless it is asked with `strict=True`, which was added because leaving them out hid mistakes.
 - **`to_map`** takes pairs, `Vec[(K, V)]`. A map is filled by a `fold` in about 70 places. A later pair with the same key wins, as with `with_entry`.
 - **`group_by(key)`** gives `Map[K, Vec[T]]`, with the groups in the order their first item came.
 - **`unique`** keeps the first of equal items and the order. The `dedup` of Rust drops only neighbours, which surprises people.
@@ -207,15 +207,41 @@ Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5,
 
 ### Still open
 
-These belong to the language and not to a function, since a function would have to make a `Vec` first (`loops.md`).
+These belong to the language and not to a function, since a function would have to make a `Vec` first.
 
 - **The number of an item in a `for`.** 52 places keep a counter beside a loop. Go gives it in every loop, as `for i, x := range v`, and Python has `enumerate`.
 - **Two at once in a `for`,** where `zip_with` does not fit because the body does more than make an item.
 - **A `for` from the end.** Go has `Backward` for it, Rust `rev` and Python `reversed`. Today it is a `while` that counts down, or a `reverse` that copies.
 
+## The compiler's own tables
+
+### What makes a flat hash map slow
+
+A flat map is fast while one owner changes it in place, and it is copied whole otherwise. Two things cause that copy, and a table is only a candidate for `Map` when neither applies:
+
+1. **Branching.** The program changes a map and then goes back to the earlier one, as with the names in scope of nested blocks.
+2. **Regions.** The table is changed inside a `region` and handed out of it. The region copies everything that was made inside, which for a flat map is the whole table and for a tree only the new nodes. The compiler handles functions one at a time in such regions, so a program-wide table changed there is copied once for each function.
+
+Three groups were moved to `Map` in throwaway copies on 13 December 2026, and the compiler then built itself:
+
+| Tables moved to `Map` | Time | Peak memory |
+| --- | --- | --- |
+| none | 4.63 s | 555 MiB |
+| `check/hash`: `index_of`, `lowlink`, `done`, `by_func`, `type_hashes`, `scc_index` | 4.56 s | 1.19 GiB |
+| `ir/unique`: `callers`, `unique_params`, `unique_param_fields`, `borrowed` | 4.69 s | 910 MiB |
+| `ir/unbox`: `counts`, `made`, `plans` | 4.57 s | 554 MiB |
+
+The differences in time are within the noise. Moving the rules of `ir/known` had been tried before, and the build then peaked at 2.3 GiB. So these tables stay on a persistent structure, and the way to make them faster is a better persistent structure.
+
+Three more facts decide where its tables go.
+
+- **Names are the keys nearly everywhere,** so they are hashed and compared on every lookup. Numbers for names are in `names.md`.
+- **Inference variables do not fit a `Vec`.** `vars` and `holes` in `check/context/solver.qdx` were on `Map` and were copied on nearly every change, so checking a list of 4,000 numbers took 450 MB. They are on `OrderedMap` since 24 December 2026.
+- **`obj_cases` and the inner maps of `params`, `fields` and `captures`** in `check/mono/flow/flow.qdx` have whole numbers from 0 up as keys and one owner, so they can be a `Vec`.
+
 ## What was left out
 
-- **A persistent hash map** was planned for the compiler's scopes (`maps.md`). The shared B-tree has cheap copies too, so it is measured first, and a trie is built only if it is still clearly faster there. Racket had three and says what it found in its source. A Patricia trie was the fastest and took the most memory, and a hash trie took about a third of that memory and was up to twice as slow at some things. Both are candidates.
+- **A persistent hash map** was planned for the compiler's scopes. The shared B-tree has cheap copies too, so it is measured first, and a trie is built only if it is still clearly faster there. Racket had three and says what it found in its source. A Patricia trie was the fastest and took the most memory, and a hash trie took about a third of that memory and was up to twice as slow at some things. Both are candidates.
 - **A set of bits** waits for a table that needs one. Chez Scheme has one for a fixed list of names (`enum-set`), which would suit the cases of a union without fields.
 - **Fewer types,** as in Go, which has no set, no queue and no ordered map. Its programs write a `map[K]bool` for a set, as ours do today, and a slice for a queue. The first says less than it means and the second is what took 785 MB here.
 - **A vec of up to a few items without a heap block** is what `[T; N]` and records side by side are for.

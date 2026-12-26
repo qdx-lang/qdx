@@ -15,7 +15,7 @@ bootstrap/qdx run tasks -- check
 
 1. Compiles the compiler three times, each build using the one before it.
 2. Stops unless the last two builds are identical, byte for byte.
-3. Runs every test against the last build.
+3. Runs every test against the last build, and 40 random programs of the compiler's fuzzer.
 4. Compiles and runs `examples/scores`, and builds `tasks/` with the last build so that a seed made from it can still run the build program.
 5. Compiles and runs every example on these pages, compares the results, and checks that the [library]({{< relref "/library" >}}) pages name every checked library item and built-in.
 6. Prints how many checks passed and failed, and exits with 0 only if none failed.
@@ -28,7 +28,7 @@ bootstrap/qdx run tasks -- seed
 
 Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "/internals/bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
-Benchmarks live in `bench/`, each a program in a directory of its own (`allocation`, `blake3`, `floats`, `map`, `sha256`, `vec`), and are run directly with [`qdx bench`]({{< relref "/tools/commands#run-benchmarks" >}}):
+Benchmarks live in `bench/`, each a program in a directory of its own, and are run directly with [`qdx bench`]({{< relref "/tools/commands#run-benchmarks" >}}):
 
 ```sh
 bootstrap/qdx bench bench/
@@ -39,10 +39,30 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 | File | Holds |
 | --- | --- |
 | `tasks/main.qdx` | The choice of task and the count of checks. |
-| `tasks/bootstrap.qdx` | The three compiler builds, the byte-for-byte check and the reseed. |
-| `tasks/suite.qdx` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
-| `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library pages. |
-| `tasks/floors.qdx` | The check that every page states the processor level and each OS floor `compiler/target` records, that the reasons page states each floor, and that `std/os/syscall/linux` keeps the compiler's Linux floor. |
+| `tasks/bootstrap/` | The three compiler builds, the byte-for-byte check and the reseed. |
+| `tasks/suite/` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
+| `tasks/docs/` | The checks of the code blocks on these pages and of the names in the library pages. |
+| `tasks/floors/` | The check that every page states the processor level and each OS floor `compiler/target` records, that the reasons page states each floor, and that `std/os/syscall/linux` keeps the compiler's Linux floor. |
+
+## The compiler's fuzzer
+
+`fuzz/compiler` makes valid programs at random and gets the answer of each in more than one way, with the engine of [`std/test/fuzz`]({{< relref "/library/testing" >}}).
+
+| Compared | Finds |
+| --- | --- |
+| The evaluator that runs a `const fn`, and the built program | Wrong code made after checking |
+| The program with and without the optimiser | Mistakes in the optimiser |
+| The names of the program after every step of the optimiser | A step that mixes up two names, even when the answer is right |
+| Any valid program | A compiler that stops or refuses it |
+
+```sh
+bootstrap/qdx run fuzz/compiler -- --seed 7 --tries 1000
+```
+
+- **What it does not write, it does not find.** A new feature of the language comes with its part of the generator, in the same commit. So does a bug found by hand, whose new shape has to fail on the compiler from before the fix.
+- **Two answers that agree can both be wrong,** since the evaluator shares the parser and the checker with the built program.
+- **A failure becomes a `.case` file** once it is shrunk.
+- **`fuzz/windows`** runs each program on Linux and on Windows and compares them, so it needs WSL.
 
 ## The tests
 

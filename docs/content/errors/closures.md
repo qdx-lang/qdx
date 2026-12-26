@@ -32,7 +32,7 @@ this closure needs 'F' to have 'Hash', but 'fn[T: Show](T) -> string' does not s
 
 A closure with [type parameters of its own]({{< relref "/language/functions#functions-that-work-for-every-type" >}}) can use only traits that the expected type gives. Ask for one of those, or add the trait to the type.
 
-The number of type parameters has to match as well (`this closure has 2 type parameter(s), but 'fn[T: Show](T) -> string' has 1`), and a function type without any takes a closure without any (`this closure has type parameters, but 'fn(i64) -> i64' has none`). A name in use around the closure is refused (`'F' is already a type parameter here, so the closure needs another name for its own`), and so is `explicit` (`a type parameter of a closure cannot be 'explicit', since a closure is never called by name`). A closure given to `fold_fields` or a form like it takes none (`a closure given to 'fold_fields' has no type parameters of its own`).
+The number of type parameters has to match as well (`this closure has 2 type parameter(s), but 'fn[T: Show](T) -> string' has 1`), and a function type without any takes a closure without any (`this closure has type parameters, but 'fn(i64) -> i64' has none`). A name in use around the closure is refused (`'F' is already a type parameter here, so the closure needs another name for its own`), and so is `explicit` (`a type parameter of a closure cannot be 'explicit', since a closure is never called by name`).
 
 ## ... is a type parameter of this closure, so a value of that type cannot leave it
 

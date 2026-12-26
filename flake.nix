@@ -79,6 +79,7 @@
         "internals/adding-tests"
         "internals/reasons"
         "internals/numbers"
+        "internals/mathematics"
         "project/_index"
         "project/status"
         "project/building"

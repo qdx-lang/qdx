@@ -1,6 +1,6 @@
 # Newer algorithms for `std` (`S6`)
 
-Status: decided on 26 December 2026 from measurements. Numbers as text (part 1) and finding a text (part 2) are built. `std/math` already follows CORE-MATH, which is newer than the libraries of most languages, and this document does the same for the rest of `std`.
+Status: decided on 26 December 2026 from measurements. Numbers as text and finding a text are built, with their measurements in `docs/bench/strings.md`. The rest is below.
 
 ## Why qdx can take them
 
@@ -16,46 +16,7 @@ All times are from an Intel Core i7-14650HX (WSL2), with one thread on one core.
 
 The order in which they are built is further down.
 
-### 1. Numbers to text and back
-
-Built on 26 December 2026. Unrounded scaling, published by Russ Cox in January 2026 with a proof. One multiplication of 64 bits by a table of powers of ten does most of the work, and showing and reading share it (`std/math/generic/decimal`).
-
-| ns for each | Before | Now |
-| --- | ---: | ---: |
-| Show an `f64` of 17 digits | 4,400 | 54 |
-| Show an `f64` of few digits | 1,900 | 55 |
-| Show an `f64` with two places | 1,450 | 48 |
-| Read an `f64` of 16 digits | 3,000 | 66 |
-| Read an `f64` of few digits | 2,600 | 50 |
-| Show an `i64` of any size | 50 | 34 |
-
-On numbers of the same kind, `std` of Rust shows an `f64` in 47 to 60 ns, reads one in 9 to 11 ns and shows an `i64` in 12 ns.
-
-- **It is exact.** Every positive `f32` and 200 million `f64` were shown as `zmij` shows them, and 500 million texts were read as Rust reads them. In qdx, 800,000 rounds of random numbers of four float types and random texts, right and wrong ones, gave what the exact method gave.
-- **The exact method stays** for `f128`, for a text of more than 19 digits, for more places than 64 bits hold and as the check of the new one. Tests compare the two at every exponent of an `f64` and every power of ten.
-- **The table takes 11 KB** and is written out. Each of its 696 rows was checked against exact arithmetic.
-- **Whole numbers are written two digits at a time** from a table of 200 bytes. One of a single digit takes as long as before, and one of three digits about 3 ns longer.
-- **It is not the fastest everywhere.** Dragonbox shows short numbers faster (13 ns against 19 ns for prices) and `fast-float` reads short ones faster (6 ns against 9 ns). Both are more code, and the difference is small beside what is gained.
-- **Reading is still 5 times slower than Rust.** It goes over the digits once to find where they end and once to add them up, one byte at a time. Eight at a time is open.
-- **The published code has a BSD licence.** qdx has no comments, so its text is the file `LICENSE` beside the code.
-
-### 2. Finding a text in a text
-
-Built on 26 December 2026. `index_of` looked for the first byte and compared from there, so a common first letter stopped it all the time. It now compares the first and the last byte of the wanted text at 32 places at once and looks closer only where both fit. `contains`, `split` and `replace` search the same way, except for a single byte, which has its own search.
-
-| Searching 280 KB of source | Before | Now |
-| --- | ---: | ---: |
-| `"e_x_y_z"` | 1.3 GB/s | 16 GB/s |
-| `"const fn missing"` | 8.7 GB/s | 15 GB/s |
-| `"  let nothing = 0"` | 0.6 GB/s | 15 GB/s |
-| `"zq"`, whose first byte is rare | 52 GB/s | 15 GB/s |
-
-- **A text shorter than 32 bytes and the wanted text** is searched as before, and takes at most 5% longer.
-- **A rare first byte is slower than before.** Choosing the two rarest bytes would help and needs a table of how often each byte occurs. It is left out until a program needs it.
-- **A wanted text whose two bytes fit everywhere,** such as `"aaaa"` in many `a`, still compares at every place, as before.
-- **It finds what the old search finds** on 3.6 million random texts, and a test compares the two at every part of a text.
-
-### 3. Checking UTF-8
+### 1. Checking UTF-8
 
 The method of Keiser and Lemire (2020) looks up three small tables for each byte, 32 bytes at a time, and has no branch for the kind of character.
 
@@ -69,7 +30,7 @@ The method of Keiser and Lemire (2020) looks up three small tables for each byte
 
 It agreed with Rust on 3 million texts, most of them damaged. It was measured only in Rust. `shuffle_bytes` does the lookups in qdx. The Rust version also uses `alignr` and a subtraction that stops at 0, which qdx does not have. Reading the text again from 1, 2 and 3 bytes earlier and `cmpgt` may do the same, which is tried first. When a text is wrong, today's way finds the place.
 
-### 4. The hash of `Map`
+### 2. The hash of `Map`
 
 Multiplying two words to 128 bits and folding the halves together, as rapidhash and foldhash do. It needs only `mul_high` and works in a `const fn`.
 
@@ -84,7 +45,7 @@ Multiplying two words to 128 bits and folding the halves together, as rapidhash 
 - **Today's hash gives some different texts the same 64 bits,** among them texts that repeat one letter. That is a fault whatever the speed.
 - **AES instructions** were not faster than folding for keys up to 64 bytes when each hash waits for the last, and x86-64-v3 does not promise them.
 
-### 5. Sorting
+### 3. Sorting
 
 | ns for each of 1,000,000 | Today's method | New | `std` of Rust |
 | --- | ---: | ---: | ---: |
@@ -100,7 +61,7 @@ Multiplying two words to 128 bits and folding the halves together, as rapidhash 
 
 At 1,000 numbers of which 1% moved, this takes about 6 ns where today's method takes 4 ns. It is measured again when it is built.
 
-### 6. `BinaryHeap` with four children
+### 4. `BinaryHeap` with four children
 
 One take and one put with the size kept, in ns.
 
@@ -112,7 +73,7 @@ One take and one put with the size kept, in ns.
 
 Four children work for every key that has an `Order`. SimdQuickHeap (2026) takes only whole numbers and is slower up to about 10,000 items.
 
-### 7. `OrderedMap` with whole numbers as keys
+### 5. `OrderedMap` with whole numbers as keys
 
 Comparing all keys of a node at once, in the shared B-tree of `collections.md`.
 
@@ -135,10 +96,10 @@ Comparing all keys of a node at once, in the shared B-tree of `collections.md`.
 
 ## Order of work
 
-1. **The hash** (4) goes with `Map` in groups and **the heap** (6) with `BinaryHeap`, both before `O1`.
-2. **UTF-8** (3) can come at any time before `O1`, once it is known whether it needs new vector operations.
-3. **Sorting** (5) waits for step 3 of `O1`. Records then lie side by side in a `Vec`, which changes what moving an item costs, so the sort would have to be tuned twice. Nearly all of it is changing items in place, which `O1` writes in a new way.
-4. **The ordered map** (7) waits for `Rc[T]` of `O1`.
+1. **The hash** (2) goes with `Map` in groups and **the heap** (4) with `BinaryHeap`, both before `O1`.
+2. **UTF-8** (1) can come at any time before `O1`, once it is known whether it needs new vector operations.
+3. **Sorting** (3) waits for step 3 of `O1`. Records then lie side by side in a `Vec`, which changes what moving an item costs, so the sort would have to be tuned twice. Nearly all of it is changing items in place, which `O1` writes in a new way.
+4. **The ordered map** (5) waits for `Rc[T]` of `O1`.
 
 Each is checked against what it replaces on random input before that is taken out.
 

@@ -63,6 +63,27 @@ Recorded on 24 December 2026. Re-run `qdx bench` to refresh.
 | Intel Core i7-14650HX (WSL2) | `small_floats/atan2_bf16/10000` | 128.6 us | 4.4 us | 77.8 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `small_floats/hypot_bf16/10000` | 43.7 us | 1.3 us | 229.0 Mops/s |
 
+## Against C
+
+Measured on 24 December 2026 on an Intel Core i7-14650HX (WSL2) with `time compare`, five interleaved pairs pinned to one core. CORE-MATH also gives the nearest float every time, and the ratio is against it. glibc allows small errors. Both were built by gcc with `-O2 -mavx2 -mfma`. The times are nanoseconds for one call with the loop included, over 20 million calls on 4,096 inputs from 2^-4 to 1. The sums were equal.
+
+| Function | CORE-MATH `f16` | qdx `f16` | Ratio |
+| --- | ---: | ---: | ---: |
+| `exp` | 2.7 | 3.9 | 1.46 |
+| `ln` | 2.5 | 2.9 | 1.15 |
+| `sin` | 2.9 | 5.7 | 1.95 |
+| `tan` | 3.5 | 7.5 | 2.18 |
+| `asin` | 3.2 | 5.8 | 1.85 |
+| `atan` | 3.5 | 6.4 | 1.83 |
+| `sinh` | 2.6 | 4.9 | 1.85 |
+| `tanh` | 3.4 | 4.8 | 1.43 |
+| `cbrt` | 8.0 | 6.0 | 0.75 |
+| `pow` | 18.4 | 15.3 | 0.84 |
+| `atan2` | 13.4 | 13.2 | 0.99 |
+| `hypot` | 9.1 | 3.9 | 0.43 |
+
+CORE-MATH reads most of a result for one argument from tables and calculates in `f32`, with a few entries and inputs corrected by hand. qdx calculates in `f64`, which needs no corrections.
+
 ## Notes
 
 - The functions take 4,096 inputs up to 4, and `asin` 4,096 below 1. `pow`, `atan2` and `hypot` take 1.75 as their second value.

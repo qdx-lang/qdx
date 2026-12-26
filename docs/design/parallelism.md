@@ -37,7 +37,7 @@ let (low, high) = join(|| sum(&prices.slice(0, half)), || sum(&prices.slice(half
 
 - **A branch can borrow from its parent.** The parent waits, so everything it holds stays alive, and the stack never moves. Both branches may read one value. Two branches may change two parts of one `Vec` through `split_at_mut`, and the ownership rules already refuse two that change the same part.
 - **A branch may use what its writer may use.** A closure's permission counts for the function that writes it (`capabilities.md`), so two files can be read side by side in a function with `#[uses(fs.read)]`. The signature already tells the reader that the result depends on the outside. When both branches print, their lines come in any order.
-- **Gathering** is returning. A branch that finds errors returns them beside its value, and the parent puts the left ones first. The `collect` and `reduce` ambients that `ambient.md` planned for this are not needed, and ambients leave the language (`state.md`).
+- **Gathering** is returning. A branch that finds errors returns them beside its value, and the parent puts the left ones first. No ambient gathers for it, since ambients leave the language (`state.md`).
 
 ### In `std`
 

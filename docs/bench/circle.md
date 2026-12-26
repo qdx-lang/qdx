@@ -45,6 +45,31 @@ Recorded on 24 December 2026. Re-run `qdx bench` to refresh.
 | Intel Core i7-14650HX (WSL2) | `circle/atan_f32/10000` | 74.8 us | 853 ns | 133.7 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `circle/atan2_f32/10000` | 75.9 us | 473 ns | 131.7 Mops/s |
 
+## Against C
+
+Measured on 24 December 2026 on an Intel Core i7-14650HX (WSL2) with `time compare`, five interleaved pairs pinned to one core. CORE-MATH also gives the nearest float every time, and the ratio is against it. glibc allows small errors. Both were built by gcc with `-O2 -mavx2 -mfma`. The times are nanoseconds for one call with the loop included, over 10 million calls on 1,048,576 different inputs. The sum of the results had the same bits in qdx and CORE-MATH for every function.
+
+| Function | glibc `f64` | CORE-MATH `f64` | qdx `f64` | Ratio | glibc `f32` | CORE-MATH `f32` | qdx `f32` | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sin` | 4.8 | 6.7 | 8.9 | 1.33 | 2.5 | 3.8 | 6.5 | 1.72 |
+| `cos` | 5.3 | 6.6 | 8.9 | 1.33 | 2.6 | 3.7 | 5.5 | 1.48 |
+| `tan` | 5.0 | 15.1 | 15.9 | 1.04 | 8.9 | 4.6 | 9.4 | 2.06 |
+| `asin` | 3.8 | 6.5 | 11.3 | 1.75 | 3.1 | 4.9 | 8.7 | 1.76 |
+| `acos` | 3.8 | 6.3 | 11.8 | 1.80 | 3.7 | 5.0 | 8.1 | 1.63 |
+| `atan` | 4.0 | 6.4 | 10.4 | 1.64 | 3.9 | 4.5 | 7.6 | 1.68 |
+| `atan2` | 7.5 | 7.3 | 12.9 | 1.76 | 5.7 | 5.8 | 7.9 | 1.35 |
+
+The same for `f128`, without the loop and inside a region.
+
+| Function | qdx | CORE-MATH | glibc |
+| --- | ---: | ---: | ---: |
+| `sin`, `cos` | 73 | 55 | 374 |
+| `tan` | 146 | 62 | 450 |
+| `asin` | 167 | 50 | 533 |
+| `acos` | 230 | 50 | 571 |
+| `atan` | 106 | 38 | 383 |
+| `atan2` | 102 | 40 | 396 |
+
 ## Notes
 
 - `asin` and `acos` take 4,096 inputs from about -1 to 1, and `atan2` has the point 4.0 across.
