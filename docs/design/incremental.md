@@ -1,6 +1,31 @@
 # Checking each declaration once (`I1`)
 
-Status: proposed 6 December 2026, deferred. The logic is sound, and a profile shows it does not yet pay for its machinery, so it waits near the end of the order in `roadmap.md`. Revisit it when checking for the other OSes costs more than the IR optimiser, or when a third OS is added.
+Status: proposed 6 December 2026, moved forward 27 December 2026. Checking now costs more than the IR optimiser, which was the condition for it. Parsing once comes first, and keeping results waits for `O1` and `C2`, which change what checking a declaration records.
+
+## What changed in December
+
+The compiler built itself in 3.45 s on 5 December and in 9.92 s on 27 December, on the same machine. Its source grew by half. Parsing and checking are about two thirds of the time.
+
+| | 5 December | 23 December | 27 December |
+| --- | ---: | ---: | ---: |
+| Functions of the compiler | 3,466 | 3,713 | 4,041 |
+| Copies of `std` functions | 115 | 1,836 | 5,241 |
+| Making copies | 0.0 s | 0.1 s | 1.1 s |
+| Running macros | 0.0 s | 0.0 s | 0.8 s |
+| Hashing functions | 0.3 s | 0.6 s | 1.0 s |
+
+- **Every closure given to `fold` or `map` gets its own copy,** which is what makes those calls fast. `fold_parts`, which walks trees through macros, has 1,064 of them.
+- **One search went through all copies for each call a macro makes.** It is a lookup now, which took 8 to 10% off the build.
+- **Small programs pay too.** One that prints a number spends 70 ms in parsing and checking.
+- **The slowdown before 23 December is spread** over the optimiser, hashing and names, and has no single cause that was found.
+
+## Cheaper copies (`I3`)
+
+Fewer copies would make programs slower, so each one has to cost less.
+
+1. Print the number of copies and the time of the build in `tasks -- check`, so that a slowdown is seen when it happens.
+2. Find what the types of a function lead to once for each type. Hashing walks them again for each function, about 3% of the build.
+3. Check whether a copy can take its hash from the generic function and its type arguments, without walking its body.
 
 ## What it is for
 
@@ -53,9 +78,8 @@ The passes that look at the whole program stay as they are and run on the result
 
 Parsing and resolving for the other OS costs 267 ms, and a source hash cannot save it, since the hash is taken from what parsing produces. The parser can instead keep every branch with its OS, and each OS's program can then be selected from one parse. Resolving depends on the OS, since a name declared only in some branches is refused elsewhere, so it may still run once per OS, and how much of the 267 ms that leaves needs measuring. This needs no hash and can be built at any time.
 
-## Why it waits
+## What it costs
 
-- At most about 0.4 s of 4.4 s, while the IR optimiser takes 1.6 s and is the larger target.
 - It brings two hashes per declaration, a table of results, and keys for `impl` sets and generic copies.
 
 ## Order of work
