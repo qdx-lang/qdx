@@ -15,41 +15,28 @@ const amb_key_prefix: string = "@@"
 fn amb_key(name: string) -> string { amb_key_prefix ++ name }
 
 pub fn declare_ambients(self: Map[string, Symbol@compiler/check/context], ambients: List[AmbientDecl@compiler/source]) -> Map[string, Symbol@compiler/check/context] {
-  match ambients {
-    Nil() => self,
-    Cons(head, tail) => self.declare_once@compiler/check/context(head.at, head.name, DAmbient@compiler/check/context(decl: head).plain()).declare_ambients(tail)
-  }
+  ambients.fold(self, |all, a| all.declare_once@compiler/check/context(a.at, a.name, DAmbient@compiler/check/context(decl: a).plain()))
 }
 
 pub fn check_ambient_types(self: Context@compiler/check/context, ambients: List[AmbientDecl@compiler/source], errors: List[string]) -> List[string] {
-  match ambients {
-    Nil() => errors,
-    Cons(head, tail) => self.check_ambient_types(tail, self.check_type_written(head.at, head.type, errors))
-  }
+  ambients.fold(errors, |found, a| self.check_type_written(a.at, a.type, found))
 }
 
-fn check_using_names(self: Context@compiler/check/context, at: Pos@compiler/source, names: List[string]) -> i64 {
-  match names {
-    Nil() => 0,
-    Cons(head, tail) => match self.find_ambient(head) {
-      Some(_) => self.check_using_names(at, tail),
-      None() => fail@compiler/report(at, "'" ++ head.bare_name@compiler/source() ++ "' in 'using' is not an ambient")
+fn check_using_names(self: Context@compiler/check/context, at: Pos@compiler/source, names: List[string]) -> () {
+  for name in names {
+    match self.find_ambient(name) {
+      Some(_) => {},
+      None() => fail@compiler/report(at, "'" ++ name.bare_name@compiler/source() ++ "' in 'using' is not an ambient")
     }
   }
 }
 
-pub fn check_funcs_using(self: Context@compiler/check/context, funcs: List[Func@compiler/source]) -> i64 {
-  match funcs {
-    Nil() => 0,
-    Cons(head, tail) => {
-      self.check_using_names(head.at, head.ambients);
-      self.check_funcs_using(tail)
-    }
-  }
+pub fn check_funcs_using(self: Context@compiler/check/context, funcs: List[Func@compiler/source]) -> () {
+  for f in funcs { self.check_using_names(f.at, f.ambients); }
 }
 
 pub fn check_externs_capable(self: Program@compiler/source) -> i64 {
-  let types = self.ambients.ambient_type_table(empty_map());
+  let types = self.ambients.ambient_type_table();
   self.funcs.filter(|f| self.externs.contains(f.name)).fold(0, |done, f|
     if f.ambients.any(|a| is_unit_ambient(a, types)) { done }
     else {
@@ -63,50 +50,24 @@ test check_externs_capable_refuses_an_extern_function_that_names_only_a_value_am
   [tokenize@compiler/lex("a.qdx", src)].parse_module@compiler/parse(".", linux_os@compiler/source).check_externs_capable()
 }
 
-pub fn check_traits_using(self: Context@compiler/check/context, traits: List[TraitDecl@compiler/source]) -> i64 {
-  match traits {
-    Nil() => 0,
-    Cons(head, tail) => {
-      self.check_trait_funcs_using(head.funcs);
-      self.check_traits_using(tail)
-    }
+pub fn check_traits_using(self: Context@compiler/check/context, traits: List[TraitDecl@compiler/source]) -> () {
+  for t in traits {
+    for f in t.funcs { self.check_using_names(f.at, f.ambients); }
   }
 }
 
-fn check_trait_funcs_using(self: Context@compiler/check/context, funcs: List[TraitFunc@compiler/source]) -> i64 {
-  match funcs {
-    Nil() => 0,
-    Cons(head, tail) => {
-      self.check_using_names(head.at, head.ambients);
-      self.check_trait_funcs_using(tail)
-    }
-  }
+fn ambient_type_table(self: List[AmbientDecl@compiler/source]) -> Map[string, Ty@compiler/source] { self.fold(empty_map(), |types, a| types.with_entry(a.name, a.type)) }
+
+fn with_unique_ambient(self: Vec[string], name: string) -> Vec[string] {
+  let mut at = 0;
+  while at < self.len() and self.at(at) < name { at = at + 1; }
+  if at == self.len() { self.push(name) }
+  else if self.at(at) == name { self }
+  else { self.slice(0, at).push(name).append(self.slice(at, self.len())) }
 }
 
-fn ambient_type_table(self: List[AmbientDecl@compiler/source], acc: Map[string, Ty@compiler/source]) -> Map[string, Ty@compiler/source] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.ambient_type_table(acc.with_entry(head.name, head.type))
-  }
-}
-
-fn with_unique_ambient(self: List[string], name: string) -> List[string] {
-  match self {
-    Nil() => [name],
-    Cons(head, tail) =>
-      if name == head { self }
-      else if name < head { Cons(head: name, tail: self) }
-      else { Cons(head: head, tail: tail.with_unique_ambient(name)) }
-  }
-}
-
-fn merge_ambients(self: List[string], items: List[string], active: Map[string, bool]) -> List[string] {
-  match items {
-    Nil() => self,
-    Cons(head, tail) =>
-      if active.contains(head) { self.merge_ambients(tail, active) }
-      else { self.with_unique_ambient(head).merge_ambients(tail, active) }
-  }
+fn merge_ambients(self: Vec[string], items: Vec[string], active: Map[string, bool]) -> Vec[string] {
+  items.fold(self, |all, name| if active.contains(name) { all } else { all.with_unique_ambient(name) })
 }
 
 fn with_active_binds(self: Map[string, bool], bindings: Vec[AmbientBind@compiler/check/checked]) -> Map[string, bool] {
@@ -124,21 +85,18 @@ fn any_func_has_set(funcs: Vec[Func@compiler/check/checked]) -> bool {
   funcs.any(|f| f.body.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_set()))
 }
 
-pub record AmbSets { reads: List[string], muts: List[string], has_syntax: bool }
+pub record AmbSets { reads: Vec[string], muts: Vec[string], has_syntax: bool }
 
-pub record AmbInfo { reads: Map[string, List[string]], muts: Map[string, List[string]], has_syntax: bool }
+pub record AmbInfo { reads: Map[string, Vec[string]], muts: Map[string, Vec[string]], has_syntax: bool }
 
 fn is_unit_ambient(name: string, types: Map[string, Ty@compiler/source]) -> bool {
   types.value_of(name) == Some(value: TTuple@compiler/source(items: []))
 }
 
-fn runtime_ambs(ambs: List[string], types: Map[string, Ty@compiler/source]) -> List[string] {
-  match ambs {
-    Nil() => [],
-    Cons(head, tail) =>
-      if is_unit_ambient(head, types) { runtime_ambs(tail, types) }
-      else { Cons(head: head, tail: runtime_ambs(tail, types)) }
-  }
+fn ambs_of(self: Map[string, Vec[string]], label: string) -> Vec[string] { self.value_of(label).unwrap_or(empty_vec()) }
+
+fn runtime_ambs(self: Map[string, Vec[string]], label: string, types: Map[string, Ty@compiler/source]) -> Vec[string] {
+  self.ambs_of(label).filter(|a| not is_unit_ambient(a, types))
 }
 
 fn scan_ambs(self: Expr@compiler/check/checked, active: Map[string, bool], info: AmbInfo, acc: AmbSets) -> AmbSets {
@@ -165,18 +123,19 @@ fn scan_ambs(self: Expr@compiler/check/checked, active: Map[string, bool], info:
     KCall(name, type_args, args) => {
       let after_args = args.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.scan_ambs(active, info, s));
       let label = name.instance_label@compiler/source(type_args);
-      let rs = info.reads.value_of(label).unwrap_or([]);
-      let ms = info.muts.value_of(label).unwrap_or([]);
-      {
-        let mut updated = after_args;
-        updated.reads = after_args.reads.merge_ambients(rs, active);
-        updated.muts = after_args.muts.merge_ambients(ms, active);
-        updated
+      match info.reads.value_of(label) {
+        None() => after_args,
+        Some(read) => {
+          let mut updated = after_args;
+          updated.reads = after_args.reads.merge_ambients(read, active);
+          updated.muts = after_args.muts.merge_ambients(info.muts.ambs_of(label), active);
+          updated
+        }
       }
     },
     KFn(name, type_args, _, captures) => {
       let after_caps = captures.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.scan_ambs(active, info, s));
-      let rs = info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]);
+      let rs = info.reads.ambs_of(name.instance_label@compiler/source(type_args));
       { let mut updated = after_caps; updated.reads = after_caps.reads.merge_ambients(rs, active); updated }
     },
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.scan_ambs(active, info, s))
@@ -188,8 +147,8 @@ pub record AmbStep { info: AmbInfo, changed: bool }
 fn infer_amb_round(funcs: Vec[Func@compiler/check/checked], info: AmbInfo) -> AmbStep {
   funcs.fold(AmbStep(info: info, changed: false), |step, f| {
     let known = step.info;
-    let prev_r = known.reads.value_of(f.name).unwrap_or([]);
-    let prev_m = known.muts.value_of(f.name).unwrap_or([]);
+    let prev_r = known.reads.ambs_of(f.name);
+    let prev_m = known.muts.ambs_of(f.name);
     let now = f.body.fold_parts[Expr@compiler/check/checked](AmbSets(reads: prev_r, muts: prev_m, has_syntax: known.has_syntax), |s, e| e.scan_ambs(empty_map(), known, s));
     let grew = now.reads.len() != prev_r.len() or now.muts.len() != prev_m.len();
     let next_info = if grew {
@@ -216,15 +175,15 @@ fn check_fn_refs(self: Expr@compiler/check/checked, info: AmbInfo) -> i64 {
       captures.fold_parts[Expr@compiler/check/checked](0, |done, e| done + e.check_fn_refs(info));
       let label = name.instance_label@compiler/source(type_args);
       if not is_closure_func_name(name) {
-        match info.reads.value_of(label).unwrap_or([]) {
-          Nil() => 0,
-          Cons(first, _) => fail@compiler/report(self.at, "function '" ++ name.bare_name@compiler/source()
+        match info.reads.ambs_of(label).get(0) {
+          None() => 0,
+          Some(first) => fail@compiler/report(self.at, "function '" ++ name.bare_name@compiler/source()
             ++ "' uses ambient '" ++ first.bare_name@compiler/source() ++ "' and cannot be used as a function value")
         }
       } else {
-        match info.muts.value_of(label).unwrap_or([]) {
-          Nil() => 0,
-          Cons(first, _) => fail@compiler/report(self.at, "a closure cannot mutate ambient '"
+        match info.muts.ambs_of(label).get(0) {
+          None() => 0,
+          Some(first) => fail@compiler/report(self.at, "a closure cannot mutate ambient '"
             ++ first.bare_name@compiler/source() ++ "'")
         }
       }
@@ -233,59 +192,40 @@ fn check_fn_refs(self: Expr@compiler/check/checked, info: AmbInfo) -> i64 {
   }
 }
 
-fn trait_func_ambients_map(traits: List[TraitDecl@compiler/source], impls: List[ImplDecl@compiler/source],
-  acc: Map[string, List[string]]) -> Map[string, List[string]] {
-  match impls {
-    Nil() => acc,
-    Cons(head, tail) => match traits.find_trait_in(head.trait) {
-      None() => trait_func_ambients_map(traits, tail, acc),
-      Some(t) => trait_func_ambients_map(traits, tail, impl_funcs_ambients(head.funcs, t.funcs, acc))
+fn trait_func_ambients_map(traits: List[TraitDecl@compiler/source], impls: List[ImplDecl@compiler/source]) -> Map[string, Vec[string]] {
+  let funcs_of = traits.fold(empty_map(), |all, t| all.with_entry(t.name, t.funcs));
+  let mut found = empty_map();
+  for i in impls {
+    let written = funcs_of.value_of(i.trait).unwrap_or([]);
+    for part in i.funcs {
+      match written.find_trait_func@compiler/check/context(part.written) {
+        None() => {},
+        Some(tf) => { found = found.with_entry(part.name, tf.ambients.to_vec()); }
+      }
     }
   }
+  found
 }
 
-fn find_trait_in(self: List[TraitDecl@compiler/source], name: string) -> Option[TraitDecl@compiler/source] {
-  match self {
-    Nil() => None(),
-    Cons(head, tail) => if head.name == name { Some(value: head) } else { tail.find_trait_in(name) }
-  }
-}
+fn first_missing_in(self: Vec[string], allowed: Vec[string]) -> Option[string] { self.first_where(|a| not allowed.contains(a)) }
 
-fn impl_funcs_ambients(parts: List[ImplFunc@compiler/source], tfuncs: List[TraitFunc@compiler/source],
-  acc: Map[string, List[string]]) -> Map[string, List[string]] {
-  match parts {
-    Nil() => acc,
-    Cons(head, tail) => match tfuncs.find_trait_func@compiler/check/context(head.written) {
-      None() => impl_funcs_ambients(tail, tfuncs, acc),
-      Some(tf) => impl_funcs_ambients(tail, tfuncs, acc.with_entry(head.name, tf.ambients))
-    }
-  }
-}
-
-fn first_missing_in(self: List[string], allowed: List[string]) -> Option[string] {
-  match self {
-    Nil() => None(),
-    Cons(head, tail) => if allowed.contains(head) { tail.first_missing_in(allowed) } else { Some(value: head) }
-  }
-}
-
-fn use_by_orig_table(funcs: Vec[Func@compiler/check/checked], needed: Map[string, List[string]]) -> Map[string, List[string]] {
+fn use_by_orig_table(funcs: Vec[Func@compiler/check/checked], needed: Map[string, Vec[string]]) -> Map[string, Vec[string]] {
   funcs.fold(empty_map(), |used, f| {
     let base = f.name.unlabell@compiler/source();
-    used.with_entry(base, used.value_of(base).unwrap_or([]).merge_ambients(needed.value_of(f.name).unwrap_or([]), empty_map()))
+    used.with_entry(base, used.ambs_of(base).merge_ambients(needed.ambs_of(f.name), empty_map()))
   })
 }
 
 fn verify_checked_funcs(funcs: Vec[Func@compiler/check/checked], prog: Program@compiler/source,
-  written: Map[string, Func@compiler/source], trait_ambs: Map[string, List[string]],
+  written: Map[string, Func@compiler/source], trait_ambs: Map[string, Vec[string]],
   info: AmbInfo, types: Map[string, Ty@compiler/source], root: string) -> () {
   for f in funcs {
     f.body.fold_parts[Expr@compiler/check/checked](0, |done, e| done + e.check_fn_refs(info));
-    let inferred = info.reads.value_of(f.name).unwrap_or([]);
+    let inferred = info.reads.ambs_of(f.name);
     if f.name == root {
-      match runtime_ambs(inferred, types) {
-        Nil() => {},
-        Cons(first, _) => fail@compiler/report(f.body.result.at, "'" ++ root.bare_name@compiler/source()
+      match info.reads.runtime_ambs(f.name, types).get(0) {
+        None() => {},
+        Some(first) => fail@compiler/report(f.body.result.at, "'" ++ root.bare_name@compiler/source()
           ++ "' uses ambient '" ++ first.bare_name@compiler/source() ++ "' which is not bound by any 'with'")
       }
     } else {
@@ -305,9 +245,9 @@ fn verify_tests_first(funcs: Vec[Func@compiler/check/checked], written: Map[stri
   for f in funcs {
     match written.value_of(f.name) {
       Some(orig) => match orig.test {
-        Some(_) => match info.reads.value_of(f.name).unwrap_or([]) {
-          Nil() => {},
-          Cons(first, _) => fail@compiler/report(orig.at, test_ambient_refusal(orig.name.bare_name@compiler/source(), first, types))
+        Some(_) => match info.reads.ambs_of(f.name).get(0) {
+          None() => {},
+          Some(first) => fail@compiler/report(orig.at, test_ambient_refusal(orig.name.bare_name@compiler/source(), first, types))
         },
         None() => {}
       },
@@ -331,13 +271,13 @@ test test_ambient_refusal_names_a_capability_apart_from_an_ambient {
 }
 
 fn verify_orig_func(orig: Func@compiler/source, prog: Program@compiler/source,
-  trait_ambs: Map[string, List[string]], inferred: List[string]) -> i64 {
+  trait_ambs: Map[string, Vec[string]], inferred: Vec[string]) -> i64 {
   match orig.test {
     Some(_) => 0,
     None() => {
       match orig.impl_of {
         Some(trait_name) => {
-          let allowed = trait_ambs.value_of(orig.name).unwrap_or([]);
+          let allowed = trait_ambs.ambs_of(orig.name);
           match inferred.first_missing_in(allowed) {
             None() => 0,
             Some(a) => fail@compiler/report(orig.at, "impl function '" ++ orig.name.bare_name@compiler/source()
@@ -347,7 +287,7 @@ fn verify_orig_func(orig: Func@compiler/source, prog: Program@compiler/source,
         },
         None() =>
           if prog.public.contains(orig.name) {
-            match inferred.first_missing_in(orig.ambients) {
+            match inferred.first_missing_in(orig.ambients.to_vec()) {
               None() => 0,
               Some(a) => fail@compiler/report(orig.at, "pub fn '" ++ orig.name.bare_name@compiler/source()
                 ++ "' uses ambient '" ++ a.bare_name@compiler/source() ++ "' without declaring 'using ("
@@ -359,21 +299,14 @@ fn verify_orig_func(orig: Func@compiler/source, prog: Program@compiler/source,
   }
 }
 
-fn verify_no_unused_using(funcs: List[Func@compiler/source], prog: Program@compiler/source,
-  used_by_orig: Map[string, List[string]], reached_names: Map[string, bool]) -> i64 {
-  match funcs {
-    Nil() => 0,
-    Cons(head, tail) => {
-      if prog.public.contains(head.name) and head.ambients.len() > 0
-        and (reached_names.contains(head.name) or used_by_orig.contains(head.name.unlabell@compiler/source())) {
-        let used = used_by_orig.value_of(head.name.unlabell@compiler/source()).unwrap_or([]);
-        match head.ambients.first_missing_in(used) {
-          None() => (),
-          Some(unused) => fail@compiler/report(head.at, "pub fn '" ++ head.name.bare_name@compiler/source()
-            ++ "' declares unused ambient '" ++ unused.bare_name@compiler/source() ++ "' in 'using'")
-        }
-      };
-      verify_no_unused_using(tail, prog, used_by_orig, reached_names)
+fn verify_no_unused_using(funcs: List[Func@compiler/source], prog: Program@compiler/source, used_by_orig: Map[string, Vec[string]], reached_names: Map[string, bool]) -> () {
+  for f in funcs {
+    let base = f.name.unlabell@compiler/source();
+    if prog.public.contains(f.name) and (reached_names.contains(f.name) or used_by_orig.contains(base)) {
+      match f.ambients.to_vec().first_missing_in(used_by_orig.ambs_of(base)) {
+        None() => {},
+        Some(unused) => fail@compiler/report(f.at, "pub fn '" ++ f.name.bare_name@compiler/source() ++ "' declares unused ambient '" ++ unused.bare_name@compiler/source() ++ "' in 'using'")
+      }
     }
   }
 }
@@ -386,47 +319,40 @@ fn func_ret_table(funcs: Vec[Func@compiler/check/checked]) -> Map[string, Ty@com
   funcs.fold(empty_map(), |rets, f| rets.with_entry(f.name, f.concrete_ret()))
 }
 
-fn mut_keys(self: Expr@compiler/check/checked, info: AmbInfo, acc: List[string]) -> List[string] {
+fn mut_keys(self: Expr@compiler/check/checked, info: AmbInfo, acc: Vec[string]) -> Vec[string] {
   match self.kind {
     KSet(name, is_ambient, value) => value.mut_keys(info, acc.with_unique_ambient(if is_ambient { amb_key(name) } else { name })),
     KMutArg(name, is_ambient, _) => acc.with_unique_ambient(if is_ambient { amb_key(name) } else { name }),
     KWith(bindings, body) => body.fold_parts[Expr@compiler/check/checked](amb_keys_of(bind_raw_names(bindings), bindings.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.mut_keys(info, s))), |s, e| e.mut_keys(info, s)),
     KCall(name, type_args, args) =>
-      amb_keys_of(info.muts.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), args.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.mut_keys(info, s))),
+      amb_keys_of(info.muts.ambs_of(name.instance_label@compiler/source(type_args)), args.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.mut_keys(info, s))),
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.mut_keys(info, s))
   }
 }
 
-fn bind_raw_names(bindings: Vec[AmbientBind@compiler/check/checked]) -> List[string] {
-  bindings.map(|b| b.name).to_list()
-}
+fn bind_raw_names(bindings: Vec[AmbientBind@compiler/check/checked]) -> Vec[string] { bindings.map(|b| b.name) }
 
-fn amb_keys_of(ambs: List[string], acc: List[string]) -> List[string] {
-  match ambs {
-    Nil() => acc,
-    Cons(head, tail) => amb_keys_of(tail, acc.with_unique_ambient(amb_key(head)))
-  }
-}
+fn amb_keys_of(ambs: Vec[string], acc: Vec[string]) -> Vec[string] { ambs.fold(acc, |keys, a| keys.with_unique_ambient(amb_key(a))) }
 
 pub record AmbLowerCtx {
   info: AmbInfo, types: Map[string, Ty@compiler/source], rets: Map[string, Ty@compiler/source],
-  tracked: List[string], local_muts: Map[string, bool], locals: Map[string, Ty@compiler/source], packed: List[string],
+  tracked: Vec[string], local_muts: Map[string, bool], locals: Map[string, Ty@compiler/source], packed: Vec[string],
   outside: Map[string, string]
 }
 
-fn keep_outside(keys: List[string], env: Map[string, string], outside: Map[string, string]) -> Map[string, string] {
+fn keep_outside(keys: Vec[string], env: Map[string, string], outside: Map[string, string]) -> Map[string, string] {
   keys.fold(outside, |kept, key| match env.value_of(key) {
     Some(value) => if kept.contains(key) { kept } else { kept.with_entry(key, value) },
     None() => kept
   })
 }
 test keep_outside_keeps_what_the_first_with_hides {
-  let first = keep_outside(["a", "b"], empty_map().with_entry("a", "a1"), empty_map());
-  let second = keep_outside(["a"], empty_map().with_entry("a", "a2"), first);
+  let first = keep_outside(["a", "b"].to_vec(), empty_map().with_entry("a", "a1"), empty_map());
+  let second = keep_outside(["a"].to_vec(), empty_map().with_entry("a", "a2"), first);
   first.value_of("a") == Some(value: "a1") and first.value_of("b") == None() and second.value_of("a") == Some(value: "a1")
 }
 
-fn hiding(self: AmbLowerCtx, keys: List[string], env: Map[string, string]) -> AmbLowerCtx {
+fn hiding(self: AmbLowerCtx, keys: Vec[string], env: Map[string, string]) -> AmbLowerCtx {
   let mut updated = self; updated.outside = keep_outside(keys, env, self.outside); updated
 }
 
@@ -457,12 +383,12 @@ pub record AmbRwBinds { stmts: Vec[Stmt@compiler/check/checked], outer_env: Map[
 
 pub record AmbExtract { stmts: Vec[Stmt@compiler/check/checked], env: Map[string, string], next: i64 }
 
-fn with_extra_amb_args(self: AmbRwExprs, ambs: List[string], at: Pos@compiler/source) -> Vec[Expr@compiler/check/checked] {
+fn with_extra_amb_args(self: AmbRwExprs, ambs: Vec[string], at: Pos@compiler/source) -> Vec[Expr@compiler/check/checked] {
   ambs.fold(self.exprs, |args, name|
     args.push(Expr@compiler/check/checked(at: at, kind: KVar(name: self.env.value_of(amb_key(name)).unwrap_or(amb_param_prefix ++ name)))))
 }
 
-fn with_extra_amb_captures(self: AmbRwCaptures, ambs: List[string], at: Pos@compiler/source, types: Map[string, Ty@compiler/source]) -> Vec[Captured@compiler/check/checked] {
+fn with_extra_amb_captures(self: AmbRwCaptures, ambs: Vec[string], at: Pos@compiler/source, types: Map[string, Ty@compiler/source]) -> Vec[Captured@compiler/check/checked] {
   ambs.fold(self.caps, |caps, name| caps.push(Captured@compiler/check/checked(name: amb_param_prefix ++ name, type: types.ambient_type(name),
     value: Expr@compiler/check/checked(at: at, kind: KVar(name: self.env.value_of(amb_key(name)).unwrap_or(amb_param_prefix ++ name))))))
 }
@@ -477,30 +403,22 @@ fn key_type_of(self: AmbLowerCtx, key: string) -> Ty@compiler/source {
   }
 }
 
-fn key_types(self: AmbLowerCtx, keys: List[string]) -> List[Ty@compiler/source] {
+fn key_types(self: AmbLowerCtx, keys: Vec[string]) -> Vec[Ty@compiler/source] {
   keys.map(|key| self.key_type_of(key))
 }
 
-fn any_env_differs(key: string, base: Map[string, string], envs: List[Map[string, string]]) -> bool {
-  let base_v = base.value_of(key);
-  match base_v {
+fn any_env_differs(key: string, base: Map[string, string], envs: Vec[Map[string, string]]) -> bool {
+  match base.value_of(key) {
     None() => false,
-    Some(bv) => envs_differ_from(key, bv, envs)
+    Some(before) => envs.any(|env| env.value_of(key).unwrap_or(before) != before)
   }
 }
 
-fn envs_differ_from(key: string, base_v: string, envs: List[Map[string, string]]) -> bool {
-  envs.any(|head| match head.value_of(key) {
-    None() => false,
-    Some(v) => v != base_v
-  })
+fn diff_keys(tracked: Vec[string], base: Map[string, string], envs: Vec[Map[string, string]]) -> Vec[string] {
+  tracked.filter(|key| any_env_differs(key, base, envs))
 }
 
-fn diff_keys(tracked: List[string], base: Map[string, string], envs: List[Map[string, string]]) -> List[string] {
-  tracked.filter(|head| any_env_differs(head, base, envs))
-}
-
-fn pack_keys_fields(keys: List[string], at: Pos@compiler/source, env: Map[string, string], before: Vec[Placed@compiler/check/checked])
+fn pack_keys_fields(keys: Vec[string], at: Pos@compiler/source, env: Map[string, string], before: Vec[Placed@compiler/check/checked])
   -> Vec[Placed@compiler/check/checked] {
   let mut fields = before;
   for key in keys {
@@ -510,12 +428,12 @@ fn pack_keys_fields(keys: List[string], at: Pos@compiler/source, env: Map[string
   fields
 }
 
-fn pack_result_with_keys(res: Expr@compiler/check/checked, tup_ty: Ty@compiler/source, keys: List[string], env: Map[string, string]) -> Expr@compiler/check/checked {
+fn pack_result_with_keys(res: Expr@compiler/check/checked, tup_ty: Ty@compiler/source, keys: Vec[string], env: Map[string, string]) -> Expr@compiler/check/checked {
   Expr@compiler/check/checked(at: res.at, kind: KMake(of: tup_ty, case_index: 0,
     fields: pack_keys_fields(keys, res.at, env, [Placed@compiler/check/checked(slot: 0, value: res)].to_vec())))
 }
 
-fn extract_keys(keys: List[string], at: Pos@compiler/source, tup_var: string, tup_ty: Ty@compiler/source,
+fn extract_keys(keys: Vec[string], at: Pos@compiler/source, tup_var: string, tup_ty: Ty@compiler/source,
   first_slot: i64, before: Vec[Stmt@compiler/check/checked], env: Map[string, string], next: i64) -> AmbExtract {
   let mut found = AmbExtract(stmts: before, env: env, next: next);
   let mut slot = first_slot;
@@ -554,49 +472,45 @@ fn lower_amb_args(self: AmbLowerCtx, args: Vec[Expr@compiler/check/checked], env
 
 record MutArgFound { key: string, type: Ty@compiler/source }
 
-fn mut_args_found(self: Vec[Expr@compiler/check/checked]) -> List[MutArgFound] {
-  self.fold([], |found, arg| match arg.kind {
-    KMutArg(name, is_ambient, type) => Cons(head: MutArgFound(key: if is_ambient { amb_key(name) } else { name }, type: type), tail: found),
+fn mut_args_found(self: Vec[Expr@compiler/check/checked]) -> Vec[MutArgFound] {
+  self.fold(empty_vec(), |found, arg| match arg.kind {
+    KMutArg(name, is_ambient, type) => found.push(MutArgFound(key: if is_ambient { amb_key(name) } else { name }, type: type)),
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..)
       | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..)
       | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KBlock(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => found
-  }).reverse()
+  })
 }
 
-fn mut_arg_keys(self: Vec[Expr@compiler/check/checked]) -> List[string] { self.mut_args_found().map(|f| f.key) }
+fn mut_arg_keys(self: Vec[Expr@compiler/check/checked]) -> Vec[string] { self.mut_args_found().map(|f| f.key) }
 
-fn mut_arg_types(self: Vec[Expr@compiler/check/checked]) -> List[Ty@compiler/source] { self.mut_args_found().map(|f| f.type) }
+fn mut_arg_types(self: Vec[Expr@compiler/check/checked]) -> Vec[Ty@compiler/source] { self.mut_args_found().map(|f| f.type) }
 
 fn gives_nothing(self: Ty@compiler/source) -> bool { self == TTuple(items: []) }
 
-fn handed_back_with(self: Ty@compiler/source, changed: List[Ty@compiler/source]) -> Ty@compiler/source {
-  if not self.gives_nothing() { TTuple(items: Cons(head: self, tail: changed)) } else {
-    match changed {
-      Cons(only, others) => if others == [] { only } else { TTuple(items: changed) },
-      Nil() => self
-    }
-  }
+fn handed_back_with(self: Ty@compiler/source, changed: Vec[Ty@compiler/source]) -> Ty@compiler/source {
+  if not self.gives_nothing() { TTuple(items: [self].to_vec().append(changed).to_list()) }
+  else if changed.is_empty() { self }
+  else if changed.len() == 1 { changed.at(0) }
+  else { TTuple(items: changed.to_list()) }
 }
 test handed_back_with_leaves_out_a_result_that_is_nothing {
   let nothing: Ty@compiler/source = TTuple(items: []);
   let number = t_i64@compiler/source();
-  nothing.handed_back_with([number]) == number and nothing.handed_back_with([number, TBool()]) == TTuple(items: [number, TBool()])
-    and TBool().handed_back_with([number]) == TTuple(items: [TBool(), number]) and nothing.handed_back_with([]) == nothing
+  nothing.handed_back_with([number].to_vec()) == number and nothing.handed_back_with([number, TBool()].to_vec()) == TTuple(items: [number, TBool()])
+    and TBool().handed_back_with([number].to_vec()) == TTuple(items: [TBool(), number]) and nothing.handed_back_with([].to_vec()) == nothing
 }
 
 fn mode_ret(self: Vec[Expr@compiler/check/checked], ret: Ty@compiler/source) -> Ty@compiler/source {
-  match self.mut_arg_types() {
-    Nil() => ret,
-    Cons(..) => ret.handed_back_with(self.mut_arg_types())
-  }
+  let changed = self.mut_arg_types();
+  if changed.is_empty() { ret } else { ret.handed_back_with(changed) }
 }
 
-fn extract(self: Pos@compiler/source, call_e: Expr@compiler/check/checked, ret: Ty@compiler/source, tup_ty: Ty@compiler/source, keys: List[string],
+fn extract(self: Pos@compiler/source, call_e: Expr@compiler/check/checked, ret: Ty@compiler/source, tup_ty: Ty@compiler/source, keys: Vec[string],
   stmts: Vec[Stmt@compiler/check/checked], env: Map[string, string], next: i64) -> AmbRwExpr {
   let nothing = Expr@compiler/check/checked(at: self, kind: KInt(value: 0));
-  match keys {
-    Nil() => AmbRwExpr(stmts: stmts, expr: call_e, env: env, next: next),
-    Cons(only, others) => if ret.gives_nothing() and others == [] {
+  match keys.get(0) {
+    None() => AmbRwExpr(stmts: stmts, expr: call_e, env: env, next: next),
+    Some(only) => if ret.gives_nothing() and keys.len() == 1 {
       let tmp = amb_mut_prefix ++ next.to_text();
       AmbRwExpr(stmts: stmts.push(SBind(name: tmp, value: call_e)), expr: nothing, env: env.with_entry(only, tmp), next: next + 1)
     } else {
@@ -611,7 +525,7 @@ fn extract(self: Pos@compiler/source, call_e: Expr@compiler/check/checked, ret: 
   }
 }
 
-fn hand_back(self: AmbRwExpr, ret: Ty@compiler/source, made: Ty@compiler/source, keys: List[string], env: Map[string, string]) -> Block@compiler/check/checked {
+fn hand_back(self: AmbRwExpr, ret: Ty@compiler/source, made: Ty@compiler/source, keys: Vec[string], env: Map[string, string]) -> Block@compiler/check/checked {
   if not ret.gives_nothing() { Block@compiler/check/checked(stmts: self.stmts, result: pack_result_with_keys(self.expr, made, keys, env)) } else {
     let fields = pack_keys_fields(keys, self.expr.at, env, empty_vec());
     Block@compiler/check/checked(stmts: self.stmts.push(SRun(value: self.expr)), result: if fields.is_empty() { self.expr }
@@ -620,23 +534,18 @@ fn hand_back(self: AmbRwExpr, ret: Ty@compiler/source, made: Ty@compiler/source,
   }
 }
 
-fn hand_back_changed(self: AmbRwBlock, made: Ty@compiler/source, tup_ty: Ty@compiler/source, keys: List[string]) -> Block@compiler/check/checked {
+fn hand_back_changed(self: AmbRwBlock, made: Ty@compiler/source, tup_ty: Ty@compiler/source, keys: Vec[string]) -> Block@compiler/check/checked {
   AmbRwExpr(stmts: self.body.stmts, expr: self.body.result, env: self.env, next: self.next).hand_back(made, tup_ty, keys, self.env)
 }
 
-fn restore_shadows(keys: List[string], outer: Map[string, string], inner: Map[string, string]) -> Map[string, string] {
-  match keys {
-    Nil() => inner,
-    Cons(head, tail) => match outer.value_of(head) {
-      Some(v) => restore_shadows(tail, outer, inner.with_entry(head, v)),
-      None() => restore_shadows(tail, outer, inner)
-    }
-  }
+fn restore_shadows(keys: Vec[string], outer: Map[string, string], inner: Map[string, string]) -> Map[string, string] {
+  keys.fold(inner, |env, key| match outer.value_of(key) {
+    Some(value) => env.with_entry(key, value),
+    None() => env
+  })
 }
 
-fn bind_amb_keys(bindings: Vec[AmbientBind@compiler/check/checked]) -> List[string] {
-  bindings.map(|b| amb_key(b.name)).to_list()
-}
+fn bind_amb_keys(bindings: Vec[AmbientBind@compiler/check/checked]) -> Vec[string] { bindings.map(|b| amb_key(b.name)) }
 
 fn lower_amb_binds(self: AmbLowerCtx, binds: Vec[AmbientBind@compiler/check/checked],
   outer_env: Map[string, string], inner_env: Map[string, string], next: i64) -> AmbRwBinds {
@@ -702,11 +611,11 @@ fn beside(self: AmbRwExpr, right: AmbRwExpr, join: fn(Expr@compiler/check/checke
 
 fn lower_amb_branches(self: AmbLowerCtx, at: Pos@compiler/source, cond: AmbRwExpr, then_block: AmbRwBlock, else_block: AmbRwBlock, made: Ty@compiler/source)
   -> AmbRwExpr {
-  let changed = diff_keys(self.tracked, cond.env, [then_block.env, else_block.env]);
-  match changed {
-    Nil() => AmbRwExpr(stmts: cond.stmts, expr: Expr@compiler/check/checked(at: at,
+  let changed = diff_keys(self.tracked, cond.env, [then_block.env, else_block.env].to_vec());
+  match changed.get(0) {
+    None() => AmbRwExpr(stmts: cond.stmts, expr: Expr@compiler/check/checked(at: at,
       kind: KIf(cond: cond.expr, then_block: then_block.body, else_block: else_block.body, made: made)), env: cond.env, next: else_block.next),
-    Cons(..) => {
+    Some(_) => {
       let tup_ty = made.handed_back_with(self.key_types(changed));
       let if_e = Expr@compiler/check/checked(at: at, kind: KIf(cond: cond.expr, then_block: then_block.hand_back_changed(made, tup_ty, changed),
         else_block: else_block.hand_back_changed(made, tup_ty, changed), made: tup_ty));
@@ -745,13 +654,13 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     KCall(name, type_args, args) => {
       let a = self.lower_amb_args(args, env, next);
       let label = name.instance_label@compiler/source(type_args);
-      let rs = runtime_ambs(self.info.reads.value_of(label).unwrap_or([]), self.types);
-      let ms = runtime_ambs(self.info.muts.value_of(label).unwrap_or([]), self.types);
+      let rs = self.info.reads.runtime_ambs(label, self.types);
+      let ms = self.info.muts.runtime_ambs(label, self.types);
       let call_e = Expr@compiler/check/checked(at: e.at,
         kind: KCall(name: name, type_args: type_args, args: a.with_extra_amb_args(rs, e.at)));
-      let amb_keys = amb_keys_of(ms, []);
+      let amb_keys = amb_keys_of(ms, empty_vec());
       let keys = args.mut_arg_keys() ++ amb_keys;
-      if keys == [] { AmbRwExpr(stmts: a.stmts, expr: call_e, env: a.env, next: a.next) }
+      if keys.is_empty() { AmbRwExpr(stmts: a.stmts, expr: call_e, env: a.env, next: a.next) }
       else {
         let ret_t = match self.rets.value_of(label) {
           Some(t) => t,
@@ -763,7 +672,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KFn(name, type_args, fn_type, captures) => {
       let c = self.lower_amb_captures(captures, env, next);
-      let rs = runtime_ambs(self.info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), self.types);
+      let rs = self.info.reads.runtime_ambs(name.instance_label@compiler/source(type_args), self.types);
       AmbRwExpr(stmts: c.stmts, expr: Expr@compiler/check/checked(at: e.at,
         kind: KFn(name: name, type_args: type_args, fn_type: fn_type, captures: c.with_extra_amb_captures(rs, e.at, self.types))),
         env: c.env, next: c.next)
@@ -853,11 +762,11 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KRegion(body, kept) => {
       let b = self.lower_amb_block(body, env, next);
-      let changed = diff_keys(self.tracked, env, [b.env]);
-      match changed {
-        Nil() => AmbRwExpr(stmts: empty_vec(), expr: Expr@compiler/check/checked(at: e.at,
+      let changed = diff_keys(self.tracked, env, [b.env].to_vec());
+      match changed.get(0) {
+        None() => AmbRwExpr(stmts: empty_vec(), expr: Expr@compiler/check/checked(at: e.at,
           kind: KRegion(body: b.body, kept: kept)), env: env, next: b.next),
-        Cons(..) => {
+        Some(_) => {
           let tup_ty = kept.handed_back_with(self.key_types(changed));
           let reg_e = Expr@compiler/check/checked(at: e.at, kind: KRegion(body: b.hand_back_changed(kept, tup_ty, changed), kept: tup_ty));
           e.at.extract(reg_e, kept, tup_ty, changed, empty_vec(), env, b.next)
@@ -867,11 +776,11 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     KSwitch(scrutinee, arms, of, made) => {
       let s = self.lower_amb_expr(scrutinee, env, next);
       let a = self.lower_amb_arms_raw(arms, made, s.env, s.next);
-      let changed = diff_keys(self.tracked, s.env, a.arms.map(|one| one.env).to_list());
-      match changed {
-        Nil() => AmbRwExpr(stmts: s.stmts, expr: Expr@compiler/check/checked(at: e.at,
+      let changed = diff_keys(self.tracked, s.env, a.arms.map(|one| one.env));
+      match changed.get(0) {
+        None() => AmbRwExpr(stmts: s.stmts, expr: Expr@compiler/check/checked(at: e.at,
           kind: KSwitch(scrutinee: s.expr, arms: a.arms.map(|one| one.arm), of: of, made: made)), env: s.env, next: a.next),
-        Cons(..) => {
+        Some(_) => {
           let tup_ty = made.handed_back_with(self.key_types(changed));
           let sw_e = Expr@compiler/check/checked(at: e.at, kind: KSwitch(scrutinee: s.expr, arms: pack_arms(a.arms, made, tup_ty, changed), of: of, made: tup_ty));
           e.at.extract(sw_e, made, tup_ty, changed, s.stmts, s.env, a.next)
@@ -891,7 +800,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KTry(operand, shape) => {
       let o = self.lower_amb_expr(operand, env, next);
-      let kept = { let mut updated = shape; updated.kept = pack_keys_fields(self.packed, e.at, restore_shadows(self.packed, self.outside, o.env), empty_vec()).map(|f| f.value); updated.kept_types = self.key_types(self.packed); updated };
+      let kept = { let mut updated = shape; updated.kept = pack_keys_fields(self.packed, e.at, restore_shadows(self.packed, self.outside, o.env), empty_vec()).map(|f| f.value); updated.kept_types = self.key_types(self.packed).to_list(); updated };
       AmbRwExpr(stmts: o.stmts, expr: Expr@compiler/check/checked(at: e.at, kind: KTry(operand: o.expr, shape: kept)),
         env: o.env, next: o.next)
     },
@@ -962,7 +871,7 @@ fn opened_block(self: Expr@compiler/check/checked) -> Block@compiler/check/check
   }
 }
 
-fn pack_arms(arms: Vec[AmbRwArmOne], made: Ty@compiler/source, tup_ty: Ty@compiler/source, keys: List[string]) -> Vec[Arm@compiler/check/checked] {
+fn pack_arms(arms: Vec[AmbRwArmOne], made: Ty@compiler/source, tup_ty: Ty@compiler/source, keys: Vec[string]) -> Vec[Arm@compiler/check/checked] {
   arms.map(|one| {
     let inside = one.arm.body.opened_block();
     let whole = AmbRwExpr(stmts: inside.stmts, expr: inside.result, env: one.env, next: 0);
@@ -1005,13 +914,13 @@ fn lower_amb_block(self: AmbLowerCtx, b: Block@compiler/check/checked, env: Map[
 record AmbTail { ret: Ty@compiler/source, made: Ty@compiler/source }
 
 fn pack_at_end(self: AmbLowerCtx, tail: AmbTail, r: AmbRwExpr) -> AmbRwBlock {
-  let body = if self.packed == [] { Block@compiler/check/checked(stmts: r.stmts, result: r.expr) } else { r.hand_back(tail.ret, tail.made, self.packed, r.env) };
+  let body = if self.packed.is_empty() { Block@compiler/check/checked(stmts: r.stmts, result: r.expr) } else { r.hand_back(tail.ret, tail.made, self.packed, r.env) };
   AmbRwBlock(body: body, env: r.env, next: r.next)
 }
 
 fn hands_back_the_same(self: AmbLowerCtx, name: string, type_args: List[Ty@compiler/source], args: Vec[Expr@compiler/check/checked], tail: AmbTail) -> bool {
   let label = name.instance_label@compiler/source(type_args);
-  let changed = args.mut_arg_keys() ++ amb_keys_of(runtime_ambs(self.info.muts.value_of(label).unwrap_or([]), self.types), []);
+  let changed = args.mut_arg_keys() ++ amb_keys_of(self.info.muts.runtime_ambs(label, self.types), empty_vec());
   changed == self.packed and match self.rets.value_of(label) {
     Some(ret) => ret == tail.ret,
     None() => false
@@ -1044,7 +953,7 @@ fn lower_amb_tail(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     KBlock(body, _) => self.lower_amb_tail_block(body, env, next, tail),
     KCall(name, type_args, args) => if not self.hands_back_the_same(name, type_args, args, tail) { self.pack_at_end(tail, self.lower_amb_expr(e, env, next)) } else {
       let a = self.lower_amb_args(args, env, next);
-      let rs = runtime_ambs(self.info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), self.types);
+      let rs = self.info.reads.runtime_ambs(name.instance_label@compiler/source(type_args), self.types);
       AmbRwBlock(body: Block@compiler/check/checked(stmts: a.stmts, result: Expr@compiler/check/checked(at: e.at,
         kind: KCall(name: name, type_args: type_args, args: a.with_extra_amb_args(rs, e.at)))), env: a.env, next: a.next)
     },
@@ -1060,82 +969,52 @@ fn lower_amb_tail_block(self: AmbLowerCtx, b: Block@compiler/check/checked, env:
   AmbRwBlock(body: Block@compiler/check/checked(stmts: ss.stmts ++ r.body.stmts, result: r.body.result), env: r.env, next: r.next)
 }
 
-fn initial_amb_bound(ambs: List[string], acc: Map[string, string]) -> Map[string, string] {
-  match ambs {
-    Nil() => acc,
-    Cons(head, tail) => initial_amb_bound(tail, acc.with_entry(amb_key(head), amb_param_prefix ++ head))
-  }
+fn initial_amb_bound(ambs: Vec[string]) -> Map[string, string] {
+  ambs.fold(empty_map(), |env, a| env.with_entry(amb_key(a), amb_param_prefix ++ a))
 }
 
-fn amb_param_names(ambs: List[string]) -> List[string] {
-  match ambs {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: amb_param_prefix ++ head, tail: amb_param_names(tail))
-  }
+fn local_muts_set(keys: Vec[string]) -> Map[string, bool] {
+  keys.fold(empty_map(), |set, key| if key.starts_at(amb_key_prefix, 0) { set } else { set.with_entry(key, true) })
 }
 
-fn amb_param_types(ambs: List[string], types: Map[string, Ty@compiler/source]) -> List[Ty@compiler/source] {
-  match ambs {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: types.ambient_type(head), tail: amb_param_types(tail, types))
+fn mut_params(self: Func@compiler/check/checked) -> Vec[MutArgFound] {
+  let types = self.concrete_param_types().to_vec();
+  let mut found = empty_vec();
+  let mut index = 0;
+  for name in self.params {
+    if self.modes.mode_at@compiler/source(index) == ModeMut@compiler/source() { found = found.push(MutArgFound(key: name, type: types.at(index))); }
+    index = index + 1;
   }
-}
-
-fn local_muts_set(keys: List[string], acc: Map[string, bool]) -> Map[string, bool] {
-  match keys {
-    Nil() => acc,
-    Cons(head, tail) =>
-      if head.starts_at(amb_key_prefix, 0) { local_muts_set(tail, acc) }
-      else { local_muts_set(tail, acc.with_entry(head, true)) }
-  }
-}
-
-fn mut_params_from(names: List[string], types: List[Ty@compiler/source], modes: List[ParamMode@compiler/source], index: i64)
-  -> List[MutArgFound] {
-  match names {
-    Nil() => [],
-    Cons(name, rest) => match types {
-      Nil() => [],
-      Cons(type, more) => {
-        let tail = mut_params_from(rest, more, modes, index + 1);
-        if modes.mode_at@compiler/source(index) == ModeMut@compiler/source() { Cons(head: MutArgFound(key: name, type: type), tail: tail) }
-        else { tail }
-      }
-    }
-  }
-}
-
-fn mut_params(self: Func@compiler/check/checked) -> List[MutArgFound] {
-  mut_params_from(self.params, self.concrete_param_types(), self.modes, 0)
+  found
 }
 
 fn lower_amb_funcs(self: AmbLowerCtx, funcs: Vec[Func@compiler/check/checked], next: i64) -> Vec[Func@compiler/check/checked] {
   let mut done: Vec[Func@compiler/check/checked] = vec_with_capacity(funcs.len());
   let mut next_now = next;
   for f in funcs {
-    let rs = runtime_ambs(self.info.reads.value_of(f.name).unwrap_or([]), self.types);
-    let ms = runtime_ambs(self.info.muts.value_of(f.name).unwrap_or([]), self.types);
+    let rs = self.info.reads.runtime_ambs(f.name, self.types);
+    let ms = self.info.muts.runtime_ambs(f.name, self.types);
     let mut_params = f.mut_params();
     let tracked = amb_keys_of(ms, f.body.fold_parts[Expr@compiler/check/checked](mut_params.map(|p| p.key), |s, e| e.mut_keys(self.info, s)));
-    let local_muts = local_muts_set(tracked, empty_map());
+    let local_muts = local_muts_set(tracked);
     let fn_ctx = {
       let mut updated = self;
       updated.tracked = tracked;
       updated.local_muts = local_muts;
-      updated.locals = local_muts.entries().fold(empty_map(), |types, e| types.with_entry(e.key, match mut_params.filter(|p| p.key == e.key) {
-        Cons(found, _) => found.type,
-        Nil() => f.assign_concrete_type(e.key)
+      updated.locals = local_muts.entries().fold(empty_map(), |types, e| types.with_entry(e.key, match mut_params.first_where(|p| p.key == e.key) {
+        Some(found) => found.type,
+        None() => f.assign_concrete_type(e.key)
       }));
-      updated.packed = mut_params.map(|p| p.key) ++ amb_keys_of(ms, []);
+      updated.packed = mut_params.map(|p| p.key) ++ amb_keys_of(ms, empty_vec());
       updated
     };
-    let env0 = f.params.filter(|p| local_muts.contains(p)).fold(initial_amb_bound(rs, empty_map()), |env, p| env.with_entry(p, p));
+    let env0 = f.params.filter(|p| local_muts.contains(p)).fold(initial_amb_bound(rs), |env, p| env.with_entry(p, p));
     let made_ret = f.concrete_ret().handed_back_with(fn_ctx.key_types(fn_ctx.packed));
     let whole = fn_ctx.lower_amb_tail_block(f.body, env0, next_now, AmbTail(ret: f.concrete_ret(), made: made_ret));
     let mut lowered = f;
-    lowered.params = f.params ++ amb_param_names(rs);
-    lowered.param_types = f.param_types ++ amb_param_types(rs, self.types);
-    if fn_ctx.packed != [] { lowered.ret = made_ret; }
+    lowered.params = f.params ++ rs.map(|a| amb_param_prefix ++ a).to_list();
+    lowered.param_types = f.param_types ++ rs.map(|a| self.types.ambient_type(a)).to_list();
+    if not fn_ctx.packed.is_empty() { lowered.ret = made_ret; }
     lowered.body = whole.body;
     done = done.push(lowered);
     next_now = whole.next;
@@ -1143,9 +1022,8 @@ fn lower_amb_funcs(self: AmbLowerCtx, funcs: Vec[Func@compiler/check/checked], n
   done
 }
 
-fn list_capabilities(self: Vec[Func@compiler/check/checked], written: Map[string, Func@compiler/source],
-  types: Map[string, Ty@compiler/source], seeded: Map[string, List[string]]) -> Map[string, List[string]] {
-  self.fold(seeded, |found, f| {
+fn list_capabilities(self: Vec[Func@compiler/check/checked], written: Map[string, Func@compiler/source], types: Map[string, Ty@compiler/source]) -> Map[string, Vec[string]] {
+  self.fold(empty_map(), |found, f| {
     let declared = match written.value_of(f.name) {
       Some(orig) => orig.ambients,
       None() => match written.value_of(f.name.unlabell@compiler/source()) {
@@ -1153,8 +1031,8 @@ fn list_capabilities(self: Vec[Func@compiler/check/checked], written: Map[string
         None() => []
       }
     };
-    let capabilities = declared.filter(|a| is_unit_ambient(a, types));
-    if capabilities.len() == 0 { found } else { found.with_entry(f.name, capabilities) }
+    let capabilities = declared.filter(|a| is_unit_ambient(a, types)).to_vec();
+    if capabilities.is_empty() { found } else { found.with_entry(f.name, capabilities) }
   })
 }
 
@@ -1163,11 +1041,11 @@ pub fn lower_ambients(self: Context@compiler/check/context, prog: Program@compil
   let any_mut = funcs.any(|f| f.modes != []);
   if prog.ambients.len() == 0 and not any_func_has_set(funcs) and not any_mut { funcs.without_loops@compiler/check/loops() }
   else {
-    let types = prog.ambients.ambient_type_table(empty_map());
+    let types = prog.ambients.ambient_type_table();
     let written = prog.funcs.func_table@compiler/check/rounds(empty_map());
     let info = infer_ambients(funcs,
-      AmbInfo(reads: funcs.list_capabilities(written, types, empty_map()), muts: empty_map(), has_syntax: false));
-    let trait_ambs = trait_func_ambients_map(prog.traits, prog.impls, empty_map());
+      AmbInfo(reads: funcs.list_capabilities(written, types), muts: empty_map(), has_syntax: false));
+    let trait_ambs = trait_func_ambients_map(prog.traits, prog.impls);
     verify_tests_first(funcs, written, info, types);
     verify_checked_funcs(funcs, prog, written, trait_ambs, info, types, root);
     let used_by_orig = use_by_orig_table(funcs, info.reads);
@@ -1176,7 +1054,7 @@ pub fn lower_ambients(self: Context@compiler/check/context, prog: Program@compil
     let apart = funcs.without_loops@compiler/check/loops();
     if not info.has_syntax and not any_mut { apart } else {
       let lctx = AmbLowerCtx(info: if apart.len() == funcs.len() { info } else { infer_ambients(apart, info) }, types: types,
-        rets: func_ret_table(apart), tracked: [], local_muts: empty_map(), locals: empty_map(), outside: empty_map(), packed: []);
+        rets: func_ret_table(apart), tracked: empty_vec(), local_muts: empty_map(), locals: empty_map(), outside: empty_map(), packed: empty_vec());
       lctx.lower_amb_funcs(apart, 0)
     }
   }
