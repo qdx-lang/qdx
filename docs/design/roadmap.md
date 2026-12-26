@@ -40,7 +40,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 ## Suggested order
 
 1. **`Vec` everywhere (`S1`, `library.md`).** What `compiler/` builds for itself has moved, and the walks through its other lists are written with `fold`, `map`, `filter`, `any` and `all`, which read a `Vec` too. About 300 places in the checker and the resolver still take the parsed program, the types and names apart as a first item and the rest. In this order, each depends on nothing later:
-   1. **The 300 places and the parser** move to `&[T]` and the pattern `[first, ..rest]`, once. Both are built, read-only for now and without lifetimes, since no value changes.
+   1. **The 300 places** move to `&[T]` and the pattern `[first, ..rest]`, once. Both are built, read-only for now and without lifetimes, since no value changes.
    2. **The collections of step 5** that do not wait for `O1`.
 2. **Ownership and memory (`O1`).** The representation first, which puts records side by side in memory, then the allocator, written modes and lifetimes, which `&[T]` takes too, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `Rc[T]`/`Arc[T]`. Waits for step 1, since a record stored inline would hold the first item of every linked list in it. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Fixed arrays (`A1`), owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`. Records inside a `Vec` come with it.
 3. **The project manifest (`M3`).** Next is `qdx.json`, `src/`, workspaces and the pinned compiler, with `cases/` and `qdx test --cases` (`T4`) in the same step.
