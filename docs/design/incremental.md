@@ -1,10 +1,10 @@
 # Checking each declaration once (`I1`)
 
-Status: proposed 6 December 2026, moved forward 27 December 2026. Checking now costs more than the IR optimiser, which was the condition for it. Parsing once comes first, and keeping results waits for `O1` and `C2`, which change what checking a declaration records.
+Status: proposed 6 December 2026, moved forward 27 December 2026 for the sake of small programs, where parsing and checking are most of the build. Parsing once comes first, and keeping results waits for `O1` and `C2`, which change what checking a declaration records.
 
 ## What changed in December
 
-The compiler built itself in 3.45 s on 5 December and in 9.92 s on 27 December, on the same machine. Its source grew by half. Parsing and checking are about two thirds of the time.
+The compiler built itself in 3.45 s on 5 December and in 9.92 s on 27 December, on the same machine. Its source grew by half and its machine code by 85%, from 1,943 KB to 3,602 KB. The compiler of each date takes nearly the same time for one small program, so it had more to compile and was not slower at everything.
 
 | | 5 December | 23 December | 27 December |
 | --- | ---: | ---: | ---: |
@@ -16,16 +16,18 @@ The compiler built itself in 3.45 s on 5 December and in 9.92 s on 27 December, 
 
 - **Every closure given to `fold` or `map` gets its own copy,** which is what makes those calls fast. `fold_parts`, which walks trees through macros, has 1,064 of them.
 - **One search went through all copies for each call a macro makes.** It is a lookup now, which took 8 to 10% off the build.
+- **Every function value was hashed with all it calls,** also when nothing in the program asks which function a value is. The compiler never asks. Such a program names its function values now, which took another 10% off.
+- **The `unique` pass read the rest of a block again for each value,** so a long function took the square of its length. It notes the last read of each name once now. That made a program of 800 records with derived traits build in half the time, and the compiler itself no faster, since it has few such functions.
+- **After these three the compiler builds itself in 8.0 s.** About a third of that is parsing and checking, and half is the optimiser.
 - **Small programs pay too.** One that prints a number spends 70 ms in parsing and checking.
-- **The slowdown before 23 December is spread** over the optimiser, hashing and names, and has no single cause that was found.
 
 ## Cheaper copies (`I3`)
 
 Fewer copies would make programs slower, so each one has to cost less.
 
 1. Print the number of copies and the time of the build in `tasks -- check`, so that a slowdown is seen when it happens.
-2. Find what the types of a function lead to once for each type. Hashing walks them again for each function, about 3% of the build.
-3. Check whether a copy can take its hash from the generic function and its type arguments, without walking its body.
+2. Build generated programs of growing size there too, since a step that grows faster than the program shows up in them first.
+3. Drop a name from the tables of `unique` after its last read, once `OrderedMap` can remove an entry (`collections.md`). Each branch copies those tables, so one function with 1,600 branches takes more than a gigabyte.
 
 ## What it is for
 
