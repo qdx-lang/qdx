@@ -1,9 +1,9 @@
 union Tpat {
   TpWild(),
   TpVar(name: string),
-  TpCase(of: Itype@compiler/check/context, case_index: i64, case_name: string, total_cases: i64, args: List[Tpat]),
-  TpTuple(of: Itype@compiler/check/context, item_types: List[Itype@compiler/check/context], items: List[Tpat]),
-  TpOr(alts: List[Tpat])
+  TpCase(of: Itype@compiler/check/context, case_index: i64, case_name: string, total_cases: i64, args: Vec[Tpat]),
+  TpTuple(of: Itype@compiler/check/context, item_types: List[Itype@compiler/check/context], items: Vec[Tpat]),
+  TpOr(alts: Vec[Tpat])
 }
 
 fn pat_shown(self: Pattern@compiler/source) -> string {
@@ -28,13 +28,9 @@ fn tpat_shown(self: Tpat) -> string {
   }
 }
 
-fn repeat_tpats(n: i64, p: Tpat) -> List[Tpat] {
-  if n <= 0 { [] } else { Cons(head: p, tail: repeat_tpats(n - 1, p)) }
-}
+fn wilds(count: i64) -> Vec[Tpat] { vec_repeat(TpWild(), count) }
 
-fn repeat_strings(n: i64, s: string) -> List[string] {
-  if n <= 0 { [] } else { Cons(head: s, tail: repeat_strings(n - 1, s)) }
-}
+fn past_first[T](self: Vec[T]) -> Vec[T] { self.slice(1, self.len()) }
 
 fn tuple_items_of(self: Itype@compiler/check/context) -> Option[List[Itype@compiler/check/context]] {
   match self {
@@ -77,36 +73,38 @@ record CheckedTpat {
 }
 
 record CheckedTpats {
-  pats: List[Tpat],
+  pats: Vec[Tpat],
   bindings: BoundPattern,
   state: Solver@compiler/check/context
 }
 
-fn check_tpat_list(self: Context@compiler/check/context, pats: List[Pattern@compiler/source],
-  types: List[Itype@compiler/check/context], bp: BoundPattern, st: Solver@compiler/check/context) -> CheckedTpats {
+fn check_tpat_list(self: Context@compiler/check/context, pats: List[Pattern@compiler/source], types: List[Itype@compiler/check/context], done: CheckedTpats) -> CheckedTpats {
   match pats {
-    Nil() => CheckedTpats(pats: [], bindings: bp, state: st),
+    Nil() => done,
     Cons(head, tail) => match types {
-      Nil() => CheckedTpats(pats: [], bindings: bp, state: st),
+      Nil() => done,
       Cons(t_head, t_tail) => {
-        let one = self.check_tpat(head, t_head, bp, false, st);
-        let rest = self.check_tpat_list(tail, t_tail, one.bindings, one.state);
-        CheckedTpats(pats: Cons(head: one.pat, tail: rest.pats), bindings: rest.bindings, state: rest.state)
+        let one = self.check_tpat(head, t_head, done.bindings, false, done.state);
+        self.check_tpat_list(tail, t_tail, CheckedTpats(pats: done.pats.push(one.pat), bindings: one.bindings, state: one.state))
       }
     }
   }
 }
 
-fn check_or_tpats(self: Context@compiler/check/context, alts: List[Pattern@compiler/source], col_ty: Itype@compiler/check/context,
-  base_bp: BoundPattern, first_shown: string, first_bp: BoundPattern, top_level: bool,
-  st: Solver@compiler/check/context) -> CheckedTpats {
+fn check_or_tpats(self: Context@compiler/check/context, alts: List[Pattern@compiler/source], col_ty: Itype@compiler/check/context, base_bp: BoundPattern, top_level: bool, st: Solver@compiler/check/context) -> CheckedTpats {
   match alts {
-    Nil() => CheckedTpats(pats: [], bindings: first_bp, state: st),
+    Nil() => panic("a pattern has no alternatives"),
     Cons(head, tail) => {
-      let one = self.check_tpat(head, col_ty, base_bp, top_level, st);
-      let next_st = check_same_binders(head.at, first_shown, first_bp, head.pat_shown(), one.bindings, one.state);
-      let rest = self.check_or_tpats(tail, col_ty, base_bp, first_shown, first_bp, top_level, next_st);
-      CheckedTpats(pats: Cons(head: one.pat, tail: rest.pats), bindings: first_bp, state: rest.state)
+      let first = self.check_tpat(head, col_ty, base_bp, top_level, st);
+      let shown = head.pat_shown();
+      let mut pats = [first.pat].to_vec();
+      let mut state = first.state;
+      for alt in tail {
+        let one = self.check_tpat(alt, col_ty, base_bp, top_level, state);
+        state = check_same_binders(alt.at, shown, first.bindings, alt.pat_shown(), one.bindings, one.state);
+        pats = pats.push(one.pat);
+      }
+      CheckedTpats(pats: pats, bindings: first.bindings, state: state)
     }
   }
 }
@@ -139,14 +137,14 @@ fn check_tpat(self: Context@compiler/check/context, p: Pattern@compiler/source, 
             ++ case_name ++ "(..)'")
         } else {
           CheckedTpat(pat: TpCase(of: rt, case_index: found.index, case_name: case_name, total_cases: m.cases.len(),
-            args: repeat_tpats(found.fields.len(), TpWild())), bindings: bp, state: st)
+            args: wilds(found.fields.len())), bindings: bp, state: st)
         }
       } else if args.len() != found.fields.len() {
         fail@compiler/report(p.at, "'" ++ case_name ++ "' has " ++ found.fields.len().to_text()
           ++ " field(s) but the pattern names " ++ args.len().to_text())
       } else {
         let field_types = found.fields.map(|f| f.type);
-        let checked_args = self.check_tpat_list(args, field_types, bp, st);
+        let checked_args = self.check_tpat_list(args, field_types, CheckedTpats(pats: empty_vec(), bindings: bp, state: st));
         CheckedTpat(pat: TpCase(of: rt, case_index: found.index, case_name: case_name, total_cases: m.cases.len(),
           args: checked_args.pats), bindings: checked_args.bindings, state: checked_args.state)
       }
@@ -157,19 +155,15 @@ fn check_tpat(self: Context@compiler/check/context, p: Pattern@compiler/source, 
           fail@compiler/report(p.at, "tuple pattern has " ++ items.len().to_text()
             ++ " item(s) but the tuple has " ++ item_types.len().to_text())
         } else {
-          let checked_items = self.check_tpat_list(items, item_types, bp, st);
+          let checked_items = self.check_tpat_list(items, item_types, CheckedTpats(pats: empty_vec(), bindings: bp, state: st));
           CheckedTpat(pat: TpTuple(of: rt, item_types: item_types, items: checked_items.pats),
             bindings: checked_items.bindings, state: checked_items.state)
         },
       None() => fail@compiler/report(p.at, "tuple pattern cannot match " ++ st.itype_name@compiler/check/func/unify(rt))
     },
-    PkOr(alts) => match alts {
-      Nil() => panic("empty or-pattern"),
-      Cons(head, tail) => {
-        let first = self.check_tpat(head, rt, bp, top_level, st);
-        let rest = self.check_or_tpats(tail, rt, bp, head.pat_shown(), first.bindings, top_level, first.state);
-        CheckedTpat(pat: TpOr(alts: Cons(head: first.pat, tail: rest.pats)), bindings: first.bindings, state: rest.state)
-      }
+    PkOr(alts) => {
+      let checked = self.check_or_tpats(alts, rt, bp, top_level, st);
+      CheckedTpat(pat: TpOr(alts: checked.pats), bindings: checked.bindings, state: checked.state)
     }
   }
 }
@@ -181,120 +175,88 @@ record CheckedRow {
 }
 
 record TypedNestedArmsRes {
-  rows: List[CheckedRow],
-  bodies: List[PExpr@compiler/check/context],
+  rows: Vec[CheckedRow],
+  bodies: Vec[PExpr@compiler/check/context],
   result: Itype@compiler/check/context,
   state: Solver@compiler/check/context
 }
 
-fn check_arm_top_pats(self: Context@compiler/check/context, pats: List[Pattern@compiler/source], scrut_ty: Itype@compiler/check/context,
-  arm_idx: i64, st: Solver@compiler/check/context) -> CheckedTpats {
-  let empty = BoundPattern(names: [], types: empty_ordered_map@std/collections/ordered_map());
-  match pats {
-    Nil() => panic("arm has no patterns"),
-    Cons(head, tail) => {
-      let first = self.check_tpat(head, scrut_ty, empty, true, st);
-      let rest = self.check_or_tpats(tail, scrut_ty, empty, head.pat_shown(), first.bindings, true, first.state);
-      CheckedTpats(pats: Cons(head: first.pat, tail: rest.pats), bindings: first.bindings, state: rest.state)
+fn rows_from_arm(self: Vec[CheckedRow], pats: Vec[Tpat], written: List[Pattern@compiler/source], arm_idx: i64) -> Vec[CheckedRow] {
+  let mut rows = self;
+  let mut next = 0;
+  for p in written { rows = rows.push(CheckedRow(pat: pats.at(next), arm_idx: arm_idx, at: p.at)); next = next + 1; }
+  rows
+}
+
+fn type_nested_arms(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], scrut_ty: Itype@compiler/check/context, arms: List[Arm@compiler/source],
+  expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> TypedNestedArmsRes {
+  let no_names = BoundPattern(names: [], types: empty_ordered_map@std/collections/ordered_map());
+  let mut rows = empty_vec();
+  let mut bodies = empty_vec();
+  let mut result = IvFixed@compiler/check/context(t: TNever@compiler/source());
+  let mut state = st;
+  for arm in arms {
+    let checked = self.check_or_tpats(arm.patterns, scrut_ty, no_names, true, state);
+    let arm_env = env.with_bound_pattern(checked.bindings.names, checked.bindings.types);
+    let before = checked.state.resolve(result);
+    let arm_expected: Option[Itype@compiler/check/context] = match expected {
+      Some(_) => expected,
+      None() => if bodies.is_empty() or before.is_never_itype@compiler/check/func/unify() { None() } else { Some(value: before) }
+    };
+    let body = self.shadow_locals(checked.bindings.names).type_expr(arm_env, arm.body, arm_expected, checked.state);
+    if bodies.is_empty() or body.state.resolve(result).is_never_itype@compiler/check/func/unify() { result = body.type; state = body.state; }
+    else {
+      state = body.state.unify_assign@compiler/check/func/unify(arm.result_place(), arm.result_label(), result, body.type);
+      result = state.resolve(result);
+    }
+    rows = rows.rows_from_arm(checked.pats, arm.patterns, bodies.len());
+    bodies = bodies.push(body.value);
+  }
+  TypedNestedArmsRes(rows: rows, bodies: bodies, result: result, state: state)
+}
+
+fn alternatives(self: Tpat) -> Vec[Tpat] {
+  match self {
+    TpOr(alts) => alts.fold(empty_vec(), |all, a| all.append(a.alternatives())),
+    TpWild() | TpVar(_) | TpCase(..) | TpTuple(..) => [self].to_vec()
+  }
+}
+
+fn fields_in_case(self: Tpat, index: i64, arity: i64) -> Option[Vec[Tpat]] {
+  match self {
+    TpCase(_, own, _, _, args) => if own == index { Some(value: args) } else { None() },
+    TpWild() | TpVar(_) => Some(value: wilds(arity)),
+    TpTuple(..) | TpOr(_) => None()
+  }
+}
+
+fn fields_in_tuple(self: Tpat, arity: i64) -> Option[Vec[Tpat]] {
+  match self {
+    TpTuple(_, _, items) => Some(value: items),
+    TpWild() | TpVar(_) => Some(value: wilds(arity)),
+    TpCase(..) | TpOr(_) => None()
+  }
+}
+
+fn opened_rows(self: Vec[Vec[Tpat]], open: fn(Tpat) -> Option[Vec[Tpat]]) -> Vec[Vec[Tpat]] {
+  let mut opened = empty_vec();
+  for row in self {
+    for first in row.at(0).alternatives() {
+      match open(first) {
+        Some(fields) => { opened = opened.push(fields.append(row.past_first())); },
+        None() => {}
+      }
     }
   }
+  opened
 }
 
-fn rows_from_arm(pats: List[Tpat], raw_pats: List[Pattern@compiler/source], arm_idx: i64) -> List[CheckedRow] {
-  match pats {
-    Nil() => [],
-    Cons(head, tail) => match raw_pats {
-      Nil() => [],
-      Cons(r_head, r_tail) =>
-        Cons(head: CheckedRow(pat: head, arm_idx: arm_idx, at: r_head.at), tail: rows_from_arm(tail, r_tail, arm_idx))
-    }
-  }
-}
+fn specialize_case(self: Vec[Vec[Tpat]], index: i64, arity: i64) -> Vec[Vec[Tpat]] { self.opened_rows(|p| p.fields_in_case(index, arity)) }
 
-fn type_nested_arms(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
-  scrut_ty: Itype@compiler/check/context, arms: List[Arm@compiler/source], arm_idx: i64,
-  has_res: bool, result: Itype@compiler/check/context, expected: Option[Itype@compiler/check/context],
-  st: Solver@compiler/check/context) -> TypedNestedArmsRes {
-  match arms {
-    Nil() => TypedNestedArmsRes(rows: [], bodies: [], result: result, state: st),
-    Cons(head, tail) => {
-      let checked = self.check_arm_top_pats(head.patterns, scrut_ty, arm_idx, st);
-      let arm_env = env.with_bound_pattern(checked.bindings.names, checked.bindings.types);
-      let arm_expected: Option[Itype@compiler/check/context] = match expected {
-        Some(_) => expected,
-        None() =>
-          if not has_res or checked.state.resolve(result).is_never_itype@compiler/check/func/unify() { None() }
-          else { Some(value: checked.state.resolve(result)) }
-      };
-      let body = self.shadow_locals(checked.bindings.names).type_expr(arm_env, head.body, arm_expected, checked.state);
-      let next_state = if not has_res or body.state.resolve(result).is_never_itype@compiler/check/func/unify() { body.state } else {
-        body.state.unify_assign@compiler/check/func/unify(head.result_place(), head.result_label(), result, body.type)
-      };
-      let next_res = if not has_res or body.state.resolve(result).is_never_itype@compiler/check/func/unify() { body.type } else {
-        next_state.resolve(result)
-      };
-      let my_rows = rows_from_arm(checked.pats, head.patterns, arm_idx);
-      let rest = self.type_nested_arms(env, scrut_ty, tail, arm_idx + 1, true, next_res, expected, next_state);
-      TypedNestedArmsRes(rows: my_rows ++ rest.rows, bodies: Cons(head: body.value, tail: rest.bodies),
-        result: rest.result, state: rest.state)
-    }
-  }
-}
+fn specialize_tuple(self: Vec[Vec[Tpat]], arity: i64) -> Vec[Vec[Tpat]] { self.opened_rows(|p| p.fields_in_tuple(arity)) }
 
-fn specialize_case_row(row: List[Tpat], idx: i64, arity: i64) -> List[List[Tpat]] {
-  match row {
-    Nil() => [],
-    Cons(head, tail) => match head {
-      TpCase(_, k, _, _, args) => if k == idx { [args ++ tail] } else { [] },
-      TpWild() | TpVar(_) => [repeat_tpats(arity, TpWild()) ++ tail],
-      TpOr(alts) => alts.fold([], |acc, a| acc ++ specialize_case_row(Cons(head: a, tail: tail), idx, arity)),
-      TpTuple(..) => []
-    }
-  }
-}
-
-fn specialize_case(matrix: List[List[Tpat]], idx: i64, arity: i64) -> List[List[Tpat]] {
-  match matrix {
-    Nil() => [],
-    Cons(head, tail) => specialize_case_row(head, idx, arity) ++ specialize_case(tail, idx, arity)
-  }
-}
-
-fn specialize_tuple_row(row: List[Tpat], arity: i64) -> List[List[Tpat]] {
-  match row {
-    Nil() => [],
-    Cons(head, tail) => match head {
-      TpTuple(_, _, items) => [items ++ tail],
-      TpWild() | TpVar(_) => [repeat_tpats(arity, TpWild()) ++ tail],
-      TpOr(alts) => alts.fold([], |acc, a| acc ++ specialize_tuple_row(Cons(head: a, tail: tail), arity)),
-      TpCase(..) => []
-    }
-  }
-}
-
-fn specialize_tuple(matrix: List[List[Tpat]], arity: i64) -> List[List[Tpat]] {
-  match matrix {
-    Nil() => [],
-    Cons(head, tail) => specialize_tuple_row(head, arity) ++ specialize_tuple(tail, arity)
-  }
-}
-
-fn default_row(row: List[Tpat]) -> List[List[Tpat]] {
-  match row {
-    Nil() => [],
-    Cons(head, tail) => match head {
-      TpWild() | TpVar(_) => [tail],
-      TpOr(alts) => alts.fold([], |acc, a| acc ++ default_row(Cons(head: a, tail: tail))),
-      TpCase(..) | TpTuple(..) => []
-    }
-  }
-}
-
-fn default_matrix(matrix: List[List[Tpat]]) -> List[List[Tpat]] {
-  match matrix {
-    Nil() => [],
-    Cons(head, tail) => default_row(head) ++ default_matrix(tail)
-  }
+fn default_matrix(self: Vec[Vec[Tpat]]) -> Vec[Vec[Tpat]] {
+  self.opened_rows(|p| if p.is_leaf_pat() { Some(value: empty_vec()) } else { None() })
 }
 
 record CaseHeadInfo {
@@ -309,112 +271,84 @@ record HeadSig {
   has_union: bool,
   union_of: Itype@compiler/check/context,
   total_cases: i64,
-  present: List[CaseHeadInfo]
+  present: Vec[CaseHeadInfo]
 }
 
-fn add_case_head(present: List[CaseHeadInfo], idx: i64, arity: i64) -> List[CaseHeadInfo] {
-  if present.any(|c| c.idx == idx) { present } else { Cons(head: CaseHeadInfo(idx: idx, arity: arity), tail: present) }
+fn add_case_head(self: Vec[CaseHeadInfo], idx: i64, arity: i64) -> Vec[CaseHeadInfo] {
+  if self.any(|c| c.idx == idx) { self } else { self.push(CaseHeadInfo(idx: idx, arity: arity)) }
 }
 
 fn collect_head_pat(p: Tpat, sig: HeadSig) -> HeadSig {
   match p {
     TpWild() | TpVar(_) => sig,
     TpCase(of, idx, _, total, args) =>
-      { let mut updated = sig; updated.has_union = true; updated.union_of = of; updated.total_cases = total; updated.present = add_case_head(sig.present, idx, args.len()); updated },
+      { let mut updated = sig; updated.has_union = true; updated.union_of = of; updated.total_cases = total; updated.present = sig.present.add_case_head(idx, args.len()); updated },
     TpTuple(_, item_types, items) =>
       { let mut updated = sig; updated.has_tuple = true; updated.tuple_arity = items.len(); updated.tuple_types = item_types; updated },
     TpOr(alts) => alts.fold(sig, |s, a| collect_head_pat(a, s))
   }
 }
 
-fn collect_head_sig(matrix: List[List[Tpat]], sig: HeadSig) -> HeadSig {
-  match matrix {
-    Nil() => sig,
-    Cons(head, tail) => match head {
-      Nil() => collect_head_sig(tail, sig),
-      Cons(p0, _) => collect_head_sig(tail, collect_head_pat(p0, sig))
-    }
-  }
-}
+fn head_sig(self: Vec[Vec[Tpat]]) -> HeadSig { self.fold(empty_head_sig(), |sig, row| collect_head_pat(row.at(0), sig)) }
 
 fn empty_head_sig() -> HeadSig {
   HeadSig(has_tuple: false, tuple_arity: 0, tuple_types: [], has_union: false,
-    union_of: IvFixed@compiler/check/context(t: TBool@compiler/source()), total_cases: 0, present: [])
+    union_of: IvFixed@compiler/check/context(t: TBool@compiler/source()), total_cases: 0, present: empty_vec())
 }
 
-fn is_useful(matrix: List[List[Tpat]], q: List[Tpat]) -> bool {
-  if matrix.len() == 0 { true }
+fn is_useful(matrix: Vec[Vec[Tpat]], q: Vec[Tpat]) -> bool {
+  if matrix.is_empty() { true }
+  else if q.is_empty() { false }
   else {
-    match q {
-      Nil() => false,
-      Cons(q0, q_rest) => match q0 {
-        TpCase(_, idx, _, _, args) => is_useful(specialize_case(matrix, idx, args.len()), args ++ q_rest),
-        TpTuple(_, _, items) => is_useful(specialize_tuple(matrix, items.len()), items ++ q_rest),
-        TpOr(alts) => alts.any(|a| is_useful(matrix, Cons(head: a, tail: q_rest))),
-        TpWild() | TpVar(_) => {
-          let sig = collect_head_sig(matrix, empty_head_sig());
-          if sig.has_tuple {
-            is_useful(specialize_tuple(matrix, sig.tuple_arity), repeat_tpats(sig.tuple_arity, TpWild()) ++ q_rest)
-          } else if sig.has_union and sig.present.len() == sig.total_cases {
-            sig.present.any(|c| is_useful(specialize_case(matrix, c.idx, c.arity), repeat_tpats(c.arity, TpWild()) ++ q_rest))
-          } else {
-            is_useful(default_matrix(matrix), q_rest)
-          }
+    let rest = q.past_first();
+    match q.at(0) {
+      TpCase(_, idx, _, _, args) => is_useful(matrix.specialize_case(idx, args.len()), args.append(rest)),
+      TpTuple(_, _, items) => is_useful(matrix.specialize_tuple(items.len()), items.append(rest)),
+      TpOr(alts) => alts.any(|a| is_useful(matrix, [a].to_vec().append(rest))),
+      TpWild() | TpVar(_) => {
+        let sig = matrix.head_sig();
+        if sig.has_tuple { is_useful(matrix.specialize_tuple(sig.tuple_arity), wilds(sig.tuple_arity).append(rest)) }
+        else if sig.has_union and sig.present.len() == sig.total_cases {
+          sig.present.any(|c| is_useful(matrix.specialize_case(c.idx, c.arity), wilds(c.arity).append(rest)))
         }
+        else { is_useful(matrix.default_matrix(), rest) }
       }
     }
   }
 }
 
-fn check_redundancy(prev: List[List[Tpat]], rows: List[CheckedRow]) -> i64 {
-  match rows {
-    Nil() => 0,
-    Cons(head, tail) =>
-      if not is_useful(prev, [head.pat]) {
-        fail@compiler/report(head.at, "pattern '" ++ head.pat.tpat_shown() ++ "' is already covered")
-      } else {
-        check_redundancy(prev ++ [[head.pat]], tail)
-      }
+fn check_redundancy(self: Vec[CheckedRow]) -> i64 {
+  let mut before = empty_vec();
+  for row in self {
+    let own = [row.pat].to_vec();
+    if not is_useful(before, own) { fail@compiler/report(row.at, "pattern '" ++ row.pat.tpat_shown() ++ "' is already covered") };
+    before = before.push(own);
   }
+  before.len()
 }
 
-record SplitStrings {
-  first: List[string],
-  rest: List[string]
+fn wrap_first(self: Vec[string], name: string, count: i64) -> Vec[string] {
+  [name ++ "(" ++ self.slice(0, count).join(", ") ++ ")"].to_vec().append(self.slice(count, self.len()))
+}
+test wrap_first_puts_the_fields_of_a_case_under_its_name {
+  ["_", "B()", "_"].to_vec().wrap_first("A", 2) == ["A(_, B())", "_"].to_vec() and ["_"].to_vec().wrap_first("A", 0) == ["A()", "_"].to_vec()
 }
 
-fn split_n_strings(items: List[string], n: i64) -> SplitStrings {
-  if n <= 0 { SplitStrings(first: [], rest: items) }
-  else {
-    match items {
-      Nil() => SplitStrings(first: [], rest: []),
-      Cons(head, tail) => {
-        let s = split_n_strings(tail, n - 1);
-        SplitStrings(first: Cons(head: head, tail: s.first), rest: s.rest)
-      }
-    }
-  }
-}
-
-fn find_missing_in_cases(ctx: Context@compiler/check/context, st: Solver@compiler/check/context,
-  matrix: List[List[Tpat]], cases: List[Icase], idx: i64, rest_types: List[Itype@compiler/check/context]) -> Option[List[string]] {
+fn find_missing_in_cases(ctx: Context@compiler/check/context, st: Solver@compiler/check/context, matrix: Vec[Vec[Tpat]], cases: List[Icase], idx: i64, rest_types: List[Itype@compiler/check/context]) -> Option[Vec[string]] {
   match cases {
     Nil() => None(),
     Cons(head, tail) => {
       let field_types = head.fields.map(|f| f.type);
-      match find_missing(ctx, st, specialize_case(matrix, idx, field_types.len()), field_types ++ rest_types) {
-        Some(w) => {
-          let sp = split_n_strings(w, field_types.len());
-          let shown = head.name.bare_name@compiler/source() ++ "(" ++ sp.first.join(", ") ++ ")";
-          Some(value: Cons(head: shown, tail: sp.rest))
-        },
+      let arity = field_types.len();
+      match find_missing(ctx, st, matrix.specialize_case(idx, arity), field_types ++ rest_types) {
+        Some(w) => Some(value: w.wrap_first(head.name.bare_name@compiler/source(), arity)),
         None() => find_missing_in_cases(ctx, st, matrix, tail, idx + 1, rest_types)
       }
     }
   }
 }
 
-fn first_missing_case(cases: List[Icase], idx: i64, present: List[CaseHeadInfo]) -> Option[Icase] {
+fn first_missing_case(cases: List[Icase], idx: i64, present: Vec[CaseHeadInfo]) -> Option[Icase] {
   match cases {
     Nil() => None(),
     Cons(head, tail) =>
@@ -423,43 +357,24 @@ fn first_missing_case(cases: List[Icase], idx: i64, present: List[CaseHeadInfo])
   }
 }
 
-fn find_missing(ctx: Context@compiler/check/context, st: Solver@compiler/check/context,
-  matrix: List[List[Tpat]], col_types: List[Itype@compiler/check/context]) -> Option[List[string]] {
-  if matrix.len() == 0 {
-    Some(value: col_types.map(|_| "_"))
-  } else {
+fn find_missing(ctx: Context@compiler/check/context, st: Solver@compiler/check/context, matrix: Vec[Vec[Tpat]], col_types: List[Itype@compiler/check/context]) -> Option[Vec[string]] {
+  if matrix.is_empty() { Some(value: vec_repeat("_", col_types.len())) }
+  else {
     match col_types {
       Nil() => None(),
-      Cons(t0, t_rest) => {
-        let sig = collect_head_sig(matrix, empty_head_sig());
+      Cons(_, t_rest) => {
+        let sig = matrix.head_sig();
         if sig.has_tuple {
-          match find_missing(ctx, st, specialize_tuple(matrix, sig.tuple_arity), sig.tuple_types ++ t_rest) {
-            Some(w) => {
-              let sp = split_n_strings(w, sig.tuple_arity);
-              Some(value: Cons(head: "(" ++ sp.first.join(", ") ++ ")", tail: sp.rest))
-            },
-            None() => None()
-          }
-        } else if sig.has_union {
-          let m = ctx.iunion_at(Pos@compiler/source(file: "", line: 0, col: 0), st, sig.union_of);
-          if sig.present.len() == sig.total_cases {
-            find_missing_in_cases(ctx, st, matrix, m.cases, 0, t_rest)
-          } else {
-            match find_missing(ctx, st, default_matrix(matrix), t_rest) {
-              Some(rest_w) => match first_missing_case(m.cases, 0, sig.present) {
-                Some(c) => {
-                  let shown = c.name.bare_name@compiler/source() ++ "(" ++ repeat_strings(c.fields.len(), "_").join(", ") ++ ")";
-                  Some(value: Cons(head: shown, tail: rest_w))
-                },
-                None() => Some(value: Cons(head: "_", tail: rest_w))
-              },
-              None() => None()
-            }
-          }
-        } else {
-          match find_missing(ctx, st, default_matrix(matrix), t_rest) {
-            Some(rest_w) => Some(value: Cons(head: "_", tail: rest_w)),
-            None() => None()
+          find_missing(ctx, st, matrix.specialize_tuple(sig.tuple_arity), sig.tuple_types ++ t_rest).map(|w| w.wrap_first("", sig.tuple_arity))
+        }
+        else {
+          let cases = if sig.has_union { ctx.iunion_at(Pos@compiler/source(file: "", line: 0, col: 0), st, sig.union_of).cases } else { [] };
+          if sig.has_union and sig.present.len() == sig.total_cases { find_missing_in_cases(ctx, st, matrix, cases, 0, t_rest) }
+          else {
+            find_missing(ctx, st, matrix.default_matrix(), t_rest).map(|w| match first_missing_case(cases, 0, sig.present) {
+              Some(c) => vec_repeat("_", c.fields.len()).append(w).wrap_first(c.name.bare_name@compiler/source(), c.fields.len()),
+              None() => ["_"].to_vec().append(w)
+            })
           }
         }
       }
@@ -479,9 +394,9 @@ record DtBind {
 }
 
 record DtRow {
-  pats: List[Tpat],
+  pats: Vec[Tpat],
   arm_idx: i64,
-  binds: List[DtBind]
+  binds: Vec[DtBind]
 }
 
 record DtCompiled {
@@ -490,12 +405,7 @@ record DtCompiled {
   next_id: i64
 }
 
-fn body_at(bodies: List[PExpr@compiler/check/context], idx: i64) -> PExpr@compiler/check/context {
-  match bodies {
-    Nil() => panic("arm index out of range"),
-    Cons(head, tail) => if idx == 0 { head } else { body_at(tail, idx - 1) }
-  }
-}
+
 
 fn is_leaf_pat(self: Tpat) -> bool {
   match self {
@@ -512,194 +422,111 @@ fn pat_has_ctor(self: Tpat) -> bool {
   }
 }
 
-fn pat_at_col(pats: List[Tpat], col: i64) -> Tpat {
-  match pats {
-    Nil() => TpWild(),
-    Cons(head, tail) => if col == 0 { head } else { pat_at_col(tail, col - 1) }
-  }
+fn col_has_ctor(rows: Vec[DtRow], col: i64) -> bool { rows.any(|r| r.pats.at(col).pat_has_ctor()) }
+
+fn pick_split_col(rows: Vec[DtRow], width: i64) -> i64 {
+  let mut col = 0;
+  while col < width and not col_has_ctor(rows, col) { col = col + 1; }
+  if col == width { 0 } else { col }
 }
 
-fn col_has_ctor(rows: List[DtRow], col: i64) -> bool {
-  rows.any(|r| pat_at_col(r.pats, col).pat_has_ctor())
+fn with_first[T](self: Vec[T], at: i64) -> Vec[T] {
+  if at == 0 { self } else { [self.at(at)].to_vec().append(self.slice(0, at)).append(self.slice(at + 1, self.len())) }
+}
+test with_first_moves_one_item_to_the_front_and_keeps_the_rest_in_order {
+  let items = [1, 2, 3, 4].to_vec();
+  items.with_first(2) == [3, 1, 2, 4].to_vec() and items.with_first(0) == items and items.with_first(3) == [4, 1, 2, 3].to_vec()
 }
 
-fn pick_split_col(rows: List[DtRow], col: i64, width: i64) -> i64 {
-  if col >= width { 0 }
-  else if col_has_ctor(rows, col) { col }
-  else { pick_split_col(rows, col + 1, width) }
-}
-
-fn remove_at_tpat(items: List[Tpat], idx: i64) -> List[Tpat] {
-  match items {
-    Nil() => [],
-    Cons(head, tail) => if idx == 0 { tail } else { Cons(head: head, tail: remove_at_tpat(tail, idx - 1)) }
-  }
-}
-
-fn remove_at_col(items: List[DtCol], idx: i64) -> List[DtCol] {
-  match items {
-    Nil() => [],
-    Cons(head, tail) => if idx == 0 { tail } else { Cons(head: head, tail: remove_at_col(tail, idx - 1)) }
-  }
-}
-
-fn col_at(items: List[DtCol], idx: i64) -> DtCol {
-  match items {
-    Nil() => panic("column index out of range"),
-    Cons(head, tail) => if idx == 0 { head } else { col_at(tail, idx - 1) }
-  }
-}
-
-fn move_col_front(cols: List[DtCol], idx: i64) -> List[DtCol] {
-  if idx == 0 { cols } else { Cons(head: col_at(cols, idx), tail: remove_at_col(cols, idx)) }
-}
-
-fn move_pat_front(pats: List[Tpat], idx: i64) -> List[Tpat] {
-  if idx == 0 { pats } else { Cons(head: pat_at_col(pats, idx), tail: remove_at_tpat(pats, idx)) }
-}
-
-fn expand_or_col0_row(row: DtRow) -> List[DtRow] {
-  match row.pats {
-    Nil() => [row],
-    Cons(head, tail) => match head {
-      TpOr(alts) => alts.fold([], |acc, a| acc ++ expand_or_col0_row({ let mut updated = row; updated.pats = Cons(head: a, tail: tail); updated })),
-      TpWild() | TpVar(_) | TpCase(..) | TpTuple(..) => [row]
+fn expand_or_col0(rows: Vec[DtRow]) -> Vec[DtRow] {
+  let mut expanded = empty_vec();
+  for row in rows {
+    for first in row.pats.at(0).alternatives() {
+      expanded = expanded.push({ let mut updated = row; updated.pats = row.pats.with_at(0, first); updated });
     }
   }
+  expanded
 }
 
-fn expand_or_col0(rows: List[DtRow]) -> List[DtRow] {
-  match rows {
-    Nil() => [],
-    Cons(head, tail) => expand_or_col0_row(head) ++ expand_or_col0(tail)
+fn collect_leaf_binds(row: DtRow, cols: Vec[DtCol]) -> Vec[DtBind] {
+  let mut binds = row.binds;
+  let mut col = 0;
+  for p in row.pats {
+    let from = cols.at(col).var_name;
+    match p {
+      TpVar(name) => { if name != from { binds = binds.push(DtBind(name: name, from: from)); } },
+      TpWild() | TpCase(..) | TpTuple(..) | TpOr(_) => {}
+    }
+    col = col + 1;
   }
+  binds
 }
 
-fn collect_leaf_binds(pats: List[Tpat], cols: List[DtCol], acc: List[DtBind]) -> List[DtBind] {
-  match pats {
-    Nil() => acc,
-    Cons(head, tail) => match cols {
-      Nil() => acc,
-      Cons(c_head, c_tail) => match head {
-        TpVar(name) =>
-          if name == c_head.var_name { collect_leaf_binds(tail, c_tail, acc) }
-          else { collect_leaf_binds(tail, c_tail, acc ++ [DtBind(name: name, from: c_head.var_name)]) },
-        TpWild() | TpCase(..) | TpTuple(..) | TpOr(_) => collect_leaf_binds(tail, c_tail, acc)
-      }
+fn plain_var(at: Pos@compiler/source, name: string) -> PExpr@compiler/check/context { PExpr@compiler/check/context(at: at, kind: PeVar@compiler/check/context(name: name)) }
+
+fn bind_stmts(at: Pos@compiler/source, binds: Vec[DtBind]) -> Vec[PStmt@compiler/check/context] {
+  binds.filter(|b| b.name != b.from).map(|b| PsBind@compiler/check/context(name: b.name, value: plain_var(at, b.from)))
+}
+
+fn behind_stmts(self: PExpr@compiler/check/context, at: Pos@compiler/source, stmts: Vec[PStmt@compiler/check/context], made: Itype@compiler/check/context) -> PExpr@compiler/check/context {
+  if stmts.is_empty() { self } else { PExpr@compiler/check/context(at: at, kind: PeBlock@compiler/check/context(body: PBlock@compiler/check/context(stmts: stmts.to_list(), result: self), made: made)) }
+}
+
+fn dt_specialize(rows: Vec[DtRow], scrut_var: string, open: fn(Tpat) -> Option[Vec[Tpat]]) -> Vec[DtRow] {
+  let mut opened = empty_vec();
+  for row in rows {
+    let first = row.pats.at(0);
+    match open(first) {
+      Some(fields) => {
+        let binds = match first {
+          TpVar(name) => row.binds.push(DtBind(name: name, from: scrut_var)),
+          TpWild() | TpCase(..) | TpTuple(..) | TpOr(_) => row.binds
+        };
+        opened = opened.push(DtRow(pats: fields.append(row.pats.past_first()), arm_idx: row.arm_idx, binds: binds));
+      },
+      None() => {}
     }
   }
+  opened
 }
 
-fn bind_stmts(at: Pos@compiler/source, binds: List[DtBind]) -> List[PStmt@compiler/check/context] {
-  match binds {
-    Nil() => [],
-    Cons(head, tail) =>
-      if head.name == head.from { bind_stmts(at, tail) }
-      else {
-        Cons(head: PsBind@compiler/check/context(name: head.name, value: PExpr@compiler/check/context(at: at, kind: PeVar@compiler/check/context(name: head.from))),
-          tail: bind_stmts(at, tail))
-      }
-  }
-}
-
-fn dt_specialize_case(rows: List[DtRow], idx: i64, arity: i64, scrut_var: string) -> List[DtRow] {
-  match rows {
-    Nil() => [],
-    Cons(head, tail) => match head.pats {
-      Nil() => dt_specialize_case(tail, idx, arity, scrut_var),
-      Cons(p0, p_tail) => match p0 {
-        TpCase(_, k, _, _, args) =>
-          if k == idx { Cons(head: { let mut updated = head; updated.pats = args ++ p_tail; updated }, tail: dt_specialize_case(tail, idx, arity, scrut_var)) }
-          else { dt_specialize_case(tail, idx, arity, scrut_var) },
-        TpWild() =>
-          Cons(head: { let mut updated = head; updated.pats = repeat_tpats(arity, TpWild()) ++ p_tail; updated }, tail: dt_specialize_case(tail, idx, arity, scrut_var)),
-        TpVar(name) =>
-          Cons(head: DtRow(pats: repeat_tpats(arity, TpWild()) ++ p_tail, arm_idx: head.arm_idx,
-            binds: head.binds ++ [DtBind(name: name, from: scrut_var)]),
-            tail: dt_specialize_case(tail, idx, arity, scrut_var)),
-        TpTuple(..) | TpOr(_) => dt_specialize_case(tail, idx, arity, scrut_var)
-      }
-    }
-  }
-}
-
-fn dt_specialize_tuple(rows: List[DtRow], arity: i64, scrut_var: string) -> List[DtRow] {
-  match rows {
-    Nil() => [],
-    Cons(head, tail) => match head.pats {
-      Nil() => dt_specialize_tuple(tail, arity, scrut_var),
-      Cons(p0, p_tail) => match p0 {
-        TpTuple(_, _, items) =>
-          Cons(head: { let mut updated = head; updated.pats = items ++ p_tail; updated }, tail: dt_specialize_tuple(tail, arity, scrut_var)),
-        TpWild() =>
-          Cons(head: { let mut updated = head; updated.pats = repeat_tpats(arity, TpWild()) ++ p_tail; updated }, tail: dt_specialize_tuple(tail, arity, scrut_var)),
-        TpVar(name) =>
-          Cons(head: DtRow(pats: repeat_tpats(arity, TpWild()) ++ p_tail, arm_idx: head.arm_idx,
-            binds: head.binds ++ [DtBind(name: name, from: scrut_var)]),
-            tail: dt_specialize_tuple(tail, arity, scrut_var)),
-        TpCase(..) | TpOr(_) => dt_specialize_tuple(tail, arity, scrut_var)
-      }
-    }
-  }
-}
-
-fn col_all_wild(rows: List[DtRow], col: i64) -> bool {
-  rows.all(|r| match pat_at_col(r.pats, col) {
+fn col_all_wild(rows: Vec[DtRow], col: i64) -> bool {
+  rows.all(|r| match r.pats.at(col) {
     TpWild() => true,
     TpVar(_) | TpCase(..) | TpTuple(..) | TpOr(_) => false
   })
 }
 
-fn col_single_var_name_loop(rows: List[DtRow], col: i64, found: Option[string]) -> Option[string] {
-  match rows {
-    Nil() => found,
-    Cons(head, tail) => match pat_at_col(head.pats, col) {
-      TpWild() => col_single_var_name_loop(tail, col, found),
-      TpVar(name) => match found {
-        None() => col_single_var_name_loop(tail, col, Some(value: name)),
-        Some(prev) => if prev == name { col_single_var_name_loop(tail, col, found) } else { None() }
-      },
-      TpCase(..) | TpTuple(..) | TpOr(_) => None()
-    }
+fn own_name(self: Tpat) -> Vec[string] {
+  match self {
+    TpVar(name) => [name].to_vec(),
+    TpWild() | TpCase(..) | TpTuple(..) | TpOr(_) => empty_vec()
   }
 }
 
-fn col_single_var_name(rows: List[DtRow], col: i64) -> Option[string] {
-  col_single_var_name_loop(rows, col, None())
+fn col_single_var_name(rows: Vec[DtRow], col: i64) -> Option[string] {
+  let names = rows.fold(empty_vec(), |all, r| all.append(r.pats.at(col).own_name()));
+  if not names.is_empty() and names.all(|n| n == names.at(0)) and rows.all(|r| r.pats.at(col).is_leaf_pat()) { Some(value: names.at(0)) }
+  else { None() }
 }
 
-record FieldBindersRes {
-  binders: List[string],
-  cols: List[DtCol],
-  next_id: i64
-}
+record FieldCols { cols: Vec[DtCol], next_id: i64 }
 
-fn make_field_binders(rows: List[DtRow], field_types: List[Itype@compiler/check/context], col_idx: i64,
-  used_names: List[string], next_id: i64) -> FieldBindersRes {
-  match field_types {
-    Nil() => FieldBindersRes(binders: [], cols: [], next_id: next_id),
-    Cons(t_head, t_tail) => {
-      if col_all_wild(rows, col_idx) {
-        let rest = make_field_binders(rows, t_tail, col_idx + 1, used_names, next_id);
-        FieldBindersRes(
-          binders: Cons(head: ignored_field@compiler/source, tail: rest.binders),
-          cols: Cons(head: DtCol(var_name: ignored_field@compiler/source, direct: None(), col_ty: t_head), tail: rest.cols),
-          next_id: rest.next_id)
-      } else {
-        let chosen_and_id = match col_single_var_name(rows, col_idx) {
-          Some(v) =>
-            if not used_names.contains(v) { (v, next_id) }
-            else { ("%pat" ++ next_id.to_text(), next_id + 1) },
-          None() => ("%pat" ++ next_id.to_text(), next_id + 1)
-        };
-        let rest = make_field_binders(rows, t_tail, col_idx + 1, Cons(head: chosen_and_id.0, tail: used_names), chosen_and_id.1);
-        FieldBindersRes(
-          binders: Cons(head: chosen_and_id.0, tail: rest.binders),
-          cols: Cons(head: DtCol(var_name: chosen_and_id.0, direct: None(), col_ty: t_head), tail: rest.cols),
-          next_id: rest.next_id)
-      }
+fn make_field_cols(rows: Vec[DtRow], field_types: List[Itype@compiler/check/context], live: Vec[string], next_id: i64) -> FieldCols {
+  let mut cols = empty_vec();
+  let mut used = live;
+  let mut next = next_id;
+  for type in field_types {
+    let col = cols.len();
+    let own = col_single_var_name(rows, col).unwrap_or("");
+    let name = if col_all_wild(rows, col) { ignored_field@compiler/source } else if own != "" and not used.contains(own) { own } else { "%pat" ++ next.to_text() };
+    if name != ignored_field@compiler/source {
+      if name != own { next = next + 1; }
+      used = used.push(name);
     }
+    cols = cols.push(DtCol(var_name: name, direct: None(), col_ty: type));
   }
+  FieldCols(cols: cols, next_id: next)
 }
 
 record DtCaseBranch {
@@ -708,326 +535,155 @@ record DtCaseBranch {
   leaf_arm: Option[i64]
 }
 
-fn merge_leaf_arm(arms: List[PArm@compiler/check/context], leaf_tags: List[Option[i64]],
-  target_arm: i64, cm: CaseMatch@compiler/check/checked) -> List[PArm@compiler/check/context] {
-  match arms {
-    Nil() => [],
-    Cons(head, tail) => match leaf_tags {
-      Nil() => arms,
-      Cons(tag, tag_tail) => match tag {
-        Some(id) =>
-          if id == target_arm {
-            Cons(head: PArm@compiler/check/context(cases: head.cases.push(cm), body: head.body), tail: tail)
-          } else {
-            Cons(head: head, tail: merge_leaf_arm(tail, tag_tail, target_arm, cm))
-          },
-        None() => Cons(head: head, tail: merge_leaf_arm(tail, tag_tail, target_arm, cm))
+fn merge_branches(branches: Vec[DtCaseBranch]) -> Vec[PArm@compiler/check/context] {
+  let mut arms = empty_vec();
+  let mut leaves = empty_vec();
+  for b in branches {
+    let same = if b.leaf_arm == None() { None() } else { leaves.index_of(b.leaf_arm) };
+    match same {
+      Some(at) => {
+        let arm = arms.at(at);
+        arms = arms.with_at(at, PArm@compiler/check/context(cases: arm.cases.push(b.cm), body: arm.body));
+      },
+      None() => {
+        arms = arms.push(PArm@compiler/check/context(cases: [b.cm].to_vec(), body: b.body));
+        leaves = leaves.push(b.leaf_arm);
       }
     }
   }
+  arms
 }
 
-fn has_leaf_tag(tags: List[Option[i64]], target: i64) -> bool {
-  tags.any(|t| match t {
-    Some(id) => id == target,
-    None() => false
-  })
-}
-
-record MergedArmsAcc {
-  arms: List[PArm@compiler/check/context],
-  tags: List[Option[i64]]
-}
-
-fn merge_branches(branches: List[DtCaseBranch], acc: MergedArmsAcc) -> List[PArm@compiler/check/context] {
-  match branches {
-    Nil() => acc.arms,
-    Cons(head, tail) => match head.leaf_arm {
-      Some(arm_id) =>
-        if has_leaf_tag(acc.tags, arm_id) {
-          merge_branches(tail, { let mut updated = acc; updated.arms = merge_leaf_arm(acc.arms, acc.tags, arm_id, head.cm); updated })
-        } else {
-          merge_branches(tail, MergedArmsAcc(
-            arms: acc.arms ++ [PArm@compiler/check/context(cases: [head.cm].to_vec(), body: head.body)],
-            tags: acc.tags ++ [Some(value: arm_id)]))
-        },
-      None() =>
-        merge_branches(tail, MergedArmsAcc(
-          arms: acc.arms ++ [PArm@compiler/check/context(cases: [head.cm].to_vec(), body: head.body)],
-          tags: acc.tags ++ [None()]))
-    }
-  }
+fn live_dt_names(cols: Vec[DtCol], rows: Vec[DtRow]) -> Vec[string] {
+  rows.fold(cols.map(|c| c.var_name), |names, r| r.binds.fold(names, |all, b| all.push(b.from)))
 }
 
 record CompiledBranchesRes {
-  branches: List[DtCaseBranch],
+  branches: Vec[DtCaseBranch],
   next_id: i64
 }
 
-fn live_dt_names(cols: List[DtCol], rows: List[DtRow]) -> List[string] {
-  cols.map(|c| c.var_name) ++ rows.fold([], |acc, r| acc ++ r.binds.map(|b| b.from))
-}
-
-fn compile_union_cases(ctx: Context@compiler/check/context, st: Solver@compiler/check/context, at: Pos@compiler/source,
-  res_ty: Itype@compiler/check/context, scrut_var: string, rest_cols: List[DtCol], rows: List[DtRow],
-  cases: List[Icase], case_idx: i64, bodies: List[PExpr@compiler/check/context], next_id: i64) -> CompiledBranchesRes {
-  match cases {
-    Nil() => CompiledBranchesRes(branches: [], next_id: next_id),
-    Cons(head, tail) => {
-      let field_types = head.fields.map(|f| f.type);
-      let sub_rows = dt_specialize_case(rows, case_idx, field_types.len(), scrut_var);
-      let fb = make_field_binders(sub_rows, field_types, 0, live_dt_names(rest_cols, sub_rows), next_id);
-      let sub = compile_dt(ctx, st, at, res_ty, fb.cols ++ rest_cols, sub_rows, bodies, fb.next_id);
-      let branch = DtCaseBranch(
-        cm: CaseMatch@compiler/check/checked(case_index: case_idx, binders: fb.binders),
-        body: sub.expr, leaf_arm: sub.leaf_arm);
-      let rest = compile_union_cases(ctx, st, at, res_ty, scrut_var, rest_cols, rows, tail, case_idx + 1, bodies, sub.next_id);
-      CompiledBranchesRes(branches: Cons(head: branch, tail: rest.branches), next_id: rest.next_id)
-    }
+fn compile_union_cases(ctx: Context@compiler/check/context, st: Solver@compiler/check/context, at: Pos@compiler/source, res_ty: Itype@compiler/check/context, scrut_var: string, rest_cols: Vec[DtCol], rows: Vec[DtRow],
+  cases: List[Icase], bodies: Vec[PExpr@compiler/check/context], next_id: i64) -> CompiledBranchesRes {
+  let mut branches = empty_vec();
+  let mut next = next_id;
+  for c in cases {
+    let index = branches.len();
+    let field_types = c.fields.map(|f| f.type);
+    let sub_rows = dt_specialize(rows, scrut_var, |p| p.fields_in_case(index, c.fields.len()));
+    let fields = make_field_cols(sub_rows, field_types, live_dt_names(rest_cols, sub_rows), next);
+    let sub = compile_dt(ctx, st, at, res_ty, fields.cols.append(rest_cols), sub_rows, bodies, fields.next_id);
+    let binders = fields.cols.map(|f| f.var_name).to_list();
+    branches = branches.push(DtCaseBranch(cm: CaseMatch@compiler/check/checked(case_index: index, binders: binders), body: sub.expr, leaf_arm: sub.leaf_arm));
+    next = sub.next_id;
   }
+  CompiledBranchesRes(branches: branches, next_id: next)
 }
 
-record TupleProjRes {
-  stmts: List[PStmt@compiler/check/context],
-  cols: List[DtCol],
-  next_id: i64
-}
-
-fn project_tuple_cols(at: Pos@compiler/source, tup_var: string, tup_ty: Itype@compiler/check/context,
-  item_types: List[Itype@compiler/check/context], sub_rows: List[DtRow], idx: i64,
-  used_names: List[string], next_id: i64) -> TupleProjRes {
-  match item_types {
-    Nil() => TupleProjRes(stmts: [], cols: [], next_id: next_id),
-    Cons(t_head, t_tail) => {
-      if col_all_wild(sub_rows, idx) {
-        let rest = project_tuple_cols(at, tup_var, tup_ty, t_tail, sub_rows, idx + 1, used_names, next_id);
-        TupleProjRes(stmts: rest.stmts,
-          cols: Cons(head: DtCol(var_name: ignored_field@compiler/source, direct: None(), col_ty: t_head), tail: rest.cols),
-          next_id: rest.next_id)
-      } else {
-        let chosen_and_id = match col_single_var_name(sub_rows, idx) {
-          Some(v) =>
-            if not used_names.contains(v) { (v, next_id) }
-            else { ("%pat" ++ next_id.to_text(), next_id + 1) },
-          None() => ("%pat" ++ next_id.to_text(), next_id + 1)
-        };
-        let get_expr = PExpr@compiler/check/context(at: at,
-          kind: PeGet@compiler/check/context(target: PExpr@compiler/check/context(at: at, kind: PeVar@compiler/check/context(name: tup_var)),
-            index: idx, of: tup_ty));
-        let rest = project_tuple_cols(at, tup_var, tup_ty, t_tail, sub_rows, idx + 1, Cons(head: chosen_and_id.0, tail: used_names), chosen_and_id.1);
-        TupleProjRes(
-          stmts: Cons(head: PsBind@compiler/check/context(name: chosen_and_id.0, value: get_expr), tail: rest.stmts),
-          cols: Cons(head: DtCol(var_name: chosen_and_id.0, direct: None(), col_ty: t_head), tail: rest.cols),
-          next_id: rest.next_id)
-      }
+fn project_tuple_cols(at: Pos@compiler/source, tup_var: string, tup_ty: Itype@compiler/check/context, cols: Vec[DtCol]) -> Vec[PStmt@compiler/check/context] {
+  let mut stmts = empty_vec();
+  let mut index = 0;
+  for c in cols {
+    if c.var_name != ignored_field@compiler/source {
+      stmts = stmts.push(PsBind@compiler/check/context(name: c.var_name, value: PExpr@compiler/check/context(at: at,
+        kind: PeGet@compiler/check/context(target: plain_var(at, tup_var), index: index, of: tup_ty))));
     }
+    index = index + 1;
   }
+  stmts
 }
 
-fn col0_is_bound(rows: List[DtRow]) -> bool {
-  rows.any(|r| match r.pats {
-    Nil() => false,
-    Cons(p0, _) => match p0 {
-      TpVar(_) => true,
-      TpWild() | TpCase(..) | TpTuple(..) | TpOr(_) => false
-    }
+fn col0_is_bound(rows: Vec[DtRow]) -> bool {
+  rows.any(|r| match r.pats.at(0) {
+    TpVar(_) => true,
+    TpWild() | TpCase(..) | TpTuple(..) | TpOr(_) => false
   })
 }
 
-fn compile_dt(ctx: Context@compiler/check/context, st: Solver@compiler/check/context, at: Pos@compiler/source,
-  res_ty: Itype@compiler/check/context, cols: List[DtCol], rows: List[DtRow],
-  bodies: List[PExpr@compiler/check/context], next_id: i64) -> DtCompiled {
-  match rows {
-    Nil() => panic("non-exhaustive decision tree reached empty rows"),
-    Cons(r0, _) => {
-      if r0.pats.all(|p| p.is_leaf_pat()) {
-        let all_binds = collect_leaf_binds(r0.pats, cols, r0.binds);
-        let stmts = bind_stmts(at, all_binds);
-        let body = body_at(bodies, r0.arm_idx);
-        if stmts.len() == 0 {
-          DtCompiled(expr: body, leaf_arm: Some(value: r0.arm_idx), next_id: next_id)
-        } else {
-          DtCompiled(
-            expr: PExpr@compiler/check/context(at: at, kind: PeBlock@compiler/check/context(
-              body: PBlock@compiler/check/context(stmts: stmts, result: body), made: res_ty)),
-            leaf_arm: None(), next_id: next_id)
-        }
-      } else {
-        let split_idx = pick_split_col(rows, 0, cols.len());
-        let cols_now = move_col_front(cols, split_idx);
-        let rows_moved = rows.map(|r| { let mut updated = r; updated.pats = move_pat_front(r.pats, split_idx); updated });
-        let rows_now = expand_or_col0(rows_moved);
-        match cols_now {
-          Nil() => panic("decision tree has no columns"),
-          Cons(c0, rest_cols) => {
-            let rt = st.resolve(c0.col_ty);
-            match rt.tuple_items_of() {
-              Some(item_types) => {
-                let tup_and_stmt = match c0.direct {
-                  Some(expr) => {
-                    let tmp = "%pat" ++ next_id.to_text();
-                    (tmp, [PsBind@compiler/check/context(name: tmp, value: expr)], next_id + 1)
-                  },
-                  None() => (c0.var_name, [], next_id)
-                };
-                let sub_rows = dt_specialize_tuple(rows_now, item_types.len(), tup_and_stmt.0);
-                let proj = project_tuple_cols(at, tup_and_stmt.0, rt, item_types, sub_rows, 0, live_dt_names(rest_cols, sub_rows), tup_and_stmt.2);
-                let sub = compile_dt(ctx, st, at, res_ty, proj.cols ++ rest_cols, sub_rows, bodies, proj.next_id);
-                let all_stmts = tup_and_stmt.1 ++ proj.stmts;
-                if all_stmts.len() == 0 { sub } else {
-                  DtCompiled(
-                    expr: PExpr@compiler/check/context(at: at, kind: PeBlock@compiler/check/context(
-                      body: PBlock@compiler/check/context(stmts: all_stmts, result: sub.expr), made: res_ty)),
-                    leaf_arm: None(), next_id: sub.next_id)
-                }
-              },
-              None() => {
-                let m = ctx.iunion_at(at, st, rt);
-                let need_bind = match c0.direct {
-                  Some(_) => col0_is_bound(rows_now),
-                  None() => false
-                };
-                let scrut_info = if need_bind {
-                  let tmp = "%pat" ++ next_id.to_text();
-                  let expr = match c0.direct {
-                    Some(v) => v,
-                    None() => PExpr@compiler/check/context(at: at, kind: PeVar@compiler/check/context(name: c0.var_name))
-                  };
-                  (tmp, PExpr@compiler/check/context(at: at, kind: PeVar@compiler/check/context(name: tmp)),
-                    [PsBind@compiler/check/context(name: tmp, value: expr)], next_id + 1)
-                } else {
-                  let expr = match c0.direct {
-                    Some(v) => v,
-                    None() => PExpr@compiler/check/context(at: at, kind: PeVar@compiler/check/context(name: c0.var_name))
-                  };
-                  (c0.var_name, expr, [], next_id)
-                };
-                let compiled = compile_union_cases(ctx, st, at, res_ty, scrut_info.0, rest_cols, rows_now, m.cases, 0, bodies, scrut_info.3);
-                let merged = merge_branches(compiled.branches, MergedArmsAcc(arms: [], tags: []));
-                let sw = PExpr@compiler/check/context(at: at, kind: PeSwitch@compiler/check/context(
-                  scrutinee: scrut_info.1, arms: merged, of: rt, made: res_ty));
-                if scrut_info.2.len() == 0 {
-                  DtCompiled(expr: sw, leaf_arm: None(), next_id: compiled.next_id)
-                } else {
-                  DtCompiled(
-                    expr: PExpr@compiler/check/context(at: at, kind: PeBlock@compiler/check/context(
-                      body: PBlock@compiler/check/context(stmts: scrut_info.2, result: sw), made: res_ty)),
-                    leaf_arm: None(), next_id: compiled.next_id)
-                }
-              }
-            }
-          }
-        }
+fn compile_dt(ctx: Context@compiler/check/context, st: Solver@compiler/check/context, at: Pos@compiler/source, res_ty: Itype@compiler/check/context, cols: Vec[DtCol], rows: Vec[DtRow],
+  bodies: Vec[PExpr@compiler/check/context], next_id: i64) -> DtCompiled {
+  if rows.is_empty() { panic("a match that covers every case has none left for a value") };
+  let r0 = rows.at(0);
+  if r0.pats.all(|p| p.is_leaf_pat()) {
+    let stmts = bind_stmts(at, collect_leaf_binds(r0, cols));
+    let leaf_arm = if stmts.is_empty() { Some(value: r0.arm_idx) } else { None() };
+    DtCompiled(expr: bodies.at(r0.arm_idx).behind_stmts(at, stmts, res_ty), leaf_arm: leaf_arm, next_id: next_id)
+  } else {
+    let split_idx = pick_split_col(rows, cols.len());
+    let c0 = cols.at(split_idx);
+    let rest_cols = cols.with_first(split_idx).past_first();
+    let rows_now = expand_or_col0(rows.map(|r| { let mut updated = r; updated.pats = r.pats.with_first(split_idx); updated }));
+    let rt = st.resolve(c0.col_ty);
+    let tuple = rt.tuple_items_of();
+    let needs_name = c0.direct.map(|_| tuple.map(|_| true).unwrap_or(col0_is_bound(rows_now))).unwrap_or(false);
+    let var = if needs_name { "%pat" ++ next_id.to_text() } else { c0.var_name };
+    let value = c0.direct.unwrap_or(plain_var(at, c0.var_name));
+    let named = if needs_name { [PsBind@compiler/check/context(name: var, value: value)].to_vec() } else { empty_vec() };
+    let first_id = if needs_name { next_id + 1 } else { next_id };
+    match tuple {
+      Some(item_types) => {
+        let sub_rows = dt_specialize(rows_now, var, |p| p.fields_in_tuple(item_types.len()));
+        let fields = make_field_cols(sub_rows, item_types, live_dt_names(rest_cols, sub_rows), first_id);
+        let sub = compile_dt(ctx, st, at, res_ty, fields.cols.append(rest_cols), sub_rows, bodies, fields.next_id);
+        let stmts = named.append(project_tuple_cols(at, var, rt, fields.cols));
+        if stmts.is_empty() { sub } else { DtCompiled(expr: sub.expr.behind_stmts(at, stmts, res_ty), leaf_arm: None(), next_id: sub.next_id) }
+      },
+      None() => {
+        let cases = ctx.iunion_at(at, st, rt).cases;
+        let compiled = compile_union_cases(ctx, st, at, res_ty, var, rest_cols, rows_now, cases, bodies, first_id);
+        let scrutinee = if needs_name { plain_var(at, var) } else { value };
+        let switch = PExpr@compiler/check/context(at: at, kind: PeSwitch@compiler/check/context(
+          scrutinee: scrutinee, arms: merge_branches(compiled.branches).to_list(), of: rt, made: res_ty));
+        DtCompiled(expr: switch.behind_stmts(at, named, res_ty), leaf_arm: None(), next_id: compiled.next_id)
       }
     }
   }
+}
+
+fn check_covers(self: Context@compiler/check/context, at: Pos@compiler/source, matched: Itype@compiler/check/context, arms: TypedNestedArmsRes) -> i64 {
+  arms.rows.check_redundancy();
+  match find_missing(self, arms.state, arms.rows.map(|r| [r.pat].to_vec()), [matched]) {
+    Some(w) => fail@compiler/report(at, "match on '" ++ arms.state.itype_name@compiler/check/func/unify(matched) ++ "' is missing: " ++ w.at(0)),
+    None() => arms.rows.len()
+  }
+}
+
+fn start_rows(self: Vec[CheckedRow]) -> Vec[DtRow] {
+  self.map(|r| DtRow(pats: [r.pat].to_vec(), arm_idx: r.arm_idx, binds: empty_vec()))
 }
 
 fn finish_nested_match(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
-  e: Expr@compiler/source, scrutinee: Expr@compiler/source, s: Typed@compiler/check/context, rt: Itype@compiler/check/context,
+  e: Expr@compiler/source, s: Typed@compiler/check/context, rt: Itype@compiler/check/context,
   arms: List[Arm@compiler/source], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
-  let dummy = IvFixed@compiler/check/context(t: TNever@compiler/source());
-  let typed_arms = self.type_nested_arms(env, rt, arms, 0, false, dummy, expected, st);
+  let typed_arms = self.type_nested_arms(env, rt, arms, expected, st);
   let made = typed_arms.state.resolve(typed_arms.result);
-  check_redundancy([], typed_arms.rows);
-  let matrix = typed_arms.rows.map(|r| [r.pat]);
-  match find_missing(self, typed_arms.state, matrix, [rt]) {
-    Some(w) => {
-      let shown = match w { Nil() => "_", Cons(h, _) => h };
-      fail@compiler/report(e.at, "match on '" ++ typed_arms.state.itype_name@compiler/check/func/unify(rt) ++ "' is missing: " ++ shown)
-    },
-    None() => {
-      let col0 = match s.value.kind.plain_var_name() {
-        Some(v) => DtCol(var_name: v, direct: None(), col_ty: rt),
-        None() => DtCol(var_name: "", direct: Some(value: s.value), col_ty: rt)
-      };
-      let dt_rows = typed_arms.rows.map(|r| DtRow(pats: [r.pat], arm_idx: r.arm_idx, binds: []));
-      let compiled = compile_dt(self, typed_arms.state, e.at, made, [col0], dt_rows, typed_arms.bodies, 0);
-      Typed@compiler/check/context(type: made, value: compiled.expr, state: typed_arms.state)
-    }
-  }
+  self.check_covers(e.at, rt, typed_arms);
+  let col0 = match s.value.kind.plain_var_name() {
+    Some(v) => DtCol(var_name: v, direct: None(), col_ty: rt),
+    None() => DtCol(var_name: "", direct: Some(value: s.value), col_ty: rt)
+  };
+  let compiled = compile_dt(self, typed_arms.state, e.at, made, [col0].to_vec(), typed_arms.rows.start_rows(), typed_arms.bodies, 0);
+  Typed@compiler/check/context(type: made, value: compiled.expr, state: typed_arms.state)
 }
 
-record TupleItemsTyped {
-  values: List[PExpr@compiler/check/context],
-  types: List[Itype@compiler/check/context],
-  state: Solver@compiler/check/context
-}
-
-fn type_tuple_scrutinees(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
-  items: List[Expr@compiler/source], st: Solver@compiler/check/context) -> TupleItemsTyped {
-  match items {
-    Nil() => TupleItemsTyped(values: [], types: [], state: st),
-    Cons(head, tail) => {
-      let one = self.type_expr(env, head, None(), st);
-      let rest = self.type_tuple_scrutinees(env, tail, one.state);
-      TupleItemsTyped(values: Cons(head: one.value, tail: rest.values),
-        types: Cons(head: one.type, tail: rest.types), state: rest.state)
-    }
-  }
-}
-
-record TupleColsRes {
-  stmts: List[PStmt@compiler/check/context],
-  cols: List[DtCol],
-  next_id: i64
-}
-
-fn make_tuple_scrut_cols(at: Pos@compiler/source, values: List[PExpr@compiler/check/context],
-  types: List[Itype@compiler/check/context], next_id: i64) -> TupleColsRes {
-  match values {
-    Nil() => TupleColsRes(stmts: [], cols: [], next_id: next_id),
-    Cons(v_head, v_tail) => match types {
-      Nil() => TupleColsRes(stmts: [], cols: [], next_id: next_id),
-      Cons(t_head, t_tail) => match v_head.kind.plain_var_name() {
-        Some(v) => {
-          let rest = make_tuple_scrut_cols(at, v_tail, t_tail, next_id);
-          TupleColsRes(stmts: rest.stmts,
-            cols: Cons(head: DtCol(var_name: v, direct: None(), col_ty: t_head), tail: rest.cols),
-            next_id: rest.next_id)
-        },
-        None() => {
-          let tmp = "%pat" ++ next_id.to_text();
-          let rest = make_tuple_scrut_cols(at, v_tail, t_tail, next_id + 1);
-          TupleColsRes(
-            stmts: Cons(head: PsBind@compiler/check/context(name: tmp, value: v_head), tail: rest.stmts),
-            cols: Cons(head: DtCol(var_name: tmp, direct: None(), col_ty: t_head), tail: rest.cols),
-            next_id: rest.next_id)
-        }
-      }
-    }
-  }
-}
-
-fn unwrap_tuple_rows(rows: List[CheckedRow], arity: i64) -> List[DtRow] {
-  rows.map(|r| DtRow(pats: [r.pat], arm_idx: r.arm_idx, binds: []))
-}
-
-fn type_tuple_match(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
-  e: Expr@compiler/source, scrutinee: Expr@compiler/source, items: List[Expr@compiler/source],
+fn type_tuple_match(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source, items: List[Expr@compiler/source],
   arms: List[Arm@compiler/source], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
-  let ts = self.type_tuple_scrutinees(env, items, st);
-  let rt = IvTuple@compiler/check/context(items: ts.types);
-  let dummy = IvFixed@compiler/check/context(t: TNever@compiler/source());
-  let typed_arms = self.type_nested_arms(env, rt, arms, 0, false, dummy, expected, ts.state);
-  let made = typed_arms.state.resolve(typed_arms.result);
-  check_redundancy([], typed_arms.rows);
-  let matrix = typed_arms.rows.map(|r| [r.pat]);
-  match find_missing(self, typed_arms.state, matrix, [rt]) {
-    Some(w) => {
-      let shown = match w { Nil() => "_", Cons(h, _) => h };
-      fail@compiler/report(e.at, "match on '" ++ typed_arms.state.itype_name@compiler/check/func/unify(rt) ++ "' is missing: " ++ shown)
-    },
-    None() => {
-      let built = make_tuple_scrut_cols(e.at, ts.values, ts.types, 0);
-      let raw_rows = expand_or_col0(unwrap_tuple_rows(typed_arms.rows, items.len()));
-      let dt_rows = dt_specialize_tuple(raw_rows, items.len(), "");
-      let compiled = compile_dt(self, typed_arms.state, e.at, made, built.cols, dt_rows, typed_arms.bodies, built.next_id);
-      let final_expr = if built.stmts.len() == 0 { compiled.expr } else {
-        PExpr@compiler/check/context(at: e.at, kind: PeBlock@compiler/check/context(
-          body: PBlock@compiler/check/context(stmts: built.stmts, result: compiled.expr), made: made))
-      };
-      Typed@compiler/check/context(type: made, value: final_expr, state: typed_arms.state)
-    }
+  let mut state = st;
+  let mut stmts = empty_vec();
+  let mut cols = empty_vec();
+  for item in items {
+    let one = self.type_expr(env, item, None(), state);
+    state = one.state;
+    let name = one.value.kind.plain_var_name().unwrap_or("%pat" ++ stmts.len().to_text());
+    if one.value.kind.plain_var_name() == None() { stmts = stmts.push(PsBind@compiler/check/context(name: name, value: one.value)); }
+    cols = cols.push(DtCol(var_name: name, direct: None(), col_ty: one.type));
   }
+  let rt = IvTuple@compiler/check/context(items: cols.map(|c| c.col_ty).to_list());
+  let typed_arms = self.type_nested_arms(env, rt, arms, expected, state);
+  let made = typed_arms.state.resolve(typed_arms.result);
+  self.check_covers(e.at, rt, typed_arms);
+  let arity = cols.len();
+  let rows = dt_specialize(expand_or_col0(typed_arms.rows.start_rows()), "", |p| p.fields_in_tuple(arity));
+  let compiled = compile_dt(self, typed_arms.state, e.at, made, cols, rows, typed_arms.bodies, stmts.len());
+  Typed@compiler/check/context(type: made, value: compiled.expr.behind_stmts(e.at, stmts, made), state: typed_arms.state)
 }
