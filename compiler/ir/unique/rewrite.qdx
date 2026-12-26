@@ -46,12 +46,12 @@ record RewriteRes {
 }
 
 fn can_update_in_place(args: List[Atom@compiler/ir/tree], owned: OrderedMap@std/collections/ordered_map[string, bool],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool, outer_read: List[AfterBlock]) -> bool {
+  after: After, outer_read: List[After]) -> bool {
   match args {
     Nil() => false,
     Cons(recv, _) => match recv.kind {
       AVar(v) =>
-        owned.is_owned(v) and common_use_of(args, v, after_steps, after_result, has_after, outer_read) == None(),
+        owned.is_owned(v) and common_use_of(args, v, after, outer_read) == None(),
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
     }
   }
@@ -59,26 +59,25 @@ fn can_update_in_place(args: List[Atom@compiler/ir/tree], owned: OrderedMap@std/
 
 fn rewrite_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMap@std/collections/ordered_map[string, bool],
   owned_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool,
-  outer_read: List[AfterBlock]) -> RewriteRes {
+  after: After, outer_read: List[After]) -> RewriteRes {
   match v.kind {
     VAtom(a) => {
       let is_f = match a.kind {
         AVar(name) =>
           owned.is_owned(name)
             and not outer_read.read_later(name)
-            and (not has_after or not after_steps.mentions_before@compiler/ir/tree(after_result, name)),
+            and not after.reads(name),
         AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
       };
-      let cs = switch_cases_for(a, owned_cases, after_steps, after_result, has_after, outer_read);
-      let fo = atom_fields_for(a, owned_fields, after_steps, after_result, has_after, outer_read);
+      let cs = switch_cases_for(a, owned_cases, after, outer_read);
+      let fo = atom_fields_for(a, owned_fields, after, outer_read);
       RewriteRes(value: v, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
         owned_fields: owned_fields.drop_atom_fields(a), fresh: is_f, cases: cs, fields: fo)
     },
     VGet(a, slot, _) => {
-      let is_f = get_field_is_fresh(a, slot, owned_fields, after_steps, after_result, has_after, outer_read);
+      let is_f = get_field_is_fresh(a, slot, owned_fields, after, outer_read);
       RewriteRes(value: v, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
-        owned_fields: owned_fields.consume_field_slot(a, slot), fresh: is_f, cases: [], fields: read_fields(a, slot, owned_fields, after_steps, after_result, has_after, outer_read))
+        owned_fields: owned_fields.consume_field_slot(a, slot), fresh: is_f, cases: [], fields: read_fields(a, slot, owned_fields, after, outer_read))
     },
     VNeg(_, a) | VNot(a) | VCast(_, _, a) =>
       RewriteRes(value: v, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
@@ -89,7 +88,7 @@ fn rewrite_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMa
         owned_fields: owned_fields.drop_atom_fields(left).drop_atom_fields(right),
         fresh: false, cases: [], fields: fo_none()),
     VShort(op, left, right) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after);
       let r = rewrite_term(facts, right, owned.drop_atom_owned(left), owned_cases.drop_atom_cases(left),
         owned_fields.drop_atom_fields(left), next_outer);
       RewriteRes(value: Value@compiler/ir/tree(at: v.at, kind: VShort@compiler/ir/tree(op: op, left: left, right: r.term)),
@@ -97,7 +96,7 @@ fn rewrite_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMa
         fresh: false, cases: [], fields: fo_none())
     },
     VIf(cond, then_t, else_t) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after);
       let base_owned = owned.drop_atom_owned(cond);
       let base_cases = owned_cases.drop_atom_cases(cond);
       let base_fields = owned_fields.drop_atom_fields(cond);
@@ -115,7 +114,7 @@ fn rewrite_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMa
     VCall(name, type_args, args) => {
       let label = name.instance_label@compiler/source(type_args);
       let given = args.given_away(facts.borrowed.borrow_at(label));
-      let target = facts.call_target(name, type_args, args, owned, owned_fields, after_steps, after_result, has_after, outer_read);
+      let target = facts.call_target(name, type_args, args, owned, owned_fields, after, outer_read);
       let called = if facts.places or target == name { v } else {
         Value@compiler/ir/tree(at: v.at, kind: VCall@compiler/ir/tree(name: target, type_args: type_args, args: args))
       };
@@ -133,7 +132,7 @@ fn rewrite_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMa
         RewriteRes(value: v, owned: owned, owned_cases: owned_cases, owned_fields: owned_fields,
           fresh: false, cases: [], fields: fo_none())
       } else if facts.places and which.is_vec_update_op()
-        and can_update_in_place(args, owned, after_steps, after_result, has_after, outer_read) {
+        and can_update_in_place(args, owned, after, outer_read) {
         RewriteRes(
           value: Value@compiler/ir/tree(at: v.at, kind: VBuiltin@compiler/ir/tree(which: which.in_place_op(), args: args)),
           owned: owned.drop_atoms_owned(args),
@@ -149,15 +148,15 @@ fn rewrite_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMa
           fresh: which.is_fresh_vec_builtin() or which.never_returns(), cases: [], fields: which.builtin_fields())
       },
     VMake(form, case_index, fields) => {
-      let slots = place_fresh_list(fields, 0, fields.len(), owned, after_steps, after_result, has_after, outer_read);
+      let slots = place_fresh_list(fields, 0, fields.len(), owned, after, outer_read);
       let cs = if form.is_case() { [CaseSlots(form: form, case_index: case_index, slots: slots)] } else { [] };
-      let fo = if form.is_case() { fo_none() } else { made_fields(fields, slots, owned_fields, after_steps, after_result, has_after, outer_read) };
+      let fo = if form.is_case() { fo_none() } else { made_fields(fields, slots, owned_fields, after, outer_read) };
       RewriteRes(value: v, owned: owned.drop_placed_owned(fields),
         owned_cases: owned_cases.drop_placed_cases(fields), owned_fields: owned_fields.drop_placed_fields(fields),
         fresh: false, cases: cs, fields: fo)
     },
     VBlock(body) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after);
       let r = rewrite_term(facts, body, owned, owned_cases, owned_fields, next_outer);
       RewriteRes(value: Value@compiler/ir/tree(at: v.at, kind: VBlock@compiler/ir/tree(body: r.term)),
         owned: r.owned, owned_cases: r.owned_cases, owned_fields: r.owned_fields,
@@ -170,8 +169,8 @@ fn rewrite_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMa
         fresh: r.fresh, cases: r.cases, fields: r.fields)
     },
     VSwitch(scrutinee, arms) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after_steps, after_result, has_after);
-      let cs = switch_cases_for(scrutinee, owned_cases, after_steps, after_result, has_after, outer_read);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after);
+      let cs = switch_cases_for(scrutinee, owned_cases, after, outer_read);
       let base_owned = owned.drop_atom_owned(scrutinee);
       let base_cases = owned_cases.drop_atom_cases(scrutinee);
       let base_fields = owned_fields.drop_atom_fields(scrutinee);
@@ -211,7 +210,7 @@ record RewriteArmsRes {
 
 fn rewrite_arms(facts: UniqueFacts, arms: List[IrArm@compiler/ir/tree], base_owned: OrderedMap@std/collections/ordered_map[string, bool],
   base_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], base_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], sc_cases: List[CaseSlots],
-  outer_read: List[AfterBlock], done: List[IrArm@compiler/ir/tree], all_fresh: bool, acc_owned: OrderedMap@std/collections/ordered_map[string, bool],
+  outer_read: List[After], done: List[IrArm@compiler/ir/tree], all_fresh: bool, acc_owned: OrderedMap@std/collections/ordered_map[string, bool],
   acc_owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], acc_cases: List[CaseSlots], acc_fields: FieldOwner) -> RewriteArmsRes {
   match arms {
     Nil() => RewriteArmsRes(arms: done.reverse(), owned: acc_owned, owned_fields: acc_owned_fields,
@@ -230,46 +229,46 @@ fn rewrite_arms(facts: UniqueFacts, arms: List[IrArm@compiler/ir/tree], base_own
   }
 }
 
-fn rewrite_steps(facts: UniqueFacts, steps: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree,
-  owned: OrderedMap@std/collections/ordered_map[string, bool], owned_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  outer_read: List[AfterBlock], done: List[Step@compiler/ir/tree]) -> RewriteTermRes {
-  match steps {
-    Nil() => {
-      let r = rewrite_value(facts, result, owned, owned_cases, owned_fields, [], result, false, outer_read);
-      RewriteTermRes(term: Term@compiler/ir/tree(steps: done.reverse().to_vec(), result: r.value),
-        owned: r.owned, owned_cases: r.owned_cases, owned_fields: r.owned_fields,
-        fresh: r.fresh, cases: r.cases, fields: r.fields)
-    },
-    Cons(head, tail) => {
-      match head {
-        StLet(name, made, bound) => {
-          let rewritten = rewrite_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, outer_read);
-          let r = if rewritten.fresh or not bound.only_read_as(name, tail, result, owned_fields, facts.borrowed) { rewritten }
-            else { let mut updated = rewritten; updated.owned = owned; updated.owned_cases = owned_cases; updated.owned_fields = owned_fields; updated.fields = fo_none(); updated };
-          rewrite_steps(facts, tail, result, r.owned.with_ownership(name, r.fresh),
-            r.owned_cases.with_cases(name, r.cases), r.owned_fields.with_field_owner(name, r.fields), outer_read, Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: r.value), tail: done))
-        },
-        StRun(bound) => {
-          let r = rewrite_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, outer_read);
-          rewrite_steps(facts, tail, result, r.owned, r.owned_cases, r.owned_fields, outer_read,
-            Cons(head: StRun@compiler/ir/tree(value: r.value), tail: done))
-        },
-        StFields(names, vectors, bound) => {
-          let r = rewrite_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, outer_read);
-          let next_owned = r.owned.bind_field_owner(names, r.fields, 0);
-          rewrite_steps(facts, tail, result, next_owned, r.owned_cases.drop_names_cases(names),
-            r.owned_fields.bind_slot_fields(names, r.fields, 0), outer_read,
-            Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: r.value), tail: done))
+fn rewrite_term(facts: UniqueFacts, t: Term@compiler/ir/tree, given_owned: OrderedMap@std/collections/ordered_map[string, bool],
+  given_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], given_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
+  outer_read: List[After]) -> RewriteTermRes {
+  let mut owned = given_owned;
+  let mut owned_cases = given_cases;
+  let mut owned_fields = given_fields;
+  let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(t.steps.len());
+  for i in 0..t.steps.len() {
+    let step = t.steps.at(i);
+    let after = After(block: t, next: i + 1);
+    let r = rewrite_value(facts, step.value_in(), owned, owned_cases, owned_fields, after, outer_read);
+    match step {
+      StLet(name, _, bound) => {
+        if r.fresh or not bound.only_read_as(name, after, owned_fields, facts.borrowed) {
+          owned = r.owned.with_ownership(name, r.fresh);
+          owned_cases = r.owned_cases.with_cases(name, r.cases);
+          owned_fields = r.owned_fields.with_field_owner(name, r.fields);
+        } else {
+          owned = owned.with_ownership(name, false);
+          owned_cases = owned_cases.with_cases(name, r.cases);
+          owned_fields = owned_fields.with_field_owner(name, fo_none());
         }
+      },
+      StRun(_) => {
+        owned = r.owned;
+        owned_cases = r.owned_cases;
+        owned_fields = r.owned_fields;
+      },
+      StFields(names, _, _) => {
+        owned = r.owned.bind_field_owner(names, r.fields, 0);
+        owned_cases = r.owned_cases.drop_names_cases(names);
+        owned_fields = r.owned_fields.bind_slot_fields(names, r.fields, 0);
       }
     }
+    steps = steps.push(step.with_value(r.value));
   }
-}
-
-fn rewrite_term(facts: UniqueFacts, t: Term@compiler/ir/tree, owned: OrderedMap@std/collections/ordered_map[string, bool],
-  owned_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  outer_read: List[AfterBlock]) -> RewriteTermRes {
-  rewrite_steps(facts, t.steps.to_list(), t.result, owned, owned_cases, owned_fields, outer_read, [])
+  let r = rewrite_value(facts, t.result, owned, owned_cases, owned_fields, t.after_all(), outer_read);
+  RewriteTermRes(term: Term@compiler/ir/tree(steps: steps, result: r.value),
+    owned: r.owned, owned_cases: r.owned_cases, owned_fields: r.owned_fields,
+    fresh: r.fresh, cases: r.cases, fields: r.fields)
 }
 
 fn rewritten_func(self: UniqueFacts, f: IrFunc@compiler/ir/tree) -> IrFunc@compiler/ir/tree {

@@ -357,27 +357,24 @@ fn loop_from(self: IrFunc@compiler/ir/tree, index: Atom@compiler/ir/tree, count:
 }
 
 fn wide_loop_of(self: IrFunc@compiler/ir/tree) -> Option[WideLoop] {
-  match self.body.steps.to_list() {
-    Nil() => None(),
-    Cons(only, more) => if more != [] { None() } else {
-      match only {
-        StLet(tested, _, value) => match value.kind {
-          VCompare(op, compared, left, right) => match self.body.result.kind {
-            VIf(cond, then_term, else_term) => if cond.name_of() != Some(value: tested) or compared != t_i64@compiler/source() { None() } else {
-              match op {
-                CmpGe() | CmpEq() => self.loop_from(left, right, else_term),
-                CmpLt() | CmpNe() => self.loop_from(left, right, then_term),
-                CmpGt() | CmpLe() => None()
-              }
-            },
-            VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VCall(..) | VCallIndirect(..)
-              | VBuiltin(..) | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  if self.body.steps.len() != 1 { None() } else {
+    match self.body.steps.at(0) {
+      StLet(tested, _, value) => match value.kind {
+        VCompare(op, compared, left, right) => match self.body.result.kind {
+          VIf(cond, then_term, else_term) => if cond.name_of() != Some(value: tested) or compared != t_i64@compiler/source() { None() } else {
+            match op {
+              CmpGe() | CmpEq() => self.loop_from(left, right, else_term),
+              CmpLt() | CmpNe() => self.loop_from(left, right, then_term),
+              CmpGt() | CmpLe() => None()
+            }
           },
-          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-            | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VCall(..) | VCallIndirect(..)
+            | VBuiltin(..) | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
         },
-        StRun(_) | StFields(..) => None()
-      }
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+          | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+      },
+      StRun(_) | StFields(..) => None()
     }
   }
 }
@@ -408,8 +405,8 @@ fn call(self: Writer, name: string, args: List[Atom@compiler/ir/tree]) -> Term@c
   Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: self.at, kind: VCall(name: name, type_args: [], args: args)))
 }
 
-fn choose(self: Writer, steps: List[Step@compiler/ir/tree], cond: string, then_term: Term@compiler/ir/tree, else_term: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
-  Term@compiler/ir/tree(steps: steps.to_vec(), result: Value@compiler/ir/tree(at: self.at, kind: VIf(cond: self.var(cond), then_term: then_term, else_term: else_term)))
+fn choose(self: Writer, steps: Vec[Step@compiler/ir/tree], cond: string, then_term: Term@compiler/ir/tree, else_term: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
+  Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: self.at, kind: VIf(cond: self.var(cond), then_term: then_term, else_term: else_term)))
 }
 
 fn lane(self: Writer, arg: LaneArg, block: i64) -> Atom@compiler/ir/tree {
@@ -431,15 +428,15 @@ fn step_in_block(self: Writer, step: LaneStep, block: i64) -> Step@compiler/ir/t
   }
 }
 
-fn each_block(self: Writer, block: i64, made: fn(i64) -> List[Step@compiler/ir/tree]) -> List[Step@compiler/ir/tree] {
-  if block == self.blocks { [] } else { made(block) ++ self.each_block(block + 1, made) }
-}
-
-fn block_steps(self: Writer) -> List[Step@compiler/ir/tree] {
-  let l = self.loop.lanes;
-  self.each_block(0, |block| l.steps.map(|s| self.step_in_block(s, block))
-    ++ l.totals.map(|t| self.bind_vector(t.name.in_block(block), t.op.lane_op(t.kind).unwrap(),
-      [self.var(t.param.in_block(block)), self.lane(t.value, block)])))
+fn block_steps(self: Writer) -> Vec[Step@compiler/ir/tree] {
+  let mut steps: Vec[Step@compiler/ir/tree] = empty_vec();
+  for block in 0..self.blocks {
+    for s in self.loop.lanes.steps { steps = steps.push(self.step_in_block(s, block)); }
+    for t in self.loop.lanes.totals {
+      steps = steps.push(self.bind_vector(t.name.in_block(block), t.op.lane_op(t.kind).unwrap(), [self.var(t.param.in_block(block)), self.lane(t.value, block)]));
+    }
+  }
+  steps
 }
 
 fn items_in_blocks(self: Writer) -> i64 { self.blocks * (vector_bits / self.loop.lanes.bits) }
@@ -452,26 +449,34 @@ const last_start: string = "%last"
 
 const next_start: string = "%next"
 
-fn joined(self: Writer, name: string, op: SimdOp@compiler/check/builtins, block: i64) -> List[Step@compiler/ir/tree] {
-  let so_far = if block == 1 { name.in_block(0) } else { name ++ "$to" ++ (block - 1).to_text() };
-  if block == self.blocks { [] }
-  else { Cons(head: self.bind_vector(name ++ "$to" ++ block.to_text(), op, [self.var(so_far), self.var(name.in_block(block))]), tail: self.joined(name, op, block + 1)) }
+fn joined(self: Writer, name: string, op: SimdOp@compiler/check/builtins) -> Vec[Step@compiler/ir/tree] {
+  let mut steps: Vec[Step@compiler/ir/tree] = empty_vec();
+  let mut so_far = name.in_block(0);
+  for block in 1..self.blocks {
+    let joined_name = name ++ "$to" ++ block.to_text();
+    steps = steps.push(self.bind_vector(joined_name, op, [self.var(so_far), self.var(name.in_block(block))]));
+    so_far = joined_name;
+  }
+  steps
 }
 
 fn joined_name(self: Writer, name: string) -> string { if self.blocks == 1 { name.in_block(0) } else { name ++ "$to" ++ (self.blocks - 1).to_text() } }
 
-fn lanes_added(self: Writer, total: Total, lane: i64) -> List[Step@compiler/ir/tree] {
-  if lane == vector_bits / total.kind.int_bits() { [] } else {
+fn lanes_added(self: Writer, total: Total) -> Vec[Step@compiler/ir/tree] {
+  let mut steps: Vec[Step@compiler/ir/tree] = empty_vec();
+  let mut before = total.param;
+  for lane in 0..vector_bits / total.kind.int_bits() {
     let taken = total.name ++ "$lane" ++ lane.to_text();
-    let before = if lane == 0 { total.param } else { total.name ++ "$sum" ++ (lane - 1).to_text() };
-    [self.bind_vector(taken, SoLane(elem: total.kind), [self.var(self.joined_name(total.name)), self.number(lane)]),
-      self.bind(total.name ++ "$sum" ++ lane.to_text(), VBinary(op: total.op, kind: total.kind, left: self.var(before), right: self.var(taken)))]
-      ++ self.lanes_added(total, lane + 1)
+    let sum = total.name ++ "$sum" ++ lane.to_text();
+    steps = steps.push(self.bind_vector(taken, SoLane(elem: total.kind), [self.var(self.joined_name(total.name)), self.number(lane)]))
+      .push(self.bind(sum, VBinary(op: total.op, kind: total.kind, left: self.var(before), right: self.var(taken))));
+    before = sum;
   }
+  steps
 }
 
-fn total_steps(self: Writer) -> List[Step@compiler/ir/tree] {
-  self.loop.lanes.totals.fold([], |steps, t| steps ++ self.joined(t.name, t.op.lane_op(t.kind).unwrap(), 1) ++ self.lanes_added(t, 0))
+fn total_steps(self: Writer) -> Vec[Step@compiler/ir/tree] {
+  self.loop.lanes.totals.fold(empty_vec(), |steps, t| steps ++ self.joined(t.name, t.op.lane_op(t.kind).unwrap()) ++ self.lanes_added(t))
 }
 
 fn param_now(self: Writer, param: string, index: string, finished: bool) -> Atom@compiler/ir/tree {
@@ -499,9 +504,9 @@ fn go_on(self: Writer) -> Term@compiler/ir/tree {
   let l = self.loop.lanes;
   let again = self.f.params.map(|p| self.param_now(p, next_start, false)) ++ [self.var(last_start)] ++ self.shared_vectors() ++ self.total_vectors(|t| t.name);
   let finish = self.call(self.narrow_name(), self.f.params.map(|p| self.param_now(p, next_start, true)));
-  let finished = { let mut updated = finish; updated.steps = self.total_steps().to_vec(); updated };
+  let finished = { let mut updated = finish; updated.steps = self.total_steps(); updated };
   self.choose([self.bind(next_start, VBinary(op: ArithAdd(), kind: IkI64(), left: self.var(l.index), right: self.number(self.items_in_blocks()))),
-    self.bind("%more", VCompare(op: CmpLe(), compared: t_i64@compiler/source(), left: self.var(next_start), right: self.var(last_start)))],
+    self.bind("%more", VCompare(op: CmpLe(), compared: t_i64@compiler/source(), left: self.var(next_start), right: self.var(last_start)))].to_vec(),
     "%more", self.call(self.wide_name(), again), finished)
 }
 
@@ -510,14 +515,14 @@ const every_byte: i64 = 0xFFFFFFFF
 fn wide_body(self: Writer) -> Term@compiler/ir/tree {
   let steps = self.block_steps();
   match self.loop.test {
-    None() => { let after = self.go_on(); Term@compiler/ir/tree(steps: (steps ++ after.steps.to_list()).to_vec(), result: after.result) },
+    None() => { let after = self.go_on(); Term@compiler/ir/tree(steps: steps ++ after.steps, result: after.result) },
     Some(test) => {
       let mask_goes_on = self.loop.lanes.tests.value_of(test.name).unwrap() == test.loops_when;
-      let joined = self.joined(test.name, if mask_goes_on { SoAnd() } else { SoOr() }, 1);
+      let joined = self.joined(test.name, if mask_goes_on { SoAnd() } else { SoOr() });
       let stop_here = self.call(self.narrow_name(), self.f.params.map(|p| self.var(p)));
       self.choose(steps ++ joined ++ [self.bind_vector("%found", SoMovemask(), [self.var(self.joined_name(test.name))]),
         self.bind("%none", VCompare(op: CmpEq(), compared: TInt(kind: IkU32()), left: self.var("%found"),
-          right: self.number(if mask_goes_on { every_byte } else { 0 })))], "%none", self.go_on(), stop_here)
+          right: self.number(if mask_goes_on { every_byte } else { 0 })))].to_vec(), "%none", self.go_on(), stop_here)
     }
   }
 }
@@ -529,7 +534,7 @@ fn long_enough(self: Writer, sized: List[string], inside: Term@compiler/ir/tree,
       let length = items ++ "$len";
       let enough = items ++ "$long";
       self.choose([self.bind(length, VBuiltin(which: MLen(), args: [self.var(items)])),
-        self.bind(enough, VCompare(op: CmpGe(), compared: t_i64@compiler/source(), left: self.var(length), right: self.var(self.loop.count)))],
+        self.bind(enough, VCompare(op: CmpGe(), compared: t_i64@compiler/source(), left: self.var(length), right: self.var(self.loop.count)))].to_vec(),
         enough, self.long_enough(others, inside, narrow), narrow)
     }
   }
@@ -544,10 +549,10 @@ fn entry_body(self: Writer) -> Term@compiler/ir/tree {
     result: self.call(self.wide_name(), self.f.params.map(|p| self.var(p)) ++ [self.var(last_start)] ++ self.shared_vectors() ++ self.total_vectors(|t| t.param)).result);
   let checked = self.long_enough(l.sized, wide, narrow);
   let roomy = self.choose([self.bind("%room", VBinary(op: ArithSub(), kind: IkI64(), left: self.var(self.loop.count), right: self.var(l.index))),
-    self.bind("%many", VCompare(op: CmpGe(), compared: t_i64@compiler/source(), left: self.var("%room"), right: self.number(self.items_in_blocks())))],
+    self.bind("%many", VCompare(op: CmpGe(), compared: t_i64@compiler/source(), left: self.var("%room"), right: self.number(self.items_in_blocks())))].to_vec(),
     "%many", checked, narrow);
   if l.proven { roomy } else {
-    self.choose([self.bind("%inside", VCompare(op: CmpGe(), compared: t_i64@compiler/source(), left: self.var(l.index), right: self.number(0)))],
+    self.choose([self.bind("%inside", VCompare(op: CmpGe(), compared: t_i64@compiler/source(), left: self.var(l.index), right: self.number(0)))].to_vec(),
       "%inside", roomy, narrow)
   }
 }

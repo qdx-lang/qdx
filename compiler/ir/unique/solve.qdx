@@ -231,8 +231,7 @@ fn count_var_in_atoms(self: List[Atom@compiler/ir/tree], name: string) -> i64 {
 
 fn check_call_args(facts: UniqueFacts, callee: string, all_args: List[Atom@compiler/ir/tree], args: List[Atom@compiler/ir/tree], idx: i64,
   owned: OrderedMap@std/collections/ordered_map[string, bool], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool,
-  outer_read: List[AfterBlock]) -> UniqueFacts {
+  after: After, outer_read: List[After]) -> UniqueFacts {
   match args {
     Nil() => facts,
     Cons(head, tail) => {
@@ -246,7 +245,7 @@ fn check_call_args(facts: UniqueFacts, callee: string, all_args: List[Atom@compi
       };
       let matters = held_owned or not held_fields.fo_is_none() or facts.explained != None();
       let shared = match head.kind {
-        AVar(v) => if matters { common_use_of(all_args, v, after_steps, after_result, has_after, outer_read) } else { None() },
+        AVar(v) => if matters { common_use_of(all_args, v, after, outer_read) } else { None() },
         AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
       };
       let unique_use = shared == None();
@@ -254,7 +253,7 @@ fn check_call_args(facts: UniqueFacts, callee: string, all_args: List[Atom@compi
         .meet_param_fields(callee, idx, if unique_use { held_fields } else { fo_none() })
         .note(head, PassedTo(callee: callee, index: idx), held_owned, held_fields, shared);
       check_call_args(next_facts, callee, all_args, tail, idx + 1, owned, owned_fields,
-        after_steps, after_result, has_after, outer_read)
+        after, outer_read)
     }
   }
 }
@@ -271,28 +270,27 @@ record ValueCheck {
 
 fn check_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMap@std/collections/ordered_map[string, bool],
   owned_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool,
-  outer_read: List[AfterBlock]) -> ValueCheck {
+  after: After, outer_read: List[After]) -> ValueCheck {
   match v.kind {
     VAtom(a) => {
       let is_f = match a.kind {
         AVar(name) =>
           owned.is_owned(name)
             and not outer_read.read_later(name)
-            and (not has_after or not after_steps.mentions_before@compiler/ir/tree(after_result, name)),
+            and not after.reads(name),
         AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
       };
-      let cs = switch_cases_for(a, owned_cases, after_steps, after_result, has_after, outer_read);
-      let fo = atom_fields_for(a, owned_fields, after_steps, after_result, has_after, outer_read);
+      let cs = switch_cases_for(a, owned_cases, after, outer_read);
+      let fo = atom_fields_for(a, owned_fields, after, outer_read);
       ValueCheck(facts: facts, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
         owned_fields: owned_fields.drop_atom_fields(a), fresh: is_f, cases: cs, fields: fo)
     },
     VGet(a, slot, _) => {
-      let is_f = get_field_is_fresh(a, slot, owned_fields, after_steps, after_result, has_after, outer_read);
+      let is_f = get_field_is_fresh(a, slot, owned_fields, after, outer_read);
       let told = if facts.explained == None() { facts }
-        else { facts.note_read(a, slot, owned_fields, after_steps, after_result, has_after, outer_read) };
+        else { facts.note_read(a, slot, owned_fields, after, outer_read) };
       ValueCheck(facts: told, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
-        owned_fields: owned_fields.consume_field_slot(a, slot), fresh: is_f, cases: [], fields: read_fields(a, slot, owned_fields, after_steps, after_result, has_after, outer_read))
+        owned_fields: owned_fields.consume_field_slot(a, slot), fresh: is_f, cases: [], fields: read_fields(a, slot, owned_fields, after, outer_read))
     },
     VNeg(_, a) | VNot(a) | VCast(_, _, a) =>
       ValueCheck(facts: facts, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
@@ -303,13 +301,13 @@ fn check_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMap@
         owned_fields: owned_fields.drop_atom_fields(left).drop_atom_fields(right),
         fresh: false, cases: [], fields: fo_none()),
     VShort(_, left, right) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after);
       let r = check_term_val(facts, right, owned.drop_atom_owned(left), owned_cases.drop_atom_cases(left),
         owned_fields.drop_atom_fields(left), next_outer);
       { let mut updated = r; updated.fresh = false; updated.cases = []; updated.fields = fo_none(); updated }
     },
     VIf(cond, then_t, else_t) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after);
       let base_owned = owned.drop_atom_owned(cond);
       let base_cases = owned_cases.drop_atom_cases(cond);
       let base_fields = owned_fields.drop_atom_fields(cond);
@@ -323,7 +321,7 @@ fn check_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMap@
     VCall(name, type_args, args) => {
       let label = name.instance_label@compiler/source(type_args);
       let f2 = check_call_args(facts, label, args, args, 0, owned, owned_fields,
-        after_steps, after_result, has_after, outer_read);
+        after, outer_read);
       let given = args.given_away(f2.borrowed.borrow_at(label));
       ValueCheck(facts: f2, owned: owned.drop_atoms_owned(given), owned_cases: owned_cases.drop_atoms_cases(given),
         owned_fields: owned_fields.drop_atoms_fields(given), fresh: f2.returns_fresh(label), cases: [],
@@ -340,24 +338,24 @@ fn check_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMap@
           fresh: false, cases: [], fields: fo_none())
       } else {
         let told = if facts.explained == None() or not which.is_vec_update_op() { facts }
-          else { facts.note_update(args, owned, after_steps, after_result, has_after, outer_read) };
+          else { facts.note_update(args, owned, after, outer_read) };
         let given = which.given_args(args);
         ValueCheck(facts: told, owned: owned.drop_atoms_owned(given), owned_cases: owned_cases.drop_atoms_cases(given),
           owned_fields: owned_fields.drop_atoms_fields(given),
           fresh: which.is_fresh_vec_builtin() or which.never_returns(), cases: [], fields: which.builtin_fields())
       },
     VMake(form, case_index, fields) => {
-      let slots = place_fresh_list(fields, 0, fields.len(), owned, after_steps, after_result, has_after, outer_read);
+      let slots = place_fresh_list(fields, 0, fields.len(), owned, after, outer_read);
       let cs = if form.is_case() { [CaseSlots(form: form, case_index: case_index, slots: slots)] } else { [] };
-      let fo = if form.is_case() { fo_none() } else { made_fields(fields, slots, owned_fields, after_steps, after_result, has_after, outer_read) };
+      let fo = if form.is_case() { fo_none() } else { made_fields(fields, slots, owned_fields, after, outer_read) };
       let told = if facts.explained == None() { facts }
-        else { facts.note_made(fields, owned, owned_fields, after_steps, after_result, has_after, outer_read) };
+        else { facts.note_made(fields, owned, owned_fields, after, outer_read) };
       ValueCheck(facts: told, owned: owned.drop_placed_owned(fields),
         owned_cases: owned_cases.drop_placed_cases(fields), owned_fields: owned_fields.drop_placed_fields(fields),
         fresh: false, cases: cs, fields: fo)
     },
     VBlock(body) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after);
       check_term_val(facts, body, owned, owned_cases, owned_fields, next_outer)
     },
     VRegion(body, _, _) => {
@@ -365,8 +363,8 @@ fn check_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMap@
       { let mut updated = r; updated.owned = owned; updated.owned_cases = owned_cases; updated.owned_fields = owned_fields; updated }
     },
     VSwitch(scrutinee, arms) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after_steps, after_result, has_after);
-      let cs = switch_cases_for(scrutinee, owned_cases, after_steps, after_result, has_after, outer_read);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, after);
+      let cs = switch_cases_for(scrutinee, owned_cases, after, outer_read);
       let base_owned = owned.drop_atom_owned(scrutinee);
       let base_cases = owned_cases.drop_atom_cases(scrutinee);
       let base_fields = owned_fields.drop_atom_fields(scrutinee);
@@ -379,7 +377,7 @@ fn check_value(facts: UniqueFacts, v: Value@compiler/ir/tree, owned: OrderedMap@
 
 fn check_arms_val(facts: UniqueFacts, arms: List[IrArm@compiler/ir/tree], base_owned: OrderedMap@std/collections/ordered_map[string, bool],
   base_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], base_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], sc_cases: List[CaseSlots],
-  outer_read: List[AfterBlock], all_fresh: bool, acc_owned: OrderedMap@std/collections/ordered_map[string, bool],
+  outer_read: List[After], all_fresh: bool, acc_owned: OrderedMap@std/collections/ordered_map[string, bool],
   acc_owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], acc_cases: List[CaseSlots], acc_fields: FieldOwner) -> ValueCheck {
   match arms {
     Nil() => ValueCheck(facts: facts, owned: acc_owned, owned_cases: base_cases, owned_fields: acc_owned_fields,
@@ -397,39 +395,43 @@ fn check_arms_val(facts: UniqueFacts, arms: List[IrArm@compiler/ir/tree], base_o
   }
 }
 
-fn check_steps_val(facts: UniqueFacts, steps: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree,
-  owned: OrderedMap@std/collections/ordered_map[string, bool], owned_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  outer_read: List[AfterBlock]) -> ValueCheck {
-  match steps {
-    Nil() => check_value(facts, result, owned, owned_cases, owned_fields, [], result, false, outer_read),
-    Cons(head, tail) => {
-      match head {
-        StLet(name, _, bound) => {
-          let checked = check_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, outer_read);
-          let r = if checked.fresh or not bound.only_read_as(name, tail, result, owned_fields, facts.borrowed) { checked }
-            else { let mut updated = checked; updated.owned = owned; updated.owned_cases = owned_cases; updated.owned_fields = owned_fields; updated.fields = fo_none(); updated };
-          check_steps_val(r.facts, tail, result, r.owned.with_ownership(name, r.fresh),
-            r.owned_cases.with_cases(name, r.cases), r.owned_fields.with_field_owner(name, r.fields), outer_read)
-        },
-        StRun(bound) => {
-          let r = check_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, outer_read);
-          check_steps_val(r.facts, tail, result, r.owned, r.owned_cases, r.owned_fields, outer_read)
-        },
-        StFields(names, _, bound) => {
-          let r = check_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, outer_read);
-          let next_owned = r.owned.bind_field_owner(names, r.fields, 0);
-          check_steps_val(r.facts, tail, result, next_owned,
-            r.owned_cases.drop_names_cases(names), r.owned_fields.bind_slot_fields(names, r.fields, 0), outer_read)
+fn check_term_val(given_facts: UniqueFacts, t: Term@compiler/ir/tree, given_owned: OrderedMap@std/collections/ordered_map[string, bool],
+  given_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], given_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
+  outer_read: List[After]) -> ValueCheck {
+  let mut facts = given_facts;
+  let mut owned = given_owned;
+  let mut owned_cases = given_cases;
+  let mut owned_fields = given_fields;
+  for i in 0..t.steps.len() {
+    let step = t.steps.at(i);
+    let after = After(block: t, next: i + 1);
+    let r = check_value(facts, step.value_in(), owned, owned_cases, owned_fields, after, outer_read);
+    match step {
+      StLet(name, _, bound) => {
+        if r.fresh or not bound.only_read_as(name, after, owned_fields, facts.borrowed) {
+          owned = r.owned.with_ownership(name, r.fresh);
+          owned_cases = r.owned_cases.with_cases(name, r.cases);
+          owned_fields = r.owned_fields.with_field_owner(name, r.fields);
+        } else {
+          owned = owned.with_ownership(name, false);
+          owned_cases = owned_cases.with_cases(name, r.cases);
+          owned_fields = owned_fields.with_field_owner(name, fo_none());
         }
+      },
+      StRun(_) => {
+        owned = r.owned;
+        owned_cases = r.owned_cases;
+        owned_fields = r.owned_fields;
+      },
+      StFields(names, _, _) => {
+        owned = r.owned.bind_field_owner(names, r.fields, 0);
+        owned_cases = r.owned_cases.drop_names_cases(names);
+        owned_fields = r.owned_fields.bind_slot_fields(names, r.fields, 0);
       }
     }
+    facts = r.facts;
   }
-}
-
-fn check_term_val(facts: UniqueFacts, t: Term@compiler/ir/tree, owned: OrderedMap@std/collections/ordered_map[string, bool],
-  owned_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  outer_read: List[AfterBlock]) -> ValueCheck {
-  check_steps_val(facts, t.steps.to_list(), t.result, owned, owned_cases, owned_fields, outer_read)
+  check_value(facts, t.result, owned, owned_cases, owned_fields, t.after_all(), outer_read)
 }
 
 fn check_func_once(facts: UniqueFacts, f: IrFunc@compiler/ir/tree) -> UniqueFacts {

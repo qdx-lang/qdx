@@ -291,27 +291,23 @@ fn bind_field_owner(self: OrderedMap@std/collections/ordered_map[string, bool], 
 }
 
 fn atom_fields_for(a: Atom@compiler/ir/tree, owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool,
-  outer_read: List[AfterBlock]) -> FieldOwner {
+  after: After, outer_read: List[After]) -> FieldOwner {
   match a.kind {
     AVar(name) => {
       let fields = owned_fields.field_owner_of(name);
-      if fields.fo_is_none() or outer_read.read_later(name)
-        or (has_after and after_steps.mentions_before@compiler/ir/tree(after_result, name)) { fo_none() }
-      else { fields }
+      if fields.fo_is_none() or outer_read.read_later(name) or after.reads(name) { fo_none() } else { fields }
     },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => fo_none()
   }
 }
 
 fn get_field_is_fresh(a: Atom@compiler/ir/tree, slot: i64, owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool,
-  outer_read: List[AfterBlock]) -> bool {
+  after: After, outer_read: List[After]) -> bool {
   match a.kind {
     AVar(name) =>
       owned_fields.field_owner_of(name).slot_is_owned(slot)
         and not outer_read.read_later(name)
-        and (not has_after or not after_steps.mentions_whole_or_slot(after_result, name, slot)),
+        and not after.reads_slot(name, slot),
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
   }
 }
@@ -325,38 +321,46 @@ fn mentions_whole_or_slot_value(v: Value@compiler/ir/tree, name: string, slot: i
     VBinary(_, _, left, right) | VCompare(_, _, left, right) =>
       left.mentions@compiler/ir/tree(name) or right.mentions@compiler/ir/tree(name),
     VShort(_, left, right) =>
-      left.mentions@compiler/ir/tree(name) or right.steps.to_list().mentions_whole_or_slot(right.result, name, slot),
+      left.mentions@compiler/ir/tree(name) or right.mentions_whole_or_slot(0, name, slot),
     VIf(cond, then_t, else_t) =>
       cond.mentions@compiler/ir/tree(name)
-        or then_t.steps.to_list().mentions_whole_or_slot(then_t.result, name, slot)
-        or else_t.steps.to_list().mentions_whole_or_slot(else_t.result, name, slot),
+        or then_t.mentions_whole_or_slot(0, name, slot)
+        or else_t.mentions_whole_or_slot(0, name, slot),
     VCall(_, _, args) | VBuiltin(_, args) =>
       args.mentions@compiler/ir/tree(name),
     VCallIndirect(callee, args, _) =>
       callee.mentions@compiler/ir/tree(name) or args.mentions@compiler/ir/tree(name),
     VMake(_, _, fields) => fields.mentions@compiler/ir/tree(name),
-    VBlock(body) | VRegion(body, _, _) => body.steps.to_list().mentions_whole_or_slot(body.result, name, slot),
+    VBlock(body) | VRegion(body, _, _) => body.mentions_whole_or_slot(0, name, slot),
     VSwitch(scrutinee, arms) =>
-      scrutinee.mentions@compiler/ir/tree(name) or arms.mentions_whole_or_slot_arms(name, slot)
+      scrutinee.mentions@compiler/ir/tree(name) or arms.any(|arm| arm.body.mentions_whole_or_slot(0, name, slot))
   }
 }
 
-fn mentions_whole_or_slot_arms(self: List[IrArm@compiler/ir/tree], name: string, slot: i64) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) =>
-      head.body.steps.to_list().mentions_whole_or_slot(head.body.result, name, slot)
-        or tail.mentions_whole_or_slot_arms(name, slot)
+fn mentions_whole_or_slot(self: Term@compiler/ir/tree, start: i64, name: string, slot: i64) -> bool {
+  let mut found = false;
+  for i in start..self.steps.len() {
+    if mentions_whole_or_slot_value(self.steps.at(i).value_in(), name, slot) { found = true; break; }
   }
+  found or mentions_whole_or_slot_value(self.result, name, slot)
 }
 
-fn mentions_whole_or_slot(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree, name: string, slot: i64) -> bool {
-  match self {
-    Nil() => mentions_whole_or_slot_value(result, name, slot),
-    Cons(head, tail) =>
-      mentions_whole_or_slot_value(head.bound_value(), name, slot)
-        or tail.mentions_whole_or_slot(result, name, slot)
-  }
+record After { block: Term@compiler/ir/tree, next: i64 }
+
+fn after_all(self: Term@compiler/ir/tree) -> After { After(block: self, next: self.steps.len() + 1) }
+
+fn is_nothing(self: After) -> bool { self.next > self.block.steps.len() }
+
+fn reads(self: After, name: string) -> bool { not self.is_nothing() and self.block.steps.mentions_from@compiler/ir/tree(self.next, self.block.result, name) }
+
+fn reads_slot(self: After, name: string, slot: i64) -> bool { not self.is_nothing() and self.block.mentions_whole_or_slot(self.next, name, slot) }
+test reads_slot_looks_only_at_what_follows {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let r = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "r"));
+  let field: fn(i64) -> Value@compiler/ir/tree = |slot| Value@compiler/ir/tree(at: at, kind: VGet@compiler/ir/tree(target: r, index: slot, place: word_place@compiler/check/checked(slot)));
+  let block = Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: "x", made: false, value: field(0))].to_vec(), result: field(1));
+  After(block: block, next: 0).reads_slot("r", 0) and not After(block: block, next: 1).reads_slot("r", 0) and After(block: block, next: 1).reads_slot("r", 1)
+    and not block.after_all().reads_slot("r", 1)
 }
 
 record UniqueFacts {
@@ -454,7 +458,7 @@ record CaseSlots {
 }
 
 fn place_slot_fresh(all_fields: List[PlacedAtom@compiler/ir/tree], slot: i64, owned: OrderedMap@std/collections/ordered_map[string, bool],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool, outer_read: List[AfterBlock]) -> bool {
+  after: After, outer_read: List[After]) -> bool {
   match all_fields {
     Nil() => false,
     Cons(head, tail) =>
@@ -464,37 +468,36 @@ fn place_slot_fresh(all_fields: List[PlacedAtom@compiler/ir/tree], slot: i64, ow
             owned.is_owned(v)
               and all_fields.count_var_in_placed(v) == 1
               and not outer_read.read_later(v)
-              and (not has_after or not after_steps.mentions_before@compiler/ir/tree(after_result, v)),
+              and not after.reads(v),
           AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
         }
       } else {
-        place_slot_fresh(tail, slot, owned, after_steps, after_result, has_after, outer_read)
+        place_slot_fresh(tail, slot, owned, after, outer_read)
       }
   }
 }
 
 fn place_fresh_list(all_fields: List[PlacedAtom@compiler/ir/tree], slot: i64, count: i64, owned: OrderedMap@std/collections/ordered_map[string, bool],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool, outer_read: List[AfterBlock]) -> List[bool] {
+  after: After, outer_read: List[After]) -> List[bool] {
   if slot >= count { [] }
   else {
     Cons(
-      head: place_slot_fresh(all_fields, slot, owned, after_steps, after_result, has_after, outer_read),
-      tail: place_fresh_list(all_fields, slot + 1, count, owned, after_steps, after_result, has_after, outer_read))
+      head: place_slot_fresh(all_fields, slot, owned, after, outer_read),
+      tail: place_fresh_list(all_fields, slot + 1, count, owned, after, outer_read))
   }
 }
 
 fn place_slot_fields(all_fields: List[PlacedAtom@compiler/ir/tree], slot: i64,
-  owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], after_steps: List[Step@compiler/ir/tree],
-  after_result: Value@compiler/ir/tree, has_after: bool, outer_read: List[AfterBlock]) -> FieldOwner {
+  owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], after: After, outer_read: List[After]) -> FieldOwner {
   match all_fields {
     Nil() => fo_none(),
     Cons(head, tail) =>
-      if head.slot != slot { place_slot_fields(tail, slot, owned_fields, after_steps, after_result, has_after, outer_read) }
+      if head.slot != slot { place_slot_fields(tail, slot, owned_fields, after, outer_read) }
       else {
         match head.value.kind {
           AVar(v) =>
             if all_fields.count_var_in_placed(v) == 1 {
-              atom_fields_for(head.value, owned_fields, after_steps, after_result, has_after, outer_read)
+              atom_fields_for(head.value, owned_fields, after, outer_read)
             } else { fo_none() },
           AInt(_) | ABool(_) | ABytes(_) | AFn(_) => fo_none()
         }
@@ -503,28 +506,25 @@ fn place_slot_fields(all_fields: List[PlacedAtom@compiler/ir/tree], slot: i64,
 }
 
 fn place_inner_list(all_fields: List[PlacedAtom@compiler/ir/tree], slot: i64, count: i64,
-  owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], after_steps: List[Step@compiler/ir/tree],
-  after_result: Value@compiler/ir/tree, has_after: bool, outer_read: List[AfterBlock]) -> List[FieldOwner] {
+  owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], after: After, outer_read: List[After]) -> List[FieldOwner] {
   if slot >= count { [] } else {
-    Cons(head: place_slot_fields(all_fields, slot, owned_fields, after_steps, after_result, has_after, outer_read)
+    Cons(head: place_slot_fields(all_fields, slot, owned_fields, after, outer_read)
         .truncate(most_nested_owners - 1),
-      tail: place_inner_list(all_fields, slot + 1, count, owned_fields, after_steps, after_result, has_after, outer_read))
+      tail: place_inner_list(all_fields, slot + 1, count, owned_fields, after, outer_read))
   }
 }
 
 fn made_fields(all_fields: List[PlacedAtom@compiler/ir/tree], flags: List[bool],
-  owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], after_steps: List[Step@compiler/ir/tree],
-  after_result: Value@compiler/ir/tree, has_after: bool, outer_read: List[AfterBlock]) -> FieldOwner {
+  owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner], after: After, outer_read: List[After]) -> FieldOwner {
   FoSlots(flags: flags,
-    inner: place_inner_list(all_fields, 0, flags.len(), owned_fields, after_steps, after_result, has_after, outer_read))
+    inner: place_inner_list(all_fields, 0, flags.len(), owned_fields, after, outer_read))
 }
 
 fn read_fields(a: Atom@compiler/ir/tree, slot: i64, owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool,
-  outer_read: List[AfterBlock]) -> FieldOwner {
+  after: After, outer_read: List[After]) -> FieldOwner {
   match a.kind {
     AVar(name) =>
-      if outer_read.read_later(name) or (has_after and after_steps.mentions_whole_or_slot(after_result, name, slot)) { fo_none() }
+      if outer_read.read_later(name) or after.reads_slot(name, slot) { fo_none() }
       else { owned_fields.field_owner_of(name).slot_fields(slot) },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => fo_none()
   }
@@ -616,12 +616,12 @@ fn drop_names_cases(self: OrderedMap@std/collections/ordered_map[string, List[Ca
 }
 
 fn switch_cases_for(scrutinee: Atom@compiler/ir/tree, owned_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool, outer_read: List[AfterBlock]) -> List[CaseSlots] {
+  after: After, outer_read: List[After]) -> List[CaseSlots] {
   match scrutinee.kind {
     AVar(name) => match owned_cases.value_of(name) {
       None() => [],
       Some(cs) =>
-        if outer_read.read_later(name) or (has_after and after_steps.mentions_before@compiler/ir/tree(after_result, name)) { [] }
+        if outer_read.read_later(name) or after.reads(name) { [] }
         else { cs }
     },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => []
@@ -636,28 +636,13 @@ fn intersect_entries(self: Vec[MapEntry[string, bool]], other: OrderedMap@std/co
 self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if e.value and other.is_owned(e.key) { kept.with_entry(e.key, true) } else { kept })
 }
 
-record AfterBlock { steps: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree }
-
-fn collect_after_reads(outer: List[AfterBlock], owned: OrderedMap@std/collections/ordered_map[string, bool],
+fn collect_after_reads(outer: List[After], owned: OrderedMap@std/collections/ordered_map[string, bool],
   owned_cases: OrderedMap@std/collections/ordered_map[string, List[CaseSlots]], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after_steps: List[Step@compiler/ir/tree], after_result: Value@compiler/ir/tree, has_after: bool) -> List[AfterBlock] {
-  if has_after and (not owned.is_empty() or not owned_cases.is_empty() or not owned_fields.is_empty()) {
-    Cons(head: AfterBlock(steps: after_steps, result: after_result), tail: outer)
-  } else { outer }
+  after: After) -> List[After] {
+  if not after.is_nothing() and (not owned.is_empty() or not owned_cases.is_empty() or not owned_fields.is_empty()) { Cons(head: after, tail: outer) } else { outer }
 }
 
-fn read_later(self: List[AfterBlock], name: string) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => head.steps.mentions_before@compiler/ir/tree(head.result, name) or tail.read_later(name)
-  }
-}
-
-fn bound_value(self: Step@compiler/ir/tree) -> Value@compiler/ir/tree {
-  match self {
-    StLet(_, _, bound) | StRun(bound) | StFields(_, _, bound) => bound
-  }
-}
+fn read_later(self: List[After], name: string) -> bool { self.any(|after| after.reads(name)) }
 
 fn bind_fresh_fields(self: OrderedMap@std/collections/ordered_map[string, bool], names: List[string], flags: List[bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   match names {
