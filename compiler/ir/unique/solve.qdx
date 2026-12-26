@@ -65,18 +65,13 @@ record GraphInfo {
   seeds: List[string]
 }
 
-fn collect_graph(funcs: List[IrFunc@compiler/ir/tree], g: GraphInfo) -> GraphInfo {
-  match funcs {
-    Nil() => g,
-    Cons(head, tail) => {
-      let local = head.body.call_sites(CallSitesInfo(indirect: g.indirect, called: empty_ordered_map@std/collections/ordered_map(), has_vec: false));
-      let entries = local.called.entries();
-      let next_called = entries.fold(g.called, |m, e| m.with_entry(e.key, true));
-      let next_callers = g.callers.with_caller(head.name, entries);
-      let next_seeds = if local.has_vec { Cons(head: head.name, tail: g.seeds) } else { g.seeds };
-      collect_graph(tail, GraphInfo(indirect: local.indirect, called: next_called, callers: next_callers, seeds: next_seeds))
-    }
-  }
+fn collect_graph(funcs: Vec[IrFunc@compiler/ir/tree], start: GraphInfo) -> GraphInfo {
+  funcs.fold(start, |g, f| {
+    let local = f.body.call_sites(CallSitesInfo(indirect: g.indirect, called: empty_ordered_map@std/collections/ordered_map(), has_vec: false));
+    let entries = local.called.entries();
+    GraphInfo(indirect: local.indirect, called: entries.fold(g.called, |m, e| m.with_entry(e.key, true)),
+      callers: g.callers.with_caller(f.name, entries), seeds: if local.has_vec { Cons(head: f.name, tail: g.seeds) } else { g.seeds })
+  })
 }
 
 fn relevant_ancestors(pending: List[string], callers: OrderedMap@std/collections/ordered_map[string, List[string]], seen: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
@@ -441,19 +436,18 @@ fn check_func_once(facts: UniqueFacts, f: IrFunc@compiler/ir/tree) -> UniqueFact
   after_ret.meet_returned_fields(f.name, r.fields)
 }
 
-fn check_funcs_once(facts: UniqueFacts, funcs: List[IrFunc@compiler/ir/tree]) -> UniqueFacts {
-  match funcs {
-    Nil() => facts,
-    Cons(head, tail) =>
-      if not facts.dirty.is_owned(head.name) { check_funcs_once(facts, tail) }
-      else {
-        check_funcs_once(region { check_func_once({ let mut updated = facts; updated.dirty = facts.dirty.with_entry(head.name, false); updated }, head) },
-          tail)
-      }
+fn check_funcs_once(start: UniqueFacts, funcs: Vec[IrFunc@compiler/ir/tree]) -> UniqueFacts {
+  let mut facts = start;
+  for f in funcs {
+    if facts.dirty.is_owned(f.name) {
+      facts.dirty = facts.dirty.with_entry(f.name, false);
+      facts = region { check_func_once(facts, f) };
+    }
   }
+  facts
 }
 
-fn solve_unique(facts: UniqueFacts, funcs: List[IrFunc@compiler/ir/tree]) -> UniqueFacts {
+fn solve_unique(facts: UniqueFacts, funcs: Vec[IrFunc@compiler/ir/tree]) -> UniqueFacts {
   let next = region { check_funcs_once({ let mut updated = facts; updated.changed = false; updated }, funcs) };
   if next.changed { solve_unique(next, funcs) } else { next }
 }

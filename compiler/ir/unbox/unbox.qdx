@@ -328,15 +328,14 @@ impl UnboxSites for Term@compiler/ir/tree {
 
 record Scanned { sites: OrderedMap@std/collections/ordered_map[string, List[bool]], forwarding: OrderedMap@std/collections/ordered_map[string, bool] }
 
-fn funcs_sites(self: List[IrFunc@compiler/ir/tree], done: Scanned) -> Scanned {
-  match self {
-    Nil() => done,
-    Cons(head, tail) => {
-      let s = head.body.unbox_sites([], Scan(sites: done.sites, forwards: false));
-      tail.funcs_sites(Scanned(sites: s.sites,
-        forwarding: if s.forwards { done.forwarding.with_entry(head.name, true) } else { done.forwarding }))
-    }
+fn funcs_sites(self: Vec[IrFunc@compiler/ir/tree]) -> Scanned {
+  let mut found = Scanned(sites: empty_ordered_map@std/collections/ordered_map(), forwarding: empty_ordered_map@std/collections/ordered_map());
+  for f in self {
+    let s = f.body.unbox_sites([], Scan(sites: found.sites, forwards: false));
+    found.sites = s.sites;
+    if s.forwards { found.forwarding = found.forwarding.with_entry(f.name, true); }
   }
+  found
 }
 
 fn splits_any(self: List[ParamPlan]) -> bool {
@@ -349,24 +348,12 @@ fn splits_any(self: List[ParamPlan]) -> bool {
   }
 }
 
-fn plans_of(self: List[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool], sites: OrderedMap@std/collections/ordered_map[string, List[bool]], forced: OrderedMap@std/collections/ordered_map[string, List[string]],
-  plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]]) -> OrderedMap@std/collections/ordered_map[string, List[ParamPlan]] {
-  match self {
-    Nil() => plans,
-    Cons(head, tail) =>
-      if fixed.contains(head.name) { tail.plans_of(fixed, sites, forced, plans) } else {
-        let made_at_every_call: List[bool] = match sites.value_of(head.name) {
-          Some(known) => known,
-          None() => []
-        };
-        let forced_here: List[string] = match forced.value_of(head.name) {
-          Some(names) => names,
-          None() => []
-        };
-        let planned = head.params.param_plans(head.body, made_at_every_call, forced_here);
-        tail.plans_of(fixed, sites, forced, if planned.splits_any() { plans.with_entry(head.name, planned) } else { plans })
-      }
-  }
+fn plans_of(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool], sites: OrderedMap@std/collections/ordered_map[string, List[bool]], forced: OrderedMap@std/collections/ordered_map[string, List[string]])
+  -> OrderedMap@std/collections/ordered_map[string, List[ParamPlan]] {
+  self.fold(empty_ordered_map@std/collections/ordered_map(), |plans, f| if fixed.contains(f.name) { plans } else {
+    let planned = f.params.param_plans(f.body, sites.value_of(f.name).unwrap_or([]), forced.value_of(f.name).unwrap_or([]));
+    if planned.splits_any() { plans.with_entry(f.name, planned) } else { plans }
+  })
 }
 
 fn field_params(self: string, uses: List[FieldUse@compiler/ir/tree]) -> List[string] { uses.map(|u| self.field_name(u.index)) }
@@ -747,24 +734,15 @@ fn unbox_func(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/o
   { let mut updated = self; updated.params = params; updated.param_ymm = param_ymm; updated.body = swept.value.map_parts[Step@compiler/ir/tree](|s| s.prune(Pruning(used: swept.state, pinned: pinned))); updated }
 }
 
-fn unbox_funcs(self: List[IrFunc@compiler/ir/tree], plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]], forwarding: OrderedMap@std/collections/ordered_map[string, bool])
-  -> List[IrFunc@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: if head.needs_rewrite(plans, forwarding) { head.unbox_func(plans) } else { head },
-      tail: tail.unbox_funcs(plans, forwarding))
-  }
+fn unbox_funcs(self: Vec[IrFunc@compiler/ir/tree], plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]], forwarding: OrderedMap@std/collections/ordered_map[string, bool])
+  -> Vec[IrFunc@compiler/ir/tree] {
+  self.map(|f| if f.needs_rewrite(plans, forwarding) { f.unbox_func(plans) } else { f })
 }
 
-fn flatten_funcs(self: List[IrFunc@compiler/ir/tree]) -> List[IrFunc@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(
-      head: if head.body.fold_parts[Step@compiler/ir/tree](false, |seen, s| seen or s.has_record_block()) {
-        let mut updated = head; updated.body = with mut unbox_next = 0 { head.body.flatten() }; updated
-      } else { head },
-      tail: tail.flatten_funcs())
-  }
+fn flatten_funcs(self: Vec[IrFunc@compiler/ir/tree]) -> Vec[IrFunc@compiler/ir/tree] {
+  self.map(|f| if not f.body.fold_parts[Step@compiler/ir/tree](false, |seen, s| seen or s.has_record_block()) { f } else {
+    let mut updated = f; updated.body = with mut unbox_next = 0 { f.body.flatten() }; updated
+  })
 }
 
 pub fn unbox_records(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
@@ -774,14 +752,14 @@ pub fn unbox_records(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/
   let flattened = region { self.program_funcs().flatten_funcs() };
   let field_plan = region { flattened.field_plan_of@compiler/ir/unbox/fields(fixed) };
   let flat = region { flattened.return_fields_funcs@compiler/ir/unbox/fields(field_plan) };
-  let found_sites = region { flat.funcs_sites(Scanned(sites: empty_ordered_map@std/collections/ordered_map(), forwarding: empty_ordered_map@std/collections/ordered_map())) };
-  let plans = region { flat.plans_of(fixed, found_sites.sites, field_plan.forced, empty_ordered_map@std/collections/ordered_map()) };
+  let found_sites = region { flat.funcs_sites() };
+  let plans = region { flat.plans_of(fixed, found_sites.sites, field_plan.forced) };
   let unboxed = region { flat.unbox_funcs(plans, found_sites.forwarding) };
   let taken = region { unboxed.fields_taken_funcs@compiler/ir/unbox/fields(field_plan) };
   self.with_program_layout(region { taken.unread_swept() }, field_plan.counts)
 }
 
-fn unread_swept(self: List[IrFunc@compiler/ir/tree]) -> List[IrFunc@compiler/ir/tree] {
+fn unread_swept(self: Vec[IrFunc@compiler/ir/tree]) -> Vec[IrFunc@compiler/ir/tree] {
   self.map(|f| {
     let mut swept = f;
     swept.body = with mut unbox_dropped_reads = empty_ordered_map@std/collections/ordered_map() {

@@ -111,7 +111,7 @@ fn variant_calls(self: Value@compiler/ir/tree, so_far: OrderedMap@std/collection
 }
 
 record VariantSet {
-  funcs: List[IrFunc@compiler/ir/tree],
+  funcs: Vec[IrFunc@compiler/ir/tree],
   fields: OrderedMap@std/collections/ordered_map[string, i64],
   graph: GraphInfo,
   borrowed: OrderedMap@std/collections/ordered_map[string, List[bool]],
@@ -124,7 +124,6 @@ fn with_variant(self: VariantSet, made: Variant) -> VariantSet {
   let label = made.func.name;
   {
     let mut updated = self;
-    updated.funcs = Cons(head: made.func, tail: self.funcs);
     updated.fields = match self.fields.value_of(made.base) {
       Some(count) => self.fields.with_entry(label, count),
       None() => self.fields
@@ -135,34 +134,34 @@ fn with_variant(self: VariantSet, made: Variant) -> VariantSet {
   }
 }
 
-fn variants_wanted(self: VariantSet, changed: List[IrFunc@compiler/ir/tree]) -> List[Variant] {
+fn variants_wanted(self: VariantSet, changed: Vec[IrFunc@compiler/ir/tree]) -> Vec[Variant] {
   let by_label = self.funcs.funcs_by_label@compiler/ir/tree(empty_map());
   let calls = changed.fold(empty_ordered_map@std/collections/ordered_map(), |m, f| f.body.fold_parts[Value@compiler/ir/tree](m, |seen, v| v.variant_calls(seen)));
-  calls.entries().fold([], |made, e|
+  calls.entries().fold(empty_vec(), |made, e|
     if by_label.contains(e.key) { made } else {
       match by_label.value_of(e.value) {
-        Some(base) => Cons(head: Variant(func: { let mut updated = base; updated.name = e.key; updated }, base: e.value), tail: made),
+        Some(base) => made.push(Variant(func: { let mut updated = base; updated.name = e.key; updated }, base: e.value)),
         None() => made
       }
     })
 }
 
-fn without_unused_variants(self: List[IrFunc@compiler/ir/tree]) -> List[IrFunc@compiler/ir/tree] {
+fn without_unused_variants(self: Vec[IrFunc@compiler/ir/tree]) -> Vec[IrFunc@compiler/ir/tree] {
   let used = self.fold(empty_ordered_map@std/collections/ordered_map(), |m, f| f.body.fold_parts[Value@compiler/ir/tree](m, |seen, v| v.variant_calls(seen)));
   self.filter(|f| not f.name.is_variant() or used.contains(f.name))
 }
 
-record Redirecting { funcs: List[IrFunc@compiler/ir/tree], changed: List[IrFunc@compiler/ir/tree] }
+record Redirecting { funcs: Vec[IrFunc@compiler/ir/tree], changed: Vec[IrFunc@compiler/ir/tree] }
 
-fn redirect(self: List[IrFunc@compiler/ir/tree], facts: UniqueFacts) -> Redirecting {
-  let walked = self.fold(Redirecting(funcs: [], changed: []), |r, f|
-    if not facts.restarts.contains(f.name) { let mut updated = r; updated.funcs = Cons(head: f, tail: r.funcs); updated }
-    else {
-      let next = facts.rewritten_func(f);
-      Redirecting(funcs: Cons(head: next, tail: r.funcs),
-        changed: if next == f { r.changed } else { Cons(head: next, tail: r.changed) })
-    });
-  { let mut updated = walked; updated.funcs = walked.funcs.reverse(); updated }
+fn redirect(self: Vec[IrFunc@compiler/ir/tree], facts: UniqueFacts) -> Redirecting {
+  let mut funcs: Vec[IrFunc@compiler/ir/tree] = vec_with_capacity(self.len());
+  let mut changed: Vec[IrFunc@compiler/ir/tree] = empty_vec();
+  for f in self {
+    let next = if facts.restarts.contains(f.name) { facts.rewritten_func(f) } else { f };
+    funcs = funcs.push(next);
+    if facts.restarts.contains(f.name) and next != f { changed = changed.push(next); }
+  }
+  Redirecting(funcs: funcs, changed: changed)
 }
 
 record Plan { variants: VariantSet, facts: UniqueFacts }
@@ -171,20 +170,20 @@ fn make_plan(self: VariantSet) -> Plan { self.plan_from(self.solve()) }
 
 fn plan_from(self: VariantSet, facts: UniqueFacts) -> Plan {
   let round = region { self.funcs.redirect(facts) };
-  if round.changed == [] { Plan(variants: self, facts: facts) }
+  if round.changed.is_empty() { Plan(variants: self, facts: facts) }
   else {
     let moved = { let mut updated = self; updated.funcs = round.funcs; updated };
     let made = region { moved.variants_wanted(round.changed) };
     let copies = made.map(|v| v.func);
     let grown = made.fold(moved, |set, v| set.with_variant(v));
-    let next = { let mut updated = grown; updated.graph = region { collect_graph(copies ++ round.changed, self.graph) }; updated };
+    let next = { let mut updated = grown; updated.funcs = copies ++ round.funcs; updated.graph = region { collect_graph(copies ++ round.changed, self.graph) }; updated };
     next.plan_from(region { next.resolve_from(facts, copies, round.changed) })
   }
 }
 
-fn resolve_from(self: VariantSet, before: UniqueFacts, made: List[IrFunc@compiler/ir/tree],
-  changed: List[IrFunc@compiler/ir/tree]) -> UniqueFacts {
-  let again = relevant_ancestors(changed.map(|f| f.name), self.graph.callers, empty_ordered_map@std/collections/ordered_map());
+fn resolve_from(self: VariantSet, before: UniqueFacts, made: Vec[IrFunc@compiler/ir/tree],
+  changed: Vec[IrFunc@compiler/ir/tree]) -> UniqueFacts {
+  let again = relevant_ancestors(changed.fold([], |names, f| Cons(head: f.name, tail: names)), self.graph.callers, empty_ordered_map@std/collections/ordered_map());
   let start = {
     let mut updated = before;
     updated.callers = self.graph.callers;
