@@ -478,13 +478,13 @@ pub record AmbRwBlock { body: Block@compiler/check/checked, env: Map[string, str
 
 pub record AmbRwStmts { stmts: List[Stmt@compiler/check/checked], env: Map[string, string], next: i64 }
 
-pub record AmbRwPlaced { stmts: List[Stmt@compiler/check/checked], fields: List[Placed@compiler/check/checked], env: Map[string, string], next: i64 }
+pub record AmbRwPlaced { stmts: List[Stmt@compiler/check/checked], fields: Vec[Placed@compiler/check/checked], env: Map[string, string], next: i64 }
 
 pub record AmbRwCaptures { stmts: List[Stmt@compiler/check/checked], caps: List[Captured@compiler/check/checked], env: Map[string, string], next: i64 }
 
 pub record AmbRwArmOne { arm: Arm@compiler/check/checked, env: Map[string, string] }
 
-pub record AmbRwArmsRaw { arms: List[AmbRwArmOne], next: i64 }
+pub record AmbRwArmsRaw { arms: Vec[AmbRwArmOne], next: i64 }
 
 pub record AmbRwBinds { stmts: List[Stmt@compiler/check/checked], outer_env: Map[string, string], inner_env: Map[string, string], next: i64 }
 
@@ -548,21 +548,19 @@ fn diff_keys(tracked: List[string], base: Map[string, string], envs: List[Map[st
   tracked.filter(|head| any_env_differs(head, base, envs))
 }
 
-fn pack_keys_fields(keys: List[string], at: Pos@compiler/source, env: Map[string, string], slot: i64)
-  -> List[Placed@compiler/check/checked] {
-  match keys {
-    Nil() => [],
-    Cons(head, tail) => {
-      let var_name = env.value_of(head).unwrap_or(head);
-      Cons(head: Placed@compiler/check/checked(slot: slot, value: Expr@compiler/check/checked(at: at, kind: KVar(name: var_name))),
-        tail: pack_keys_fields(tail, at, env, slot + 1))
-    }
+fn pack_keys_fields(keys: List[string], at: Pos@compiler/source, env: Map[string, string], before: Vec[Placed@compiler/check/checked])
+  -> Vec[Placed@compiler/check/checked] {
+  let mut fields = before;
+  for key in keys {
+    fields = fields.push(Placed@compiler/check/checked(slot: fields.len(),
+      value: Expr@compiler/check/checked(at: at, kind: KVar(name: env.value_of(key).unwrap_or(key)))));
   }
+  fields
 }
 
 fn pack_result_with_keys(res: Expr@compiler/check/checked, tup_ty: Ty@compiler/source, keys: List[string], env: Map[string, string]) -> Expr@compiler/check/checked {
   Expr@compiler/check/checked(at: res.at, kind: KMake(of: tup_ty, case_index: 0,
-    fields: Cons(head: Placed@compiler/check/checked(slot: 0, value: res), tail: pack_keys_fields(keys, res.at, env, 1))))
+    fields: pack_keys_fields(keys, res.at, env, [Placed@compiler/check/checked(slot: 0, value: res)].to_vec())))
 }
 
 fn extract_keys(keys: List[string], at: Pos@compiler/source, tup_var: string, tup_ty: Ty@compiler/source,
@@ -673,11 +671,10 @@ fn extract(self: Pos@compiler/source, call_e: Expr@compiler/check/checked, ret: 
 
 fn hand_back(self: AmbRwExpr, ret: Ty@compiler/source, made: Ty@compiler/source, keys: List[string], env: Map[string, string]) -> Block@compiler/check/checked {
   if not ret.gives_nothing() { Block@compiler/check/checked(stmts: self.stmts, result: pack_result_with_keys(self.expr, made, keys, env)) } else {
-    let fields = pack_keys_fields(keys, self.expr.at, env, 0);
-    Block@compiler/check/checked(stmts: self.stmts ++ [SRun(value: self.expr)], result: match fields {
-      Cons(only, others) => if others == [] { only.value } else { Expr@compiler/check/checked(at: self.expr.at, kind: KMake(of: made, case_index: 0, fields: fields)) },
-      Nil() => self.expr
-    })
+    let fields = pack_keys_fields(keys, self.expr.at, env, empty_vec());
+    Block@compiler/check/checked(stmts: self.stmts ++ [SRun(value: self.expr)], result: if fields.is_empty() { self.expr }
+      else if fields.len() == 1 { fields.at(0).value }
+      else { Expr@compiler/check/checked(at: self.expr.at, kind: KMake(of: made, case_index: 0, fields: fields)) })
   }
 }
 
@@ -926,10 +923,10 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     KSwitch(scrutinee, arms, of, made) => {
       let s = self.lower_amb_expr(scrutinee, env, next);
       let a = self.lower_amb_arms_raw(arms, made, s.env, s.next);
-      let changed = diff_keys(self.tracked, s.env, arm_envs(a.arms));
+      let changed = diff_keys(self.tracked, s.env, a.arms.map(|one| one.env).to_list());
       match changed {
         Nil() => AmbRwExpr(stmts: s.stmts, expr: Expr@compiler/check/checked(at: e.at,
-          kind: KSwitch(scrutinee: s.expr, arms: unwrap_arms(a.arms), of: of, made: made)), env: s.env, next: a.next),
+          kind: KSwitch(scrutinee: s.expr, arms: a.arms.map(|one| one.arm), of: of, made: made)), env: s.env, next: a.next),
         Cons(..) => {
           let tup_ty = made.handed_back_with(self.key_types(changed));
           let sw_e = Expr@compiler/check/checked(at: e.at, kind: KSwitch(scrutinee: s.expr, arms: pack_arms(a.arms, made, tup_ty, changed), of: of, made: tup_ty));
@@ -950,7 +947,7 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KTry(operand, shape) => {
       let o = self.lower_amb_expr(operand, env, next);
-      let kept = { let mut updated = shape; updated.kept = pack_keys_fields(self.packed, e.at, restore_shadows(self.packed, self.outside, o.env), 0).map(|f| f.value); updated.kept_types = self.key_types(self.packed); updated };
+      let kept = { let mut updated = shape; updated.kept = pack_keys_fields(self.packed, e.at, restore_shadows(self.packed, self.outside, o.env), empty_vec()).map(|f| f.value).to_list(); updated.kept_types = self.key_types(self.packed); updated };
       AmbRwExpr(stmts: o.stmts, expr: Expr@compiler/check/checked(at: e.at, kind: KTry(operand: o.expr, shape: kept)),
         env: o.env, next: o.next)
     },
@@ -971,19 +968,29 @@ fn lower_amb_exprs(self: AmbLowerCtx, es: List[Expr@compiler/check/checked], env
   }
 }
 
-fn lower_amb_places(self: AmbLowerCtx, fs: List[Placed@compiler/check/checked], env: Map[string, string], next: i64)
+fn lower_amb_places(self: AmbLowerCtx, fs: Vec[Placed@compiler/check/checked], env: Map[string, string], next: i64)
   -> AmbRwPlaced {
-  match fs {
-    Nil() => AmbRwPlaced(stmts: [], fields: [], env: env, next: next),
-    Cons(head, tail) => {
-      let one = self.lower_amb_expr(head.value, env, next);
-      let rest = self.lower_amb_places(tail, one.env, one.next);
-      let held = one.expr.hold_before(rest.stmts, rest.next);
-      AmbRwPlaced(stmts: one.stmts ++ held.stmts,
-        fields: Cons(head: Placed@compiler/check/checked(slot: head.slot, value: held.expr), tail: rest.fields),
-        env: rest.env, next: held.next)
-    }
+  let mut lowered: Vec[AmbRwExpr] = vec_with_capacity(fs.len());
+  let mut env_now = env;
+  let mut next_now = next;
+  for f in fs {
+    let one = self.lower_amb_expr(f.value, env_now, next_now);
+    lowered = lowered.push(one);
+    env_now = one.env;
+    next_now = one.next;
   }
+  let mut stmts: List[Stmt@compiler/check/checked] = [];
+  let mut last_first: Vec[Placed@compiler/check/checked] = vec_with_capacity(fs.len());
+  let mut at = fs.len() - 1;
+  while at >= 0 {
+    let one = lowered.at(at);
+    let held = one.expr.hold_before(stmts, next_now);
+    stmts = one.stmts ++ held.stmts;
+    last_first = last_first.push(Placed@compiler/check/checked(slot: fs.at(at).slot, value: held.expr));
+    next_now = held.next;
+    at = at - 1;
+  }
+  AmbRwPlaced(stmts: stmts, fields: last_first.reverse(), env: env_now, next: next_now)
 }
 
 fn lower_amb_captures(self: AmbLowerCtx, cs: List[Captured@compiler/check/checked], env: Map[string, string], next: i64)
@@ -1001,36 +1008,19 @@ fn lower_amb_captures(self: AmbLowerCtx, cs: List[Captured@compiler/check/checke
   }
 }
 
-fn lower_amb_arms_raw(self: AmbLowerCtx, arms: List[Arm@compiler/check/checked], made: Ty@compiler/source,
+fn lower_amb_arms_raw(self: AmbLowerCtx, arms: Vec[Arm@compiler/check/checked], made: Ty@compiler/source,
   env: Map[string, string], next: i64) -> AmbRwArmsRaw {
-  match arms {
-    Nil() => AmbRwArmsRaw(arms: [], next: next),
-    Cons(head, tail) => {
-      let one = self.lower_amb_expr(head.body, env, next);
-      let body_e = match one.stmts {
-        Nil() => one.expr,
-        Cons(..) => Expr@compiler/check/checked(at: head.body.at,
-          kind: KBlock(body: Block@compiler/check/checked(stmts: one.stmts, result: one.expr), made: made))
-      };
-      let rest = self.lower_amb_arms_raw(tail, made, env, one.next);
-      AmbRwArmsRaw(arms: Cons(head: AmbRwArmOne(arm: { let mut updated = head; updated.body = body_e; updated }, env: one.env), tail: rest.arms),
-        next: rest.next)
-    }
+  let mut raw = AmbRwArmsRaw(arms: vec_with_capacity(arms.len()), next: next);
+  for arm in arms {
+    let one = self.lower_amb_expr(arm.body, env, raw.next);
+    let mut updated = arm;
+    updated.body = if one.stmts == [] { one.expr } else {
+      Expr@compiler/check/checked(at: arm.body.at, kind: KBlock(body: Block@compiler/check/checked(stmts: one.stmts, result: one.expr), made: made))
+    };
+    raw.arms = raw.arms.push(AmbRwArmOne(arm: updated, env: one.env));
+    raw.next = one.next;
   }
-}
-
-fn arm_envs(arms: List[AmbRwArmOne]) -> List[Map[string, string]] {
-  match arms {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head.env, tail: arm_envs(tail))
-  }
-}
-
-fn unwrap_arms(arms: List[AmbRwArmOne]) -> List[Arm@compiler/check/checked] {
-  match arms {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head.arm, tail: unwrap_arms(tail))
-  }
+  raw
 }
 
 fn opened_block(self: Expr@compiler/check/checked) -> Block@compiler/check/checked {
@@ -1042,7 +1032,7 @@ fn opened_block(self: Expr@compiler/check/checked) -> Block@compiler/check/check
   }
 }
 
-fn pack_arms(arms: List[AmbRwArmOne], made: Ty@compiler/source, tup_ty: Ty@compiler/source, keys: List[string]) -> List[Arm@compiler/check/checked] {
+fn pack_arms(arms: Vec[AmbRwArmOne], made: Ty@compiler/source, tup_ty: Ty@compiler/source, keys: List[string]) -> Vec[Arm@compiler/check/checked] {
   arms.map(|one| {
     let inside = one.arm.body.opened_block();
     let whole = AmbRwExpr(stmts: inside.stmts, expr: inside.result, env: one.env, next: 0);
@@ -1113,13 +1103,17 @@ fn lower_amb_tail(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KSwitch(scrutinee, arms, of, _) => {
       let s = self.lower_amb_expr(scrutinee, env, next);
-      let (done, last) = arms.fold(([], s.next), |so_far, arm| {
-        let one = self.lower_amb_tail(arm.body, s.env, so_far.1, tail);
-        let body = if one.body.stmts == [] { one.body.result } else { Expr@compiler/check/checked(at: arm.body.at, kind: KBlock(body: one.body, made: tail.made)) };
-        (Cons(head: { let mut updated = arm; updated.body = body; updated }, tail: so_far.0), one.next)
-      });
+      let mut done: Vec[Arm@compiler/check/checked] = vec_with_capacity(arms.len());
+      let mut last = s.next;
+      for arm in arms {
+        let one = self.lower_amb_tail(arm.body, s.env, last, tail);
+        let mut updated = arm;
+        updated.body = if one.body.stmts == [] { one.body.result } else { Expr@compiler/check/checked(at: arm.body.at, kind: KBlock(body: one.body, made: tail.made)) };
+        done = done.push(updated);
+        last = one.next;
+      }
       AmbRwBlock(body: Block@compiler/check/checked(stmts: s.stmts, result: Expr@compiler/check/checked(at: e.at,
-        kind: KSwitch(scrutinee: s.expr, arms: done.reverse(), of: of, made: tail.made))), env: s.env, next: last)
+        kind: KSwitch(scrutinee: s.expr, arms: done, of: of, made: tail.made))), env: s.env, next: last)
     },
     KBlock(body, _) => self.lower_amb_tail_block(body, env, next, tail),
     KCall(name, type_args, args) => if not self.hands_back_the_same(name, type_args, args, tail) { self.pack_at_end(tail, self.lower_amb_expr(e, env, next)) } else {

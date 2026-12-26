@@ -139,13 +139,8 @@ fn replace_poly_ty(self: Ty@compiler/source, unions: Map[string, PolyUnion]) -> 
   }
 }
 
-fn place_captures_as(self: List[Captured@compiler/check/checked], slot: i64, unions: Map[string, PolyUnion]) -> List[Placed@compiler/check/checked] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(
-      head: Placed@compiler/check/checked(slot: slot, value: head.value.poly_expr_rewritten(unions)),
-      tail: tail.place_captures_as(slot + 1, unions))
-  }
+fn place_captures_as(self: List[Captured@compiler/check/checked], unions: Map[string, PolyUnion]) -> Vec[Placed@compiler/check/checked] {
+  self.fold(empty_vec(), |placed, c| placed.push(Placed@compiler/check/checked(slot: placed.len(), value: c.value.poly_expr_rewritten(unions))))
 }
 
 fn capture_binder_names(count: i64, index: i64) -> List[string] {
@@ -153,19 +148,15 @@ fn capture_binder_names(count: i64, index: i64) -> List[string] {
   else { Cons(head: "#poly_cap_" ++ index.to_text(), tail: capture_binder_names(count, index + 1)) }
 }
 
-fn poly_switch_arms(sites: List[PolySite], index: i64, at: Pos@compiler/source,
-  call_type_args: List[Ty@compiler/source], args: List[Expr@compiler/check/checked]) -> List[Arm@compiler/check/checked] {
-  match sites {
-    Nil() => [],
-    Cons(head, tail) => {
-      let binders = capture_binder_names(head.captures.len(), 0);
-      let cap_exprs = binders.map(|b| Expr@compiler/check/checked(at: at, kind: KVar(name: b)));
-      let call = Expr@compiler/check/checked(at: at,
-        kind: KCall(name: head.name, type_args: head.owner_type_args ++ call_type_args, args: args ++ cap_exprs));
-      Cons(head: only_case@compiler/check/checked(index, binders, call),
-        tail: poly_switch_arms(tail, index + 1, at, call_type_args, args))
-    }
-  }
+fn poly_switch_arms(sites: List[PolySite], at: Pos@compiler/source,
+  call_type_args: List[Ty@compiler/source], args: List[Expr@compiler/check/checked]) -> Vec[Arm@compiler/check/checked] {
+  sites.fold(empty_vec(), |arms, site| {
+    let binders = capture_binder_names(site.captures.len(), 0);
+    let cap_exprs = binders.map(|b| Expr@compiler/check/checked(at: at, kind: KVar(name: b)));
+    let call = Expr@compiler/check/checked(at: at,
+      kind: KCall(name: site.name, type_args: site.owner_type_args ++ call_type_args, args: args ++ cap_exprs));
+    arms.push(only_case@compiler/check/checked(arms.len(), binders, call))
+  })
 }
 
 fn stop_after(callee: Expr@compiler/check/checked, made: Ty@compiler/source) -> ExprKind@compiler/check/checked {
@@ -208,6 +199,8 @@ impl PolyRewritten for VecOp@compiler/check/builtins {}
 
 impl[T: PolyRewritten] PolyRewritten for List[T] {}
 
+impl[T: PolyRewritten] PolyRewritten for Vec[T] {}
+
 impl PolyRewritten for Ty@compiler/source {
   fn poly_expr_rewritten(self: Ty@compiler/source, unions: Map[string, PolyUnion]) -> Ty@compiler/source { self.replace_poly_ty(unions) }
 }
@@ -224,7 +217,7 @@ impl PolyRewritten for Expr@compiler/check/checked {
                 Some(found) => found,
                 None() => panic("missing polymorphic closure site: {}", label)
               };
-              self.with_kind(KMake(of: info.union_ty, case_index: idx, fields: captures.place_captures_as(0, unions)))
+              self.with_kind(KMake(of: info.union_ty, case_index: idx, fields: captures.place_captures_as(unions)))
             },
             None() => self
           }
@@ -238,9 +231,9 @@ impl PolyRewritten for Expr@compiler/check/checked {
             let rw_callee = callee.poly_expr_rewritten(unions);
             let rw_args = args.poly_expr_rewritten(unions);
             let rw_type_args = call_type_args.poly_expr_rewritten(unions);
-            let arms = poly_switch_arms(info.sites, 0, self.at, rw_type_args, rw_args);
+            let arms = poly_switch_arms(info.sites, self.at, rw_type_args, rw_args);
             let made = ret.replace_poly_ty(unions);
-            self.with_kind(if arms == [] { stop_after(rw_callee, made) } else { KSwitch(scrutinee: rw_callee, arms: arms, of: info.union_ty, made: made) })
+            self.with_kind(if arms.is_empty() { stop_after(rw_callee, made) } else { KSwitch(scrutinee: rw_callee, arms: arms, of: info.union_ty, made: made) })
           },
           None() => panic("no polymorphic closure flows to this call")
         },
