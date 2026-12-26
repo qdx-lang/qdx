@@ -86,11 +86,11 @@ ambient mut locals: OrderedMap@std/collections/ordered_map[string, Value]
 
 ambient mut returned: Option[Value]
 
-ambient mut given_back: List[Value]
+ambient mut given_back: Vec[Value]
 
 ambient mut ambients_bound: OrderedMap@std/collections/ordered_map[string, Option[Value]]
 
-record EarlierCall { label: string, args: List[Value] }
+record EarlierCall { label: string, args: Vec[Value] }
 
 ambient saved_call: Option[EarlierCall]
 
@@ -138,28 +138,20 @@ fn read_name(name: string, env: OrderedMap@std/collections/ordered_map[string, V
   }
 }
 
-fn set_assigned(names: List[string], values: List[Value]) -> () {
-  match names {
-    Nil() => (),
-    Cons(name, later) => match values {
-      Nil() => (),
-      Cons(value, rest) => {
-        if locals.contains(name) { locals = locals.with_entry(name, value); }
-        set_assigned(later, rest)
-      }
-    }
-  }
+fn set_assigned(name: string, value: Value) -> () {
+  if locals.contains(name) { locals = locals.with_entry(name, value); }
 }
 
-fn bind_values(names: List[string], values: List[Value], env: OrderedMap@std/collections/ordered_map[string, Value])
+fn bind_values(names: List[string], values: Vec[Value], env: OrderedMap@std/collections/ordered_map[string, Value])
   -> OrderedMap@std/collections/ordered_map[string, Value] {
-  match names {
-    Nil() => env,
-    Cons(name, later) => match values {
-      Nil() => env,
-      Cons(value, rest) => bind_values(later, rest, if name == ignored_field@compiler/source { env } else { env.with_entry(name, value) })
-    }
+  let mut bound = env;
+  let mut at = 0;
+  for name in names {
+    if at == values.len() { break; }
+    if name != ignored_field@compiler/source { bound = bound.with_entry(name, values.at(at)); }
+    at = at + 1;
   }
+  bound
 }
 
 fn is_true(self: Value) -> bool {
@@ -173,22 +165,30 @@ fn is_true(self: Value) -> bool {
   }
 }
 
-fn evaluate_all(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], items: Vec[Expr@compiler/check/checked]) -> List[Value] {
-  self.evaluate_from(env, items, 0)
+fn evaluate_all(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], items: Vec[Expr@compiler/check/checked]) -> Vec[Value] {
+  if items.is_empty() { empty_vec() } else { self.evaluate_into(env, items, 0, false, vec_with_capacity(items.len())) }
 }
 
-fn evaluate_from(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], items: Vec[Expr@compiler/check/checked], at: i64) -> List[Value] {
-  if at == items.len() { [] }
+fn evaluate_into(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], items: Vec[Expr@compiler/check/checked], at: i64, any_mut: bool, values: Vec[Value]) -> Vec[Value] {
+  if at == items.len() { if any_mut { self.evaluate_passed_mut(env, items, values) } else { values } }
   else {
     let item = items.at(at);
-    if item.is_passed_mut() {
-      let later = self.evaluate_from(env, items, at + 1);
-      Cons(head: self.evaluate(env, item), tail: later)
-    } else {
-      let first = self.evaluate(env, item);
-      Cons(head: first, tail: self.evaluate_from(env, items, at + 1))
+    if item.is_passed_mut() { self.evaluate_into(env, items, at + 1, true, values.push(VInt(value: 0))) }
+    else {
+      let value = self.evaluate(env, item);
+      self.evaluate_into(env, items, at + 1, any_mut, values.push(value))
     }
   }
+}
+
+fn evaluate_passed_mut(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], items: Vec[Expr@compiler/check/checked], values: Vec[Value]) -> Vec[Value] {
+  let mut all = values;
+  let mut at = items.len() - 1;
+  while at >= 0 {
+    if items.at(at).is_passed_mut() { all = all.with_at(at, self.evaluate(env, items.at(at))); }
+    at = at - 1;
+  }
+  all
 }
 
 fn is_passed_mut(self: Expr@compiler/check/checked) -> bool {
@@ -210,7 +210,7 @@ fn evaluate_stmts(self: Running, env: OrderedMap@std/collections/ordered_map[str
     match s {
       SBind(name, value) => {
         let bound = self.evaluate(inside, value);
-        set_assigned([name], [bound]);
+        set_assigned(name, bound);
         inside = inside.with_entry(name, bound);
       },
       SRun(value) => { self.evaluate(inside, value); }
@@ -269,7 +269,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       match returned {
         Some(_) => unit_value(),
         None() => match (compared.float_kind_of(), l.label_of_function(), r.label_of_function()) {
-          (Some(kind), _, _) => VBool(value: compare_floats(op.float_comparison(), kind, [l].number_at(0), [r].number_at(0))),
+          (Some(kind), _, _) => VBool(value: compare_floats(op.float_comparison(), kind, l.number_in(), r.number_in())),
           (None(), Some(first), Some(second)) => if self.early { give_up() } else { self.compare_numbers(op, first, second) },
           (None(), _, _) => self.known(e.at, compare_values(op, compared, l, r))
         }
@@ -298,8 +298,8 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       match returned {
         Some(_) => unit_value(),
         None() => match held {
-          VFunction(_, _, captures, _) => captures.field_at(index - closure_header_words@compiler/check/checked),
-          VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => held.block_fields().field_at(index)
+          VFunction(_, _, captures, _) => captures.at(index - closure_header_words@compiler/check/checked),
+          VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => held.block_fields().at(index)
         }
       }
     },
@@ -319,10 +319,10 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
         None() =>
           if self.early and (stays_in_program(which, given) or asks_who(which, given)) { give_up() }
           else if asks_who(which, given) { self.evaluate_identity(which, given) }
-          else if which == MStop@compiler/check/builtins() { self.stop_with(given.field_at(0)) }
+          else if which == MStop@compiler/check/builtins() { self.stop_with(given.at(0)) }
           else {
             let wrong_count = match which.shifted_lane() {
-              Some(kind) => args.count_of_shift().refuse_written(self.constants, kind, Some(value: given.field_at(1))),
+              Some(kind) => args.count_of_shift().refuse_written(self.constants, kind, Some(value: given.at(1))),
               None() => None()
             };
             match wrong_count {
@@ -360,10 +360,10 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       match held {
         VBlock(_, tag, fields) =>
           if returned != None() { unit_value() }
-          else if tag == shape.ok_index { fields.field_at(0) }
+          else if tag == shape.ok_index { fields.at(0) }
           else {
             returned = Some(value: match shape.wrap_case {
-              Some(wrapped) => VBlock(tagged: true, tag: wrapped, fields: if shape.has_error { fields } else { [] }),
+              Some(wrapped) => VBlock(tagged: true, tag: wrapped, fields: if shape.has_error { fields } else { empty_vec() }),
               None() => held
             });
             unit_value()
@@ -391,7 +391,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
     KWith(bindings, body) => {
       let values = self.evaluate_all(env, bindings.ambient_bind_values@compiler/check/checked());
       let names = bindings.map(|b| b.name).to_list();
-      let outer = names.map(|name| ambients_bound.value_of(name).unwrap_or(None()));
+      let outer = bindings.map(|b| ambients_bound.value_of(b.name).unwrap_or(None()));
       ambients_bound = bind_ambients(names, values.map(|v| Some(value: v)), ambients_bound);
       let result = self.evaluate_block(env, body);
       ambients_bound = bind_ambients(names, outer, ambients_bound);
@@ -411,8 +411,8 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
         Some(_) => unit_value(),
         None() =>
           if name == raw_reflect_shape@compiler/check/builtins { self.reflect(e.at, types, given) }
-          else if name == case_index_shape@compiler/check/builtins { VInt(value: given.field_at(0).case_of_value()) }
-          else if name == embed_shape@compiler/check/builtins { self.read_embedded(e.at, given.field_at(0).text_of(), types.first_type@compiler/check/context()) }
+          else if name == case_index_shape@compiler/check/builtins { VInt(value: given.at(0).case_of_value()) }
+          else if name == embed_shape@compiler/check/builtins { self.read_embedded(e.at, given.at(0).text_of(), types.first_type@compiler/check/context()) }
           else { self.cannot_run(e.at, "'" ++ name ++ "' does not run in the compiler") }
       }
     },
@@ -424,7 +424,7 @@ const no_result: string = "this has no result for the values it is given"
 
 const largest_early_buffer: i64 = 1048576
 
-fn stays_in_program(which: MachineOp@compiler/check/builtins, given: List[Value]) -> bool {
+fn stays_in_program(which: MachineOp@compiler/check/builtins, given: Vec[Value]) -> bool {
   match which {
     MStop() | MOpaque(_) => true,
     MRaw(op) => op == RoAlloc@compiler/check/builtins() and given.number_at(0) > largest_early_buffer,
@@ -435,19 +435,19 @@ fn stays_in_program(which: MachineOp@compiler/check/builtins, given: List[Value]
   }
 }
 
-fn evaluate_builtin(which: MachineOp@compiler/check/builtins, given: List[Value]) -> Option[Value] {
+fn evaluate_builtin(which: MachineOp@compiler/check/builtins, given: Vec[Value]) -> Option[Value] {
   match which {
     MFloat(op) => evaluate_float(op, given),
     MVec(op) => evaluate_vec(op, given),
     MSimd(op) => evaluate_vector(op, given),
-    MOpaque(_) => Some(value: given.field_at(0)),
+    MOpaque(_) => Some(value: given.at(0)),
     MRotateRight(width) | MRotateLeft(width) => evaluate_whole(which, width, given.number_at(0), given.number_at(1)),
     MLeadingZeros(width) => evaluate_whole(which, width, given.number_at(0), 0),
     MOverflows(_, width) => evaluate_whole(which, width, given.number_at(0), given.number_at(1)),
     MLoadLe(width) => read_whole(given.bytes_at_place(0), given.number_at(1), width).map(|n| VInt(value: n)),
     MSwapBytes(width) => Some(value: VInt(value: swap_whole_bytes(width, given.number_at(0)))),
     MMulHigh(width) => Some(value: VInt(value: multiply_high(width, given.number_at(0), given.number_at(1)))),
-    MLen() => match given.field_at(0) {
+    MLen() => match given.at(0) {
       VVec(items) => Some(value: VInt(value: items.length)),
       VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VPointer(..) | VCode(_) | VFunction(..) => evaluate_bytes(which, given)
     },
@@ -465,20 +465,17 @@ fn assign_name(name: string, is_ambient: bool, held: Value) -> i64 {
   0
 }
 
-fn give_back(args: Vec[Expr@compiler/check/checked], results: List[Value]) -> i64 {
-  if results == [] { 0 } else { args.assign_each(results) }
+fn give_back(args: Vec[Expr@compiler/check/checked], results: Vec[Value]) -> i64 {
+  if results.is_empty() { 0 } else { args.assign_each(results) }
 }
 
-fn assign_each(self: Vec[Expr@compiler/check/checked], results: List[Value]) -> i64 {
-  let mut left = results;
+fn assign_each(self: Vec[Expr@compiler/check/checked], results: Vec[Value]) -> i64 {
+  let mut at = 0;
   for arg in self {
     match arg.kind {
-      KMutArg(name, is_ambient, _) => match left {
-        Nil() => {},
-        Cons(first, later) => {
-          assign_name(name, is_ambient, first);
-          left = later;
-        }
+      KMutArg(name, is_ambient, _) => if at < results.len() {
+        assign_name(name, is_ambient, results.at(at));
+        at = at + 1;
       },
       KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..)
         | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..)
@@ -495,31 +492,33 @@ fn read_ambient(self: Running, at: Pos@compiler/source, name: string) -> Value {
   }
 }
 
-fn bind_ambients(names: List[string], values: List[Option[Value]], bound: OrderedMap@std/collections/ordered_map[string, Option[Value]])
+fn bind_ambients(names: List[string], values: Vec[Option[Value]], bound: OrderedMap@std/collections/ordered_map[string, Option[Value]])
   -> OrderedMap@std/collections/ordered_map[string, Option[Value]] {
-  match names {
-    Nil() => bound,
-    Cons(name, later) => match values {
-      Nil() => bound,
-      Cons(first, rest) => bind_ambients(later, rest, bound.with_entry(name, first))
-    }
+  let mut now = bound;
+  let mut at = 0;
+  for name in names {
+    now = now.with_entry(name, values.at(at));
+    at = at + 1;
   }
+  now
 }
 
-fn changed_params(names: List[string], modes: List[ParamMode@compiler/source], env: OrderedMap@std/collections/ordered_map[string, Value]) -> List[Value] {
-  match names {
-    Nil() => [],
-    Cons(name, later) => match modes {
-      Nil() => [],
-      Cons(mode, rest) => {
-        let more = changed_params(later, rest, env);
-        if mode == ModeMut@compiler/source() { Cons(head: read_name(name, env), tail: more) } else { more }
+fn changed_params(names: List[string], modes: List[ParamMode@compiler/source], env: OrderedMap@std/collections/ordered_map[string, Value]) -> Vec[Value] {
+  let mut changed: Vec[Value] = empty_vec();
+  let mut left = names;
+  for mode in modes {
+    match left {
+      Nil() => { break; },
+      Cons(name, later) => {
+        if mode == ModeMut@compiler/source() { changed = changed.push(read_name(name, env)); }
+        left = later;
       }
     }
   }
+  changed
 }
 
-fn block_fields(self: Value) -> List[Value] {
+fn block_fields(self: Value) -> Vec[Value] {
   match self {
     VBlock(_, _, fields) => fields,
     VInt(_) | VBool(_) | VBytes(_) | VVec(_) | VPointer(..) | VCode(_) | VFunction(..) => panic("a macro reads a field of a value without fields")
@@ -550,7 +549,7 @@ fn stop_with(self: Running, message: Value) -> never {
   }
 }
 
-fn repeats_a_call(label: string, args: List[Value]) -> bool {
+fn repeats_a_call(label: string, args: Vec[Value]) -> bool {
   match saved_call {
     None() => false,
     Some(earlier) =>
@@ -571,7 +570,7 @@ fn not_const_problem(callee: Func@compiler/check/checked) -> string {
   "'" ++ callee.name.unlabell@compiler/source() ++ owner ++ "' is not a 'const fn'"
 }
 
-fn call_function(self: Running, at: Pos@compiler/source, label: string, args: List[Value],
+fn call_function(self: Running, at: Pos@compiler/source, label: string, args: Vec[Value],
   names: OrderedMap@std/collections/ordered_map[string, string]) -> Value {
   match returned {
     Some(_) => unit_value(),
@@ -588,7 +587,7 @@ fn call_function(self: Running, at: Pos@compiler/source, label: string, args: Li
   }
 }
 
-fn enter_function(self: Running, label: string, callee: Func@compiler/check/checked, args: List[Value],
+fn enter_function(self: Running, label: string, callee: Func@compiler/check/checked, args: Vec[Value],
   names: OrderedMap@std/collections/ordered_map[string, string]) -> Value {
   let home = label.module_of_label();
   let mut inside = self;
@@ -605,14 +604,14 @@ fn enter_function(self: Running, label: string, callee: Func@compiler/check/chec
   } else { with call_depth = here { inside.run_body(env, callee) } }
 }
 
-fn call_value(self: Running, at: Pos@compiler/source, called: Value, given: List[Value]) -> Value {
+fn call_value(self: Running, at: Pos@compiler/source, called: Value, given: Vec[Value]) -> Value {
   match called {
     VFunction(label, _, captures, names) => self.call_function(at, label, given ++ captures, names),
     VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => unit_value()
   }
 }
 
-fn call_with_types(self: Running, at: Pos@compiler/source, called: Value, fn_type: Ty@compiler/source, types: List[Ty@compiler/source], given: List[Value])
+fn call_with_types(self: Running, at: Pos@compiler/source, called: Value, fn_type: Ty@compiler/source, types: List[Ty@compiler/source], given: Vec[Value])
   -> Value {
   match called {
     VFunction(name, type_args, captures, names) => {
@@ -627,7 +626,7 @@ fn call_with_types(self: Running, at: Pos@compiler/source, called: Value, fn_typ
 fn run_body(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], callee: Func@compiler/check/checked) -> Value {
   let made = with mut locals = empty_ordered_map@std/collections/ordered_map(), mut returned = None() {
     let result = self.evaluate_block(env, callee.body);
-    given_back = if gave_up { [] } else { changed_params(callee.params, callee.modes, env) };
+    given_back = if gave_up { empty_vec() } else { changed_params(callee.params, callee.modes, env) };
     returned.unwrap_or(result)
   };
   if gave_up { give_up() } else { made }

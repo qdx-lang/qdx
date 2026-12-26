@@ -3,26 +3,30 @@ record SeenType { type: Ty@compiler/source, views: i64 }
 #[derive(Equal)]
 record Origin { case: i64, views: i64 }
 
-record HeldCase { origin: Origin, whole: string, pieces: List[Value] }
+record HeldCase { origin: Origin, whole: string, pieces: Vec[Value] }
 
 record MadeField { origin: Origin, index: i64, name: string, piece: Expr@compiler/check/checked }
 
 fn text_value(text: string) -> Value { VBytes(text: text.to_bytes()) }
 
-fn record_value(fields: List[Value]) -> Value { VBlock(tagged: false, tag: 0, fields: fields) }
+fn record_value(fields: Vec[Value]) -> Value { VBlock(tagged: false, tag: 0, fields: fields) }
 
-fn list_value(items: List[Value]) -> Value {
-  items.reverse().fold(VBlock(tagged: true, tag: 0, fields: []), |rest, item| VBlock(tagged: true, tag: 1, fields: [item, rest]))
+fn list_value(items: Vec[Value]) -> Value {
+  items.reverse().fold(VBlock(tagged: true, tag: 0, fields: empty_vec()), |rest, item| VBlock(tagged: true, tag: 1, fields: [item, rest].to_vec()))
 }
 
-fn read_list(self: Value) -> List[Value] {
-  match self.block_fields() {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head, tail: tail.field_at(0).read_list())
+fn read_list(self: Value) -> Vec[Value] {
+  let mut items: Vec[Value] = empty_vec();
+  let mut left = self.block_fields();
+  while not left.is_empty() {
+    items = items.push(left.at(0));
+    left = left.at(1).block_fields();
   }
+  items
 }
 test read_list_gives_back_what_a_list_was_made_of {
-  let two: List[Value] = [VInt(value: 1), VInt(value: 2)];
+  let one: Value = VInt(value: 1);
+  let two = [one, VInt(value: 2)].to_vec();
   list_value(two).read_list() == two
 }
 
@@ -40,61 +44,55 @@ fn code_in(self: Value) -> Expr@compiler/check/checked {
   }
 }
 
-fn origin_value(self: Origin) -> Value { record_value([VInt(value: self.case), VInt(value: self.views)]) }
+fn origin_value(self: Origin) -> Value { record_value([VInt(value: self.case), VInt(value: self.views)].to_vec()) }
 
 fn origin_in(self: Value) -> Origin {
   let fields = self.block_fields();
   Origin(case: fields.number_at(0), views: fields.number_at(1))
 }
 
-fn place_value(at: Pos@compiler/source) -> Value { record_value([text_value(at.file), VInt(value: at.line), VInt(value: at.col)]) }
+fn place_value(at: Pos@compiler/source) -> Value { record_value([text_value(at.file), VInt(value: at.line), VInt(value: at.col)].to_vec()) }
 
 fn note_value(self: Running, note: NoteDecl@compiler/source) -> Value {
-  let tagged: fn(i64, List[Value]) -> Value = |tag, fields| VBlock(tagged: true, tag: tag, fields: fields);
+  let tagged: fn(i64, Vec[Value]) -> Value = |tag, fields| VBlock(tagged: true, tag: tag, fields: fields);
   record_value([text_value(note.name), match note.kind {
-    NkFlag() => tagged(0, []),
-    NkText(text) => tagged(1, [text_value(text)]),
-    NkInt(number) => tagged(2, [VInt(value: number)]),
-    NkBool(holds) => tagged(3, [VBool(value: holds)]),
+    NkFlag() => tagged(0, empty_vec()),
+    NkText(text) => tagged(1, [text_value(text)].to_vec()),
+    NkInt(number) => tagged(2, [VInt(value: number)].to_vec()),
+    NkBool(holds) => tagged(3, [VBool(value: holds)].to_vec()),
     NkConstant(name) => self.read_constant(name),
     NkExpr(_) => panic("a note without a constant reached a macro")
-  }])
+  }].to_vec())
 }
 
-fn note_values(self: Running, notes: List[NoteDecl@compiler/source]) -> List[Value] {
-  match notes {
-    Nil() => [],
-    Cons(head, tail) => {
-      let first = self.note_value(head);
-      Cons(head: first, tail: self.note_values(tail))
-    }
-  }
+fn note_values(self: Running, notes: List[NoteDecl@compiler/source]) -> Vec[Value] {
+  let mut values: Vec[Value] = empty_vec();
+  for note in notes { values = values.push(self.note_value(note)); }
+  values
 }
 
-fn info_values(self: Running, field: Param@compiler/source, index: i64) -> List[Value] {
-  [text_value(field.name), VInt(value: index), list_value(self.note_values(field.notes)), place_value(field.at)]
+fn info_values(self: Running, field: Param@compiler/source, index: i64) -> Vec[Value] {
+  [text_value(field.name), VInt(value: index), list_value(self.note_values(field.notes)), place_value(field.at)].to_vec()
 }
 
 fn field_value(self: Running, field: Param@compiler/source, index: i64, from: Origin) -> Value {
-  record_value(self.info_values(field, index) ++ [from.origin_value()])
+  record_value(self.info_values(field, index).push(from.origin_value()))
 }
 
-fn list_infos(self: Running, fields: List[Param@compiler/source], index: i64) -> List[Value] {
-  match fields {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: record_value(self.info_values(head, index)), tail: self.list_infos(tail, index + 1))
-  }
+fn list_infos(self: Running, fields: List[Param@compiler/source]) -> Vec[Value] {
+  let mut infos: Vec[Value] = empty_vec();
+  for field in fields { infos = infos.push(record_value(self.info_values(field, infos.len()))); }
+  infos
 }
 
-fn case_values(self: Running, cases: List[CaseDecl@compiler/source], index: i64, views: i64) -> List[Value] {
-  match cases {
-    Nil() => [],
-    Cons(head, tail) => {
-      let from = Origin(case: index, views: views);
-      Cons(head: record_value([text_value(head.name.bare_name@compiler/source()), VInt(value: index), list_value(self.note_values(head.notes)),
-        place_value(head.at), list_value(self.list_infos(head.fields, 0)), from.origin_value()]), tail: self.case_values(tail, index + 1, views))
-    }
+fn case_values(self: Running, cases: List[CaseDecl@compiler/source], views: i64) -> Vec[Value] {
+  let mut values: Vec[Value] = empty_vec();
+  for c in cases {
+    let from = Origin(case: values.len(), views: views);
+    values = values.push(record_value([text_value(c.name.bare_name@compiler/source()), VInt(value: from.case), list_value(self.note_values(c.notes)),
+      place_value(c.at), list_value(self.list_infos(c.fields)), from.origin_value()].to_vec()));
   }
+  values
 }
 
 fn tuple_params(items: List[Ty@compiler/source], index: i64) -> List[Param@compiler/source] {
@@ -175,7 +173,7 @@ fn write_name(name: string) -> string {
 }
 
 fn hold_case(self: Running, t: Ty@compiler/source, case: Value) -> Value {
-  let from = case.block_fields().field_at(5).origin_in();
+  let from = case.block_fields().at(5).origin_in();
   let seen = self.view_at(t, from.views);
   let whole = write_name("value");
   keep_type(whole, seen);
@@ -183,7 +181,7 @@ fn hold_case(self: Running, t: Ty@compiler/source, case: Value) -> Value {
   let pieces = if seen.is_function() { self.read_captures(self.read_var(whole), fields) }
     else if seen.is_union_type() { self.name_fields(fields) }
     else { self.read_fields(self.read_var(whole), seen, fields.len()) };
-  record_value([from.origin_value(), text_value(whole), record_value(pieces.map(|p| VCode(piece: p)).to_list())])
+  record_value([from.origin_value(), text_value(whole), record_value(pieces.map(|p| VCode(piece: p)))].to_vec())
 }
 
 fn read_var(self: Running, name: string) -> Expr@compiler/check/checked { Expr@compiler/check/checked(at: self.place, kind: KVar(name: name)) }
@@ -206,15 +204,15 @@ fn read_fields(self: Running, whole: Expr@compiler/check/checked, of: Ty@compile
 
 fn read_held(self: Value) -> HeldCase {
   let parts = self.block_fields();
-  HeldCase(origin: parts.field_at(0).origin_in(), whole: parts.field_at(1).text_of(), pieces: parts.field_at(2).block_fields())
+  HeldCase(origin: parts.at(0).origin_in(), whole: parts.at(1).text_of(), pieces: parts.at(2).block_fields())
 }
 
 fn read_piece(self: Running, held: HeldCase, field: Value) -> Value {
   let parts = field.block_fields();
-  if parts.field_at(4).origin_in() != held.origin {
-    self.refuse_use("the macro used here reads the field '" ++ parts.field_at(0).text_of() ++ "' from another case than the one it belongs to")
+  if parts.at(4).origin_in() != held.origin {
+    self.refuse_use("the macro used here reads the field '" ++ parts.at(0).text_of() ++ "' from another case than the one it belongs to")
   };
-  held.pieces.field_at(parts.number_at(1))
+  held.pieces.at(parts.number_at(1))
 }
 
 fn binders_of(self: HeldCase) -> List[string] {
@@ -223,24 +221,24 @@ fn binders_of(self: HeldCase) -> List[string] {
     KInt(_) | KBool(_) | KBytes(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
       | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..)
       | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => panic("a held field of a union has no name")
-  })
+  }).to_list()
 }
 
 record CaseArm { held: HeldCase, body: Expr@compiler/check/checked }
 
 fn read_arm(self: Value) -> CaseArm {
   let parts = self.block_fields();
-  CaseArm(held: parts.field_at(0).read_held(), body: parts.field_at(1).code_in())
+  CaseArm(held: parts.at(0).read_held(), body: parts.at(1).code_in())
 }
 
-fn first_arm(self: List[CaseArm]) -> CaseArm {
-  match self {
-    Nil() => panic("a macro takes a value apart without any case"),
-    Cons(head, _) => head
+fn first_arm(self: Vec[CaseArm]) -> CaseArm {
+  match self.get(0) {
+    Some(arm) => arm,
+    None() => panic("a macro takes a value apart without any case")
   }
 }
 
-fn write_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, value: Expr@compiler/check/checked, arms: List[CaseArm],
+fn write_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, value: Expr@compiler/check/checked, arms: Vec[CaseArm],
   other: Vec[Expr@compiler/check/checked]) -> Expr@compiler/check/checked {
   let first = arms.first_arm();
   let views = first.held.origin.views;
@@ -250,7 +248,7 @@ fn write_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, v
     self.write_closure_cases(seen, made, shown, arms.map(|a| ClosureArm(case: a.held.origin.case, names: [a.held.whole], body: a.body)), other)
   }
   else if seen.is_union_type() {
-    let written = arms.map(|a| only_case@compiler/check/checked(a.held.origin.case, a.held.binders_of(), a.body)).to_vec();
+    let written = arms.map(|a| only_case@compiler/check/checked(a.held.origin.case, a.held.binders_of(), a.body));
     let left = cases_left(self.list_cases(seen), arms.map(|a| a.held.origin.case));
     self.write_here(KSwitch@compiler/check/checked(scrutinee: shown, of: seen, made: made,
       arms: if left.is_empty() { written } else { written ++ other.map(|body| Arm@compiler/check/checked(cases: left, body: body)) }))
@@ -264,11 +262,11 @@ record SameArm { left: HeldCase, right: HeldCase, body: Expr@compiler/check/chec
 
 fn read_same_arm(self: Value) -> SameArm {
   let parts = self.block_fields();
-  SameArm(left: parts.field_at(0).read_held(), right: parts.field_at(1).read_held(), body: parts.field_at(2).code_in())
+  SameArm(left: parts.at(0).read_held(), right: parts.at(1).read_held(), body: parts.at(2).code_in())
 }
 
 fn write_same_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, left: Expr@compiler/check/checked, right: Expr@compiler/check/checked,
-  arms: List[SameArm], other: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+  arms: Vec[SameArm], other: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
   if t.is_function() {
     self.write_same_closures(t, made, left, right,
       arms.map(|a| ClosureArm(case: a.left.origin.case, names: [a.left.whole, a.right.whole], body: a.body)), other)
@@ -277,18 +275,17 @@ fn write_same_cases(self: Running, t: Ty@compiler/source, made: Ty@compiler/sour
   }
 }
 
-fn match_right(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, right: Expr@compiler/check/checked, arms: List[SameArm],
-  other: Expr@compiler/check/checked) -> List[CaseArm] {
-  match arms {
-    Nil() => [],
-    Cons(head, tail) => {
-      let body = self.write_cases(t, made, right, [CaseArm(held: head.right, body: head.body)], [other].to_vec());
-      Cons(head: CaseArm(held: head.left, body: body), tail: self.match_right(t, made, right, tail, other))
-    }
+fn match_right(self: Running, t: Ty@compiler/source, made: Ty@compiler/source, right: Expr@compiler/check/checked, arms: Vec[SameArm],
+  other: Expr@compiler/check/checked) -> Vec[CaseArm] {
+  let mut matched: Vec[CaseArm] = vec_with_capacity(arms.len());
+  for arm in arms {
+    let body = self.write_cases(t, made, right, [CaseArm(held: arm.right, body: arm.body)].to_vec(), [other].to_vec());
+    matched = matched.push(CaseArm(held: arm.left, body: body));
   }
+  matched
 }
 
-fn cases_left(cases: List[CaseDecl@compiler/source], taken: List[i64]) -> Vec[CaseMatch@compiler/check/checked] {
+fn cases_left(cases: List[CaseDecl@compiler/source], taken: Vec[i64]) -> Vec[CaseMatch@compiler/check/checked] {
   let mut left: Vec[CaseMatch@compiler/check/checked] = empty_vec();
   let mut index = 0;
   for c in cases {
@@ -302,11 +299,11 @@ fn cases_left(cases: List[CaseDecl@compiler/source], taken: List[i64]) -> Vec[Ca
 
 fn read_made(self: Value) -> MadeField {
   let parts = self.block_fields();
-  MadeField(origin: parts.field_at(0).origin_in(), index: parts.number_at(1), name: parts.field_at(2).text_of(), piece: parts.field_at(3).code_in())
+  MadeField(origin: parts.at(0).origin_in(), index: parts.number_at(1), name: parts.at(2).text_of(), piece: parts.at(3).code_in())
 }
 
-fn make_case(self: Running, t: Ty@compiler/source, case: Value, given: List[MadeField]) -> Value {
-  let from = case.block_fields().field_at(5).origin_in();
+fn make_case(self: Running, t: Ty@compiler/source, case: Value, given: Vec[MadeField]) -> Value {
+  let from = case.block_fields().at(5).origin_in();
   if from.views > 0 {
     self.refuse_use("'" ++ t.type_name() ++ "' is opaque, so the macro used here cannot make one")
   };
@@ -317,41 +314,37 @@ fn make_case(self: Running, t: Ty@compiler/source, case: Value, given: List[Made
   VCode(piece: if t.is_function() { self.make_closure(t, from, placed) } else { self.write_here(KMake(of: t, case_index: from.case, fields: placed)) })
 }
 
-fn place_made(self: Running, t: Ty@compiler/source, fields: List[Param@compiler/source], given: List[MadeField]) -> Vec[Placed@compiler/check/checked] {
+fn place_made(self: Running, t: Ty@compiler/source, fields: List[Param@compiler/source], given: Vec[MadeField]) -> Vec[Placed@compiler/check/checked] {
   let mut placed: Vec[Placed@compiler/check/checked] = empty_vec();
   for field in fields {
     let slot = placed.len();
-    let piece = match given.filter(|m| m.index == slot) {
-      Nil() => self.refuse_use("the macro used here makes a '" ++ t.type_name() ++ "' without its field '" ++ field.name ++ "'"),
-      Cons(only, more) => if more.len() == 0 { only.piece }
-        else { self.refuse_use("the macro used here gives the field '" ++ field.name ++ "' of '" ++ t.type_name() ++ "' more than once") }
-    };
-    placed = placed.push(Placed@compiler/check/checked(slot: slot, value: piece));
+    let own = given.filter(|m| m.index == slot);
+    if own.is_empty() { self.refuse_use("the macro used here makes a '" ++ t.type_name() ++ "' without its field '" ++ field.name ++ "'") }
+    if own.len() > 1 { self.refuse_use("the macro used here gives the field '" ++ field.name ++ "' of '" ++ t.type_name() ++ "' more than once") }
+    placed = placed.push(Placed@compiler/check/checked(slot: slot, value: own.at(0).piece));
   }
   placed
 }
 
 fn fail_at_place(self: Running, place: Value, message: string) -> never {
   let parts = place.block_fields();
-  self.cannot_go_on(Pos@compiler/source(file: parts.field_at(0).text_of(), line: parts.number_at(1), col: parts.number_at(2)), message)
+  self.cannot_go_on(Pos@compiler/source(file: parts.at(0).text_of(), line: parts.number_at(1), col: parts.number_at(2)), message)
 }
 
 fn open_next(self: Running, at: Pos@compiler/source, t: Ty@compiler/source, left: Value, none: Value, some: Value) -> Value {
   let parts = left.block_fields();
-  let from = parts.field_at(0).origin_in();
-  match parts.field_at(1).read_list() {
-    Nil() => self.call_value(at, none, []),
-    Cons(first, later) => {
-      let index = [first].number_at(0);
-      let field = self.case_of(t, from).fields.param_at(index);
-      let fn_type = self.owner.concrete_param_types().type_at(2);
-      match copied.growth.field_problem(field, fn_type) {
-        Some(problem) => self.refuse_use(problem),
-        None() => ()
-      };
-      let rest = record_value([from.origin_value(), list_value(later)]);
-      self.call_with_types(at, some, fn_type, [field.type], [self.field_value(field, index, from), rest])
-    }
+  let from = parts.at(0).origin_in();
+  let cell = parts.at(1).block_fields();
+  if cell.is_empty() { self.call_value(at, none, empty_vec()) } else {
+    let index = cell.number_at(0);
+    let field = self.case_of(t, from).fields.param_at(index);
+    let fn_type = self.owner.concrete_param_types().type_at(2);
+    match copied.growth.field_problem(field, fn_type) {
+      Some(problem) => self.refuse_use(problem),
+      None() => ()
+    };
+    let rest = record_value([from.origin_value(), cell.at(1)].to_vec());
+    self.call_with_types(at, some, fn_type, [field.type], [self.field_value(field, index, from), rest].to_vec())
   }
 }
 
@@ -374,7 +367,7 @@ fn view_clause(self: Running, t: Ty@compiler/source) -> Option[ViewClause@compil
 }
 
 fn open_view(self: Running, at: Pos@compiler/source, t: Ty@compiler/source, seen: Value, plain: Value) -> Value {
-  if not self.shapes.is_opaque(t) or t.type_home() == self.asker { self.call_value(at, plain, []) }
+  if not self.shapes.is_opaque(t) or t.type_home() == self.asker { self.call_value(at, plain, empty_vec()) }
   else {
     let viewed = self.see_type(SeenType(type: t, views: 0));
     let type = self.view_at(t, 1);
@@ -384,7 +377,7 @@ fn open_view(self: Running, at: Pos@compiler/source, t: Ty@compiler/source, seen
       None() => ()
     };
     let ordered = viewed.views > 0 and self.view_clause(t).unwrap().ordered;
-    self.call_with_types(at, seen, fn_type, [type], [record_value([VBool(value: ordered)])])
+    self.call_with_types(at, seen, fn_type, [type], [record_value([VBool(value: ordered)].to_vec())].to_vec())
   }
 }
 
@@ -396,10 +389,10 @@ fn open_items(self: Running, at: Pos@compiler/source, t: Ty@compiler/source, som
         Some(problem) => self.refuse_use(problem),
         None() => ()
       };
-      self.call_with_types(at, some, fn_type, [item], [record_value([VBool(value: true)])])
+      self.call_with_types(at, some, fn_type, [item], [record_value([VBool(value: true)].to_vec())].to_vec())
     },
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..) | TParam(_)
-      | TFn(..) | TPolyFn(..) | TSimd(_) | TTuple(_) => self.call_value(at, other, [])
+      | TFn(..) | TPolyFn(..) | TSimd(_) | TTuple(_) => self.call_value(at, other, empty_vec())
   }
 }
 
@@ -412,17 +405,17 @@ fn tuple_items(self: Ty@compiler/source) -> List[Ty@compiler/source] {
 }
 
 fn field_holds(self: Running, types: List[Ty@compiler/source], case: Value, index: i64) -> bool {
-  let from = case.block_fields().field_at(5).origin_in();
+  let from = case.block_fields().at(5).origin_in();
   self.shapes.type_holds(self.case_of(types.type_at(0), from).fields.param_at(index).type, types.type_at(1))
 }
 
 fn field_as(types: List[Ty@compiler/source], field: Value) -> Value {
-  if types.type_at(0) == types.type_at(1) { VBlock(tagged: true, tag: 1, fields: [field]) } else { VBlock(tagged: true, tag: 0, fields: []) }
+  if types.type_at(0) == types.type_at(1) { VBlock(tagged: true, tag: 1, fields: [field].to_vec()) } else { VBlock(tagged: true, tag: 0, fields: empty_vec()) }
 }
 
 fn keep_field(held: HeldCase, info: Value) -> Value {
   let parts = info.block_fields();
-  record_value([held.origin.origin_value(), parts.field_at(1), parts.field_at(0), held.pieces.field_at(parts.number_at(1))])
+  record_value([held.origin.origin_value(), parts.at(1), parts.at(0), held.pieces.at(parts.number_at(1))].to_vec())
 }
 
 fn type_at(self: List[Ty@compiler/source], index: i64) -> Ty@compiler/source {
@@ -432,48 +425,48 @@ fn type_at(self: List[Ty@compiler/source], index: i64) -> Ty@compiler/source {
   }
 }
 
-fn reflect(self: Running, at: Pos@compiler/source, types: List[Ty@compiler/source], given: List[Value]) -> Value {
+fn reflect(self: Running, at: Pos@compiler/source, types: List[Ty@compiler/source], given: Vec[Value]) -> Value {
   let t = types.first_type@compiler/check/context();
   let made = match types.type_after_first() {
     TRecord(_, args) => args.first_type@compiler/check/context(),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..)
       | TVec(_) | TSimd(_) | TTuple(_) => TNever()
   };
-  let what = given.field_at(0).text_of();
+  let what = given.at(0).text_of();
   if what == "cases" {
     let seen = self.see_type(SeenType(type: t, views: 0));
-    list_value(self.case_values(self.list_cases(seen.type), 0, seen.views))
+    list_value(self.case_values(self.list_cases(seen.type), seen.views))
   }
   else if what == "is record" { VBool(value: self.see_type(SeenType(type: t, views: 0)).type.is_record_type()) }
-  else if what == "next" { self.open_next(at, t, given.field_at(1), given.field_at(2), given.field_at(3)) }
-  else if what == "items" { self.open_items(at, t, given.field_at(1), given.field_at(2)) }
-  else if what == "as is" { given.field_at(1) }
-  else if what == "view" { self.open_view(at, t, given.field_at(1), given.field_at(2)) }
-  else if what == "place" { VCode(piece: self.place_code(t, given.field_at(1).code_in())) }
-  else if what == "look" { VCode(piece: self.view_code(t, 1, given.field_at(1).code_in())) }
-  else if what == "field holds" { VBool(value: self.field_holds(t.tuple_items(), given.field_at(1), given.number_at(2))) }
-  else if what == "field as" { field_as(t.tuple_items(), given.field_at(1)) }
-  else if what == "keep" { keep_field(given.field_at(1).read_held(), given.field_at(2)) }
-  else if what == "hold" { self.hold_case(t, given.field_at(1)) }
-  else if what == "read" { self.read_piece(given.field_at(1).read_held(), given.field_at(2)) }
-  else if what == "number" { VCode(piece: self.number_code(t, given.field_at(1).block_fields().field_at(5).origin_in())) }
+  else if what == "next" { self.open_next(at, t, given.at(1), given.at(2), given.at(3)) }
+  else if what == "items" { self.open_items(at, t, given.at(1), given.at(2)) }
+  else if what == "as is" { given.at(1) }
+  else if what == "view" { self.open_view(at, t, given.at(1), given.at(2)) }
+  else if what == "place" { VCode(piece: self.place_code(t, given.at(1).code_in())) }
+  else if what == "look" { VCode(piece: self.view_code(t, 1, given.at(1).code_in())) }
+  else if what == "field holds" { VBool(value: self.field_holds(t.tuple_items(), given.at(1), given.number_at(2))) }
+  else if what == "field as" { field_as(t.tuple_items(), given.at(1)) }
+  else if what == "keep" { keep_field(given.at(1).read_held(), given.at(2)) }
+  else if what == "hold" { self.hold_case(t, given.at(1)) }
+  else if what == "read" { self.read_piece(given.at(1).read_held(), given.at(2)) }
+  else if what == "number" { VCode(piece: self.number_code(t, given.at(1).block_fields().at(5).origin_in())) }
   else if what == "match" {
-    VCode(piece: self.write_cases(t, made, given.field_at(1).code_in(), given.field_at(2).read_list().map(|a| a.read_arm()), empty_vec()))
+    VCode(piece: self.write_cases(t, made, given.at(1).code_in(), given.at(2).read_list().map(|a| a.read_arm()), empty_vec()))
   }
   else if what == "match same" {
-    VCode(piece: self.write_same_cases(t, made, given.field_at(1).code_in(), given.field_at(2).code_in(),
-      given.field_at(3).read_list().map(|a| a.read_same_arm()), given.field_at(4).code_in()))
+    VCode(piece: self.write_same_cases(t, made, given.at(1).code_in(), given.at(2).code_in(),
+      given.at(3).read_list().map(|a| a.read_same_arm()), given.at(4).code_in()))
   }
   else if what == "test" {
-    let arm = CaseArm(held: given.field_at(2).read_held(), body: given.field_at(3).code_in());
-    VCode(piece: self.write_cases(t, made, given.field_at(1).code_in(), [arm], [given.field_at(4).code_in()].to_vec()))
+    let arm = CaseArm(held: given.at(2).read_held(), body: given.at(3).code_in());
+    VCode(piece: self.write_cases(t, made, given.at(1).code_in(), [arm].to_vec(), [given.at(4).code_in()].to_vec()))
   }
   else if what == "pair" {
-    let field = given.field_at(1).block_fields();
-    record_value([field.field_at(4), field.field_at(1), field.field_at(0), given.field_at(2)])
+    let field = given.at(1).block_fields();
+    record_value([field.at(4), field.at(1), field.at(0), given.at(2)].to_vec())
   }
-  else if what == "make" { self.make_case(t, given.field_at(1), given.field_at(2).read_list().map(|m| m.read_made())) }
-  else if what == "fail" { self.fail_at_place(given.field_at(1), given.field_at(2).text_of()) }
+  else if what == "make" { self.make_case(t, given.at(1), given.at(2).read_list().map(|m| m.read_made())) }
+  else if what == "fail" { self.fail_at_place(given.at(1), given.at(2).text_of()) }
   else { panic("std/reflect asks the compiler for '{}', which it does not know", what) }
 }
 
