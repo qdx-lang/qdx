@@ -82,7 +82,7 @@ fn first_readers(self: List[string], reader: string, readers: OrderedMap@std/col
 record Placing {
   pending: OrderedMap@std/collections/ordered_map[string, Staged], readers: OrderedMap@std/collections/ordered_map[string, string], movable_readers: OrderedMap@std/collections/ordered_map[string, List[string]],
   last_fixed_reader: OrderedMap@std/collections/ordered_map[string, i64], fixed_at: OrderedMap@std/collections/ordered_map[string, i64], after_fixed: OrderedMap@std/collections/ordered_map[string, i64], fixed_seen: i64, placed_fixed: i64,
-  placed: List[Staged], done: OrderedMap@std/collections/ordered_map[string, bool]
+  placed: Vec[Staged], done: OrderedMap@std/collections/ordered_map[string, bool]
 }
 
 fn with_last_reader(self: OrderedMap@std/collections/ordered_map[string, i64], names: List[string], at: i64) -> OrderedMap@std/collections/ordered_map[string, i64] {
@@ -162,7 +162,7 @@ fn place_name(self: Placing, name: string) -> Placing {
     match self.pending.value_of(name) {
       Some(s) => {
         let ready = ({ let mut updated = self; updated.done = self.done.with_entry(name, true); updated }).place_reads(s.reads);
-        { let mut updated = ready; updated.placed = Cons(head: s, tail: ready.placed); updated }
+        { let mut updated = ready; updated.placed = ready.placed.push(s); updated }
       },
       None() => self
     }
@@ -191,27 +191,22 @@ fn movable_name(self: Staged, once: OrderedMap@std/collections/ordered_map[strin
   }
 }
 
-fn gather(self: List[Staged], once: OrderedMap@std/collections/ordered_map[string, bool], p: Placing) -> Placing {
-  match self {
-    Nil() => p,
-    Cons(head, tail) => tail.gather(once, match head.movable_name(once) {
-      Some(name) => {
-        let mut updated = p;
-        updated.pending = p.pending.with_entry(name, head);
-        updated.readers = head.reads.first_readers(name, p.readers);
-        updated.movable_readers = p.movable_readers.with_reader(head.reads, name);
-        updated.after_fixed = p.after_fixed.with_entry(name, p.latest_fixed(head.reads));
-        updated
-      },
-      None() => {
-        let mut updated = p;
-        updated.last_fixed_reader = p.last_fixed_reader.with_last_reader(head.reads, p.fixed_seen);
-        updated.fixed_at = head.step.bound_names().fold(p.fixed_at, |at, bound| at.with_entry(bound, p.fixed_seen));
-        updated.fixed_seen = p.fixed_seen + 1;
-        updated
-      }
-    })
+fn gather(self: Placing, staged: Staged, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Placing {
+  let mut updated = self;
+  match staged.movable_name(once) {
+    Some(name) => {
+      updated.pending = self.pending.with_entry(name, staged);
+      updated.readers = staged.reads.first_readers(name, self.readers);
+      updated.movable_readers = self.movable_readers.with_reader(staged.reads, name);
+      updated.after_fixed = self.after_fixed.with_entry(name, self.latest_fixed(staged.reads));
+    },
+    None() => {
+      updated.last_fixed_reader = self.last_fixed_reader.with_last_reader(staged.reads, self.fixed_seen);
+      updated.fixed_at = staged.step.bound_names().fold(self.fixed_at, |at, bound| at.with_entry(bound, self.fixed_seen));
+      updated.fixed_seen = self.fixed_seen + 1;
+    }
   }
+  updated
 }
 
 fn pending_name(self: Staged, p: Placing) -> Option[string] {
@@ -221,57 +216,43 @@ fn pending_name(self: Staged, p: Placing) -> Option[string] {
   }
 }
 
-fn order_steps(self: List[Staged], p: Placing, waiting: List[string]) -> Placing {
-  match self {
-    Nil() => p,
-    Cons(head, tail) => match head.pending_name(p) {
-      Some(name) => tail.order_steps(p, Cons(head: name, tail: waiting)),
+fn order_steps(self: Vec[Staged], start: Placing) -> Placing {
+  let mut p = start;
+  let mut waiting: List[string] = [];
+  for staged in self {
+    match staged.pending_name(p) {
+      Some(name) => { waiting = Cons(head: name, tail: waiting); },
       None() => {
-        let inputs = p.place_reads(head.reads);
-        let loses = head.step.loses_registers();
-        let left = if loses { waiting.filter(|name| not inputs.done.contains(name)) } else { waiting };
-        let ready = if loses { inputs.place_before_call(head.reads, left.reverse()) } else { inputs };
-        let names = head.step.bound_names();
-        let with_head = {
-          let mut updated = ready;
-          updated.placed = Cons(head: head, tail: ready.placed);
-          updated.done = names.mark(ready.done);
-          updated.placed_fixed = ready.placed_fixed + 1;
-          updated
-        };
-        tail.order_steps(with_head.place_reader(head.step), left)
+        p = p.place_reads(staged.reads);
+        if staged.step.loses_registers() {
+          let done = p.done;
+          waiting = waiting.filter(|name| not done.contains(name));
+          p = p.place_before_call(staged.reads, waiting.reverse());
+        }
+        p.placed = p.placed.push(staged);
+        p.done = staged.step.bound_names().mark(p.done);
+        p.placed_fixed = p.placed_fixed + 1;
+        p = p.place_reader(staged.step);
       }
     }
   }
+  p
 }
 
 record Ordering { once: OrderedMap@std/collections/ordered_map[string, bool], passed_back: OrderedMap@std/collections/ordered_map[string, string] }
 
-fn note(self: List[Staged], reads: List[string]) -> List[string] {
-  match self {
-    Nil() => reads,
-    Cons(head, tail) => tail.note(head.reads.reverse() ++ reads)
-  }
+fn staged(self: Step@compiler/ir/tree, o: Ordering) -> Staged {
+  let walked = self.value_in().put_in_order(o, Facts(reads: [], quiet: true));
+  Staged(step: self.with_value(walked.value), reads: walked.state.reads.reverse(), quiet: walked.state.quiet)
 }
 
-fn stage_steps(self: List[Step@compiler/ir/tree], o: Ordering) -> List[Staged] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let walked = head.value_in().put_in_order(o, Facts(reads: [], quiet: true));
-      Cons(head: Staged(step: head.with_value(walked.value), reads: walked.state.reads.reverse(), quiet: walked.state.quiet),
-        tail: tail.stage_steps(o))
-    }
-  }
-}
-
-fn reorder(self: List[Staged], result_reads: List[string], o: Ordering) -> List[Staged] {
+fn reorder(self: Vec[Staged], result_reads: List[string], o: Ordering) -> Vec[Staged] {
   if not self.any(|s| s.movable_name(o.once) != None()) { self } else {
     let empty = Placing(pending: empty_ordered_map@std/collections/ordered_map(), readers: empty_ordered_map@std/collections/ordered_map(), movable_readers: empty_ordered_map@std/collections/ordered_map(), last_fixed_reader: empty_ordered_map@std/collections/ordered_map(),
-      fixed_at: empty_ordered_map@std/collections/ordered_map(), after_fixed: empty_ordered_map@std/collections/ordered_map(), fixed_seen: 0, placed_fixed: 0, placed: [], done: empty_ordered_map@std/collections/ordered_map());
-    let gathered = self.gather(o.once, empty);
+      fixed_at: empty_ordered_map@std/collections/ordered_map(), after_fixed: empty_ordered_map@std/collections/ordered_map(), fixed_seen: 0, placed_fixed: 0, placed: vec_with_capacity(self.len()), done: empty_ordered_map@std/collections/ordered_map());
+    let gathered = self.fold(empty, |p, s| p.gather(s, o.once));
     let start = { let mut updated = gathered; updated.last_fixed_reader = gathered.last_fixed_reader.with_last_reader(result_reads, gathered.fixed_seen); updated };
-    let canonical = self.order_steps(start, []).place_reads(result_reads).placed.reverse();
+    let canonical = self.order_steps(start).place_reads(result_reads).placed;
     if gathered.pending.map_height() < 2 { canonical } else { canonical.schedule_pressure(result_reads, o.once, o.passed_back) }
   }
 }
@@ -296,9 +277,9 @@ impl PutInOrder for Term@compiler/ir/tree {
   fn put_in_order(self: Term@compiler/ir/tree, o: Ordering, f: Facts) -> Part[Term@compiler/ir/tree, Facts] {
     let result = self.result.put_in_order(o, Facts(reads: [], quiet: true));
     let result_reads = result.state.reads.reverse();
-    let steps = self.steps.to_list().stage_steps(o).reorder(result_reads, o);
-    Part(value: Term@compiler/ir/tree(steps: steps.map(|s| s.step).to_vec(), result: result.value),
-      state: Facts(reads: result.state.reads ++ steps.note(f.reads), quiet: f.quiet and result.state.quiet and steps.all(|s| s.quiet)))
+    let steps = self.steps.map(|s| s.staged(o)).reorder(result_reads, o);
+    Part(value: Term@compiler/ir/tree(steps: steps.map(|s| s.step), result: result.value),
+      state: Facts(reads: result.state.reads ++ steps.fold(f.reads, |reads, s| s.reads.reverse() ++ reads), quiet: f.quiet and result.state.quiet and steps.all(|s| s.quiet)))
   }
 }
 

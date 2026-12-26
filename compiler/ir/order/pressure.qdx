@@ -1,6 +1,6 @@
 record Scheduling {
   steps: OrderedMap@std/collections/ordered_map[string, Staged], reads: OrderedMap@std/collections/ordered_map[string, List[string]], rank: OrderedMap@std/collections/ordered_map[string, i64], readers: OrderedMap@std/collections/ordered_map[string, List[string]],
-  last_fixed_reader: OrderedMap@std/collections/ordered_map[string, i64], fixed_seen: i64, placed_fixed: i64, placed: List[Staged], done: OrderedMap@std/collections/ordered_map[string, bool],
+  last_fixed_reader: OrderedMap@std/collections/ordered_map[string, i64], fixed_seen: i64, placed_fixed: i64, placed: Vec[Staged], done: OrderedMap@std/collections/ordered_map[string, bool],
   readers_left: OrderedMap@std/collections/ordered_map[string, i64], fresh: string, last: string, passed_back: OrderedMap@std/collections/ordered_map[string, string]
 }
 
@@ -155,7 +155,7 @@ fn with_place(self: Scheduling, name: string) -> Scheduling {
   match self.steps.value_of(name) {
     Some(s) => {
       let mut updated = self;
-      updated.placed = Cons(head: s, tail: self.placed);
+      updated.placed = self.placed.push(s);
       updated.done = self.done.with_entry(name, true);
       updated.readers_left = self.reads_of(name).fold(self.readers_left, |left, read| left.with_entry(read, left.index_of(read) - 1));
       updated.fresh = s.step.made_name();
@@ -220,7 +220,7 @@ fn fixed_placed(self: Scheduling, s: Staged) -> Scheduling {
   let names = s.step.bound_names();
   {
     let mut updated = self;
-    updated.placed = Cons(head: s, tail: self.placed);
+    updated.placed = self.placed.push(s);
     updated.placed_fixed = self.placed_fixed + 1;
     updated.done = names.mark(self.done);
     updated.fresh = s.step.made_name();
@@ -236,43 +236,49 @@ fn schedule_name(self: Staged, sched: Scheduling) -> Option[string] {
   }
 }
 
-fn walk(self: List[Staged], s: Scheduling, members: List[string]) -> Scheduling {
-  match self {
-    Nil() => s.place_segment(members),
-    Cons(head, tail) => match head.schedule_name(s) {
-      Some(name) => tail.walk(s, Cons(head: name, tail: members)),
-      None() => tail.walk(s.place_segment(members).fixed_placed(head), [])
+fn walk(self: Vec[Staged], start: Scheduling) -> Scheduling {
+  let mut s = start;
+  let mut members: List[string] = [];
+  for staged in self {
+    match staged.schedule_name(s) {
+      Some(name) => { members = Cons(head: name, tail: members); },
+      None() => {
+        s = s.place_segment(members).fixed_placed(staged);
+        members = [];
+      }
     }
   }
+  s.place_segment(members)
 }
 
-fn index_steps(self: List[Staged], once: OrderedMap@std/collections/ordered_map[string, bool], index: i64, s: Scheduling) -> Scheduling {
-  match self {
-    Nil() => s,
-    Cons(head, tail) => tail.index_steps(once, index + 1, match head.movable_name(once) {
+fn index_steps(self: Vec[Staged], once: OrderedMap@std/collections/ordered_map[string, bool], start: Scheduling) -> Scheduling {
+  let mut s = start;
+  for index in 0..self.len() {
+    let staged = self.at(index);
+    match staged.movable_name(once) {
       Some(name) => {
-        let reads = head.reads.distinct();
-        {
-          let mut updated = s;
-          updated.steps = s.steps.with_entry(name, head);
-          updated.reads = s.reads.with_entry(name, reads);
-          updated.rank = s.rank.with_entry(name, index);
-          updated.readers = s.readers.with_reader(reads, name);
-          updated.readers_left = reads.fold(s.readers_left, |left, read| left.with_entry(read, left.value_of(read).unwrap_or(0) + 1));
-          updated
-        }
+        let reads = staged.reads.distinct();
+        s.steps = s.steps.with_entry(name, staged);
+        s.reads = s.reads.with_entry(name, reads);
+        s.rank = s.rank.with_entry(name, index);
+        s.readers = s.readers.with_reader(reads, name);
+        s.readers_left = reads.fold(s.readers_left, |left, read| left.with_entry(read, left.value_of(read).unwrap_or(0) + 1));
       },
-      None() => { let mut updated = s; updated.last_fixed_reader = s.last_fixed_reader.with_last_reader(head.reads, s.fixed_seen); updated.fixed_seen = s.fixed_seen + 1; updated }
-    })
+      None() => {
+        s.last_fixed_reader = s.last_fixed_reader.with_last_reader(staged.reads, s.fixed_seen);
+        s.fixed_seen = s.fixed_seen + 1;
+      }
+    }
   }
+  s
 }
 
-pub fn schedule_pressure(self: List[Staged], result_reads: List[string], once: OrderedMap@std/collections/ordered_map[string, bool], passed_back: OrderedMap@std/collections/ordered_map[string, string])
-  -> List[Staged] {
+pub fn schedule_pressure(self: Vec[Staged], result_reads: List[string], once: OrderedMap@std/collections/ordered_map[string, bool], passed_back: OrderedMap@std/collections/ordered_map[string, string])
+  -> Vec[Staged] {
   let empty = Scheduling(steps: empty_ordered_map@std/collections/ordered_map(), reads: empty_ordered_map@std/collections/ordered_map(), rank: empty_ordered_map@std/collections/ordered_map(), readers: empty_ordered_map@std/collections/ordered_map(), last_fixed_reader: empty_ordered_map@std/collections/ordered_map(),
-    fixed_seen: 0, placed_fixed: 0, placed: [], done: empty_ordered_map@std/collections/ordered_map(),
+    fixed_seen: 0, placed_fixed: 0, placed: vec_with_capacity(self.len()), done: empty_ordered_map@std/collections/ordered_map(),
     readers_left: empty_ordered_map@std/collections/ordered_map(), fresh: "", last: "", passed_back: passed_back);
-  let known = self.index_steps(once, 0, empty);
+  let known = self.index_steps(once, empty);
   let start = { let mut updated = known; updated.last_fixed_reader = known.last_fixed_reader.with_last_reader(result_reads, known.fixed_seen); updated };
-  self.walk(start, []).placed.reverse()
+  self.walk(start).placed
 }
