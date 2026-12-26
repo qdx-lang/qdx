@@ -5,18 +5,18 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `67b8b7da`. Re-run `qdx bench` to refresh.
+Recorded on 26 December 2026. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `json/encode/1000` | 23,526,587 | 23526.6/op | 5,621,509 | 2,149,062 | 744,985 | 81.8 KB |
-| `json/parse/1000` | 12,704,507 | 151.8/B | 2,662,457 | 1,817,170 | 353,446 | 639.9 KB |
-| `json/decode/1000` | 31,930,078 | 31930.1/op | 7,566,014 | 3,822,124 | 1,044,736 | 132.0 KB |
-| `json/encode/5000` | 119,001,901 | 23800.4/op | 28,169,190 | 10,784,653 | 3,724,695 | 417.4 KB |
-| `json/parse/5000` | 63,781,008 | 149.2/B | 13,375,104 | 9,139,360 | 1,771,593 | 3.1 MB |
-| `json/decode/5000` | 160,283,336 | 32056.7/op | 37,955,008 | 19,208,488 | 5,227,998 | 663.3 KB |
+| `json/encode/1000` | 7,091,931 | 7091.9/op | 1,971,378 | 835,070 | 129,772 | 81.8 KB |
+| `json/parse/1000` | 11,169,659 | 133.4/B | 2,120,365 | 1,748,268 | 299,443 | 639.9 KB |
+| `json/decode/1000` | 12,764,811 | 12764.8/op | 2,700,046 | 1,995,822 | 361,476 | 132.0 KB |
+| `json/encode/5000` | 36,577,535 | 7315.5/op | 9,943,870 | 4,218,700 | 648,727 | 417.4 KB |
+| `json/parse/5000` | 56,082,384 | 131.2/B | 10,646,824 | 8,794,464 | 1,501,590 | 3.1 MB |
+| `json/decode/5000` | 64,423,349 | 12884.7/op | 13,628,175 | 10,075,692 | 1,811,674 | 663.3 KB |
 
 ## Notes
 
 - Encodes, parses to a tree of `Json`, and decodes `Vec[Item]` records (`i64`, `string`, `bool`, `f64`, `List[string]`) using `std/encoding/json`.
-- Highlights high per-item call counts (~746 calls/item encode, ~1,048 calls/item decode) and ~7.5x DOM memory ratio as targets for future `std/encoding/json` optimisation.
+- Highlights high per-item call counts (~130 calls/item encode, ~361 calls/item decode) and ~7.5x DOM memory ratio as targets for future `std/encoding/json` optimisation.

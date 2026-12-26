@@ -148,7 +148,7 @@ The other exponentials and logarithms are in `docs/bench/exponentials.md`. The a
 
 ## Text
 
-Reading and showing use one exact method on whole numbers of any size, in `std/text/parse/float.qdx` and `std/fmt/float/float.qdx`. It takes a type's precision and exponent bits, so it serves the types below too. A faster one, unrounded scaling, was measured on 26 December 2026 and takes its place for every type up to `f64`, checked against the exact one (`algorithms.md`).
+Reading and showing scale the number by a power of ten from a table, in `std/math/generic/decimal`, for every type up to `f64` (`algorithms.md`). An exact method on whole numbers of any size, in `std/text/parse/float.qdx` and `std/fmt/float/float.qdx`, serves `f128`, texts of more than 19 digits and more places than 64 bits hold, and tests compare the two. Both take a type's precision and exponent bits, so each is written once for all types.
 
 ## Generics
 

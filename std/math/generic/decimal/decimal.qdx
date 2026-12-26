@@ -1,0 +1,122 @@
+pub record WholeDecimal { digits: u64, tens: i64 }
+
+const log_two_bits: i64 = 18
+
+const log_ten_of_two: i64 = 78913
+
+const log_ten_bits: i64 = 15
+
+const log_two_of_ten: i64 = 108853
+
+const closer_log_bits: i64 = 21
+
+const closer_log_of_two: i64 = 631305
+
+const closer_log_of_four_thirds: i64 = 261663
+
+const fraction_bits: i64 = 2
+
+const word: i64 = 64
+
+const fn tens_in_power_of_two(power: i64) -> i64 { (power * log_ten_of_two) >> log_two_bits }
+
+const fn twos_in_power_of_ten(power: i64) -> i64 { (power * log_two_of_ten) >> log_ten_bits }
+
+const fn shift_after(exponent: i64, tens: i64) -> i64 { -(exponent + twos_in_power_of_ten(tens) + fraction_bits + 1) }
+
+const fn scale(self: u64, exponent: i64, tens: i64) -> u64 {
+  let one: u64 = 1;
+  let shift = shift_after(exponent, tens);
+  if shift >= word { one }
+  else {
+    let at = (tens - first_power_of_ten@std/math/generic/tables) * power_of_ten_entry_size@std/math/generic/tables;
+    let factor = power_of_ten_table@std/math/generic/tables.u64_le_at(at);
+    let high = self.mul_high(factor);
+    if (high & ((one << shift) - one)) != 0 { (high >> shift) | one }
+    else {
+      let middle = self * factor;
+      let excess = self.mul_high(power_of_ten_table@std/math/generic/tables.u64_le_at(at + 8));
+      let whole = (if middle < excess { high - one } else { high }) >> shift;
+      if middle - excess > one { whole | one } else { whole }
+    }
+  }
+}
+
+const fn round_to_even(self: u64) -> u64 { (self + 1 + ((self >> 2) & 1)) >> 2 }
+test round_to_even_goes_up_only_past_a_half_or_to_an_even_number {
+  let one: u64 = 1;
+  (one * 4).round_to_even() == 1 and (one * 5).round_to_even() == 1 and (one * 6).round_to_even() == 2 and (one * 7).round_to_even() == 2
+    and (one * 10).round_to_even() == 2 and (one * 11).round_to_even() == 3
+}
+
+const fn split_word(bits: u64, layout: FloatLayout@std/math/generic/number) -> (u64, i64) {
+  let stored = layout.precision - 1;
+  let one: u64 = 1;
+  let fraction = bits & ((one << stored) - one);
+  let exponent = i64(bits >> stored);
+  if exponent == 0 { (fraction, layout.smallest_unit()) } else { (fraction | (one << stored), layout.smallest_unit() + exponent - 1) }
+}
+
+pub const fn shortest_decimal(bits: u64, layout: FloatLayout@std/math/generic/number) -> WholeDecimal {
+  let (whole, unit) = split_word(bits, layout);
+  let one: u64 = 1;
+  let room = whole.leading_zeros();
+  let size = whole << room;
+  let exponent = unit - room;
+  let is_closer_below = size == one << (word - 1) and unit > layout.smallest_unit();
+  let spare = unit - exponent;
+  let tens = -(if is_closer_below { (unit * closer_log_of_two - closer_log_of_four_thirds) >> closer_log_bits } else { tens_in_power_of_two(unit) });
+  let half = one << (spare - 1);
+  let odd = whole & 1;
+  let least = ((size - (if is_closer_below { half >> 1 } else { half })).scale(exponent, tens) + odd + 3) >> fraction_bits;
+  let most = ((size + half).scale(exponent, tens) - odd) >> fraction_bits;
+  let short = most / 10;
+  if short * 10 >= least { without_zeros(short, 1 - tens) }
+  else if least < most { WholeDecimal(digits: size.scale(exponent, tens).round_to_even(), tens: -tens) }
+  else { WholeDecimal(digits: least, tens: -tens) }
+}
+
+const fn without_zeros(digits: u64, tens: i64) -> WholeDecimal {
+  if digits % 10 != 0 { WholeDecimal(digits: digits, tens: tens) }
+  else {
+    let mut left = digits / 10;
+    let mut power = tens + 1;
+    if left % 100000000 == 0 { left = left / 100000000; power = power + 8; }
+    if left % 10000 == 0 { left = left / 10000; power = power + 4; }
+    if left % 100 == 0 { left = left / 100; power = power + 2; }
+    if left % 10 == 0 { left = left / 10; power = power + 1; }
+    WholeDecimal(digits: left, tens: power)
+  }
+}
+
+pub const fn rounded_at(bits: u64, layout: FloatLayout@std/math/generic/number, places: i64) -> Option[u64] {
+  let (whole, unit) = split_word(bits, layout);
+  if whole == 0 { Some(value: 0) }
+  else {
+    let room = whole.leading_zeros();
+    if places < 0 or places > last_power_of_ten@std/math/generic/tables or shift_after(unit - room, places) < fraction_bits { None() }
+    else { Some(value: (whole << room).scale(unit - room, places).round_to_even()) }
+  }
+}
+
+pub const fn nearest_bits(self: WholeDecimal, layout: FloatLayout@std/math/generic/number) -> Option[u64] {
+  if self.digits == 0 or self.tens < first_power_of_ten@std/math/generic/tables { Some(value: 0) }
+  else if self.tens > last_power_of_ten@std/math/generic/tables { None() }
+  else {
+    let one: u64 = 1;
+    let room = self.digits.leading_zeros();
+    let kept = layout.precision - (word - room) - twos_in_power_of_ten(self.tens);
+    let exponent = kept.min(-layout.smallest_unit());
+    let found = (self.digits << room).scale(exponent - room, self.tens);
+    let reaches_next = found >= (one << (layout.precision + fraction_bits)) - 2;
+    let whole = (if reaches_next { (found >> 1) | (found & 1) } else { found }).round_to_even();
+    let stored = layout.precision - 1;
+    if (whole >> stored) == 0 { Some(value: whole) }
+    else {
+      let unit = (if reaches_next { 1 } else { 0 }) - exponent;
+      let biased = unit - layout.smallest_unit() + 1;
+      if biased >= (1 << layout.exponent_bits) - 1 { None() }
+      else { Some(value: (whole ^ (one << stored)) | (u64(biased) << stored)) }
+    }
+  }
+}

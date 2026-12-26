@@ -1,6 +1,7 @@
-record WrittenDecimal { negative: bool, digits: string, tens: i64 }
+record WrittenDecimal { negative: bool, start: i64, whole_end: i64, digits_end: i64, power_start: i64, power_end: i64 }
 
-record ReadBits { negative: bool, bits: Natural@std/math/generic/natural }
+#[derive(Equal, Show, Report)]
+record ReadFloat[B] { negative: bool, bits: B }
 
 record Ratio { over: Natural@std/math/generic/natural, under: Natural@std/math/generic/natural }
 
@@ -8,25 +9,116 @@ record Quotient { whole: Natural@std/math/generic/natural, rest: Natural@std/mat
 
 const largest_read_exponent: i64 = 1 << 40
 
+const most_digits_in_a_word: i64 = 19
+
 const whole_bits_in_a_decimal_digit: i64 = 3
 
-fn read_float(self: string, layout: FloatLayout@std/math/generic/number) -> Result[ReadBits, ParseError] {
-  let read = self.decimal_written()?;
-  match read.nearest_bits(layout) {
-    Some(bits) => Ok(value: ReadBits(negative: read.negative, bits: bits)),
-    None() => Err(error: if read.negative { TooSmall() } else { TooLarge() })
+fn read_float(self: string, layout: FloatLayout@std/math/generic/number) -> Result[ReadFloat[Natural@std/math/generic/natural], ParseError] {
+  self.read_with(|read| read.exact_bits(self, layout))
+}
+
+fn read_short_float(self: string, layout: FloatLayout@std/math/generic/number) -> Result[ReadFloat[u64], ParseError] {
+  self.read_with(|read| {
+    if read.deciding_length(self) <= most_digits_in_a_word {
+      WholeDecimal@std/math/generic/decimal(digits: read.digits_in_a_word(self), tens: read.tens(self)).nearest_bits(layout)
+    }
+    else { read.exact_bits(self, layout).map(|bits| bits.low_word()) }
+  })
+}
+test read_short_float_gives_what_the_exact_method_gives {
+  let double = 0.0.layout();
+  let single = { let zero: f32 = 0.0; zero.layout() };
+  let agrees: fn(string, FloatLayout@std/math/generic/number) -> bool = |text, layout| {
+    let quick = text.read_short_float(layout);
+    match text.read_float(layout) {
+      Ok(exact) => quick == Ok(value: ReadFloat(negative: exact.negative, bits: exact.bits.low_word())),
+      Err(error) => quick == Err(error: error)
+    }
+  };
+  "1".read_short_float(double).is_ok()
+    and ["0.1", "-2.5e-3", "9007199254740993", "4.9e-324", "2.4703282292062327e-324", "2.4703282292062328e-324", "2.2250738585072011e-308",
+      "1.7976931348623158e308", "1.7976931348623159e308", "9999999999999999999e-400", "0.000000000000000000000000012", "1e400", "-1e400", "0e999"]
+      .all(|text| agrees(text, double) and agrees(text, single))
+}
+test read_short_float_agrees_with_the_exact_method_at_every_power_of_ten {
+  let layout = 0.0.layout();
+  let mut power = -350;
+  let mut agrees = true;
+  while power < 309 {
+    let text = "8315720964153708269e" ++ power.to_text();
+    let quick = text.read_short_float(layout).map(|read| read.bits);
+    let exact = text.read_float(layout).map(|read| read.bits.low_word());
+    agrees = agrees and quick == exact;
+    power = power + 1;
+  }
+  agrees and "1e23".read_short_float(layout).is_ok()
+}
+
+fn read_with[B](self: string, find_bits: fn(WrittenDecimal) -> Option[B]) -> Result[ReadFloat[B], ParseError] {
+  let read = self.decimal_written();
+  match read.first_wrong_place(self) {
+    Some(at) => Err(error: InvalidDigit(at: at)),
+    None() => match find_bits(read) {
+      Some(bits) => Ok(value: ReadFloat(negative: read.negative, bits: bits)),
+      None() => Err(error: if read.negative { TooSmall() } else { TooLarge() })
+    }
   }
 }
 
-fn decimal_written(self: string) -> Result[WrittenDecimal, ParseError] {
+fn decimal_written(self: string) -> WrittenDecimal {
   let negative = self.has_byte_at('-', 0);
   let start = if negative { 1 } else { 0 };
-  let whole_end = self.end_of_digits(start)?;
-  let dotted = self.has_byte_at('.', whole_end);
-  let digits_end = if dotted { self.end_of_digits(whole_end + 1)? } else { whole_end };
-  let exponent = self.exponent_written(digits_end)?;
-  let fraction = if dotted { self.slice(whole_end + 1, digits_end) } else { "" };
-  Ok(value: WrittenDecimal(negative: negative, digits: self.slice(start, whole_end) ++ fraction, tens: exponent - fraction.len()))
+  let whole_end = self.after_digits(start);
+  let digits_end = if self.has_byte_at('.', whole_end) { self.after_digits(whole_end + 1) } else { whole_end };
+  let power_start = self.start_of_power(digits_end);
+  WrittenDecimal(negative: negative, start: start, whole_end: whole_end, digits_end: digits_end, power_start: power_start,
+    power_end: if power_start == digits_end { digits_end } else { self.after_digits(power_start) })
+}
+
+fn start_of_power(self: string, at: i64) -> i64 {
+  if not self.has_byte_at('e', at) and not self.has_byte_at('E', at) { at }
+  else if self.has_byte_at('-', at + 1) or self.has_byte_at('+', at + 1) { at + 2 }
+  else { at + 1 }
+}
+
+fn first_wrong_place(self: WrittenDecimal, text: string) -> Option[i64] {
+  if self.whole_end == self.start { Some(value: self.start) }
+  else if self.digits_end == self.whole_end + 1 { Some(value: self.digits_end) }
+  else if self.power_start > self.digits_end and self.power_end == self.power_start { Some(value: self.power_start) }
+  else if self.power_end < text.len() { Some(value: self.power_end) }
+  else { None() }
+}
+
+fn power(self: WrittenDecimal, text: string) -> i64 {
+  if self.power_start == self.digits_end { 0 }
+  else {
+    let size = text.exponent_size(self.power_start, 0);
+    if text.has_byte_at('-', self.power_start - 1) { -size } else { size }
+  }
+}
+
+fn fraction_length(self: WrittenDecimal) -> i64 { (self.digits_end - self.whole_end - 1).max(0) }
+
+fn tens(self: WrittenDecimal, text: string) -> i64 { self.power(text) - self.fraction_length() }
+
+fn digits_in_a_word(self: WrittenDecimal, text: string) -> u64 {
+  text.number_between(self.whole_end + 1, self.digits_end, text.number_between(self.start, self.whole_end, 0))
+}
+
+fn number_between(self: string, at: i64, end: i64, so_far: u64) -> u64 {
+  if at >= end { so_far } else { self.number_between(at + 1, end, so_far * 10 + u64(self.byte_at(at) - '0')) }
+}
+
+fn deciding_length(self: WrittenDecimal, text: string) -> i64 {
+  let first = text.first_other_than_zero(self.start);
+  if first < self.whole_end { self.whole_end - first + self.fraction_length() }
+  else if self.fraction_length() == 0 { 0 }
+  else { self.digits_end - text.first_other_than_zero(self.whole_end + 1) }
+}
+
+fn all_digits(self: WrittenDecimal, text: string) -> string {
+  let whole = text.slice(self.start, self.whole_end);
+  if self.fraction_length() == 0 { whole } else { whole ++ text.slice(self.whole_end + 1, self.digits_end) }
 }
 
 fn has_byte_at(self: string, wanted: u8, at: i64) -> bool { at < self.len() and self.byte_at(at) == wanted }
@@ -35,26 +127,7 @@ fn has_digit_at(self: string, at: i64) -> bool {
   at < self.len() and self.byte_at(at) >= '0' and self.byte_at(at) <= '9'
 }
 
-fn end_of_digits(self: string, at: i64) -> Result[i64, ParseError] {
-  if self.has_digit_at(at) { Ok(value: self.after_digits(at + 1)) } else { Err(error: InvalidDigit(at: at)) }
-}
-
 fn after_digits(self: string, at: i64) -> i64 { if self.has_digit_at(at) { self.after_digits(at + 1) } else { at } }
-
-fn exponent_written(self: string, at: i64) -> Result[i64, ParseError] {
-  if at == self.len() { Ok(value: 0) }
-  else if not self.has_byte_at('e', at) and not self.has_byte_at('E', at) { Err(error: InvalidDigit(at: at)) }
-  else {
-    let negative = self.has_byte_at('-', at + 1);
-    let start = if negative or self.has_byte_at('+', at + 1) { at + 2 } else { at + 1 };
-    let end = self.end_of_digits(start)?;
-    if end < self.len() { Err(error: InvalidDigit(at: end)) }
-    else {
-      let size = self.exponent_size(start, 0);
-      Ok(value: if negative { -size } else { size })
-    }
-  }
-}
 
 fn exponent_size(self: string, at: i64, size: i64) -> i64 {
   if at == self.len() { size }
@@ -62,16 +135,17 @@ fn exponent_size(self: string, at: i64, size: i64) -> i64 {
   else { self.exponent_size(at + 1, size * 10 + i64(self.byte_at(at) - '0')) }
 }
 
-fn nearest_bits(self: WrittenDecimal, layout: FloatLayout@std/math/generic/number) -> Option[Natural@std/math/generic/natural] {
-  let digits = self.digits.slice(self.digits.first_other_than_zero(0), self.digits.len());
-  let past_first_digit = digits.len() + self.tens;
+fn exact_bits(self: WrittenDecimal, text: string, layout: FloatLayout@std/math/generic/number) -> Option[Natural@std/math/generic/natural] {
+  let all = self.all_digits(text);
+  let digits = all.slice(all.first_other_than_zero(0), all.len());
+  let past_first_digit = digits.len() + self.tens(text);
   if digits.len() == 0 or past_first_digit * whole_bits_in_a_decimal_digit < layout.smallest_unit() - 1 {
     Some(value: natural_of@std/math/generic/natural(0))
   }
   else if (past_first_digit - 1) * whole_bits_in_a_decimal_digit >= layout.exponent_past_largest() { None() }
   else {
     let kept = digits.deciding_digits(layout.most_deciding_digits());
-    kept.number_of_digits(0, natural_of@std/math/generic/natural(0)).ratio_of_decimal(self.tens + digits.len() - kept.len()).round_bits(layout)
+    kept.number_of_digits(0, natural_of@std/math/generic/natural(0)).ratio_of_decimal(self.tens(text) + digits.len() - kept.len()).round_bits(layout)
   }
 }
 

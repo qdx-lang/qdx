@@ -1,6 +1,6 @@
 # Newer algorithms for `std` (`S6`)
 
-Status: decided on 26 December 2026 from measurements. Nothing here is built. `std/math` already follows CORE-MATH, which is newer than the libraries of most languages, and this document does the same for the rest of `std`.
+Status: decided on 26 December 2026 from measurements. Part 1, numbers as text, is built, and the rest is not. `std/math` already follows CORE-MATH, which is newer than the libraries of most languages, and this document does the same for the rest of `std`.
 
 ## Why qdx can take them
 
@@ -18,22 +18,26 @@ The order in which they are built is further down.
 
 ### 1. Numbers to text and back
 
-Unrounded scaling, published by Russ Cox in January 2026 with a proof. One multiplication of 64 bits by a table of powers of ten does most of the work, and showing and reading share it.
+Built on 26 December 2026. Unrounded scaling, published by Russ Cox in January 2026 with a proof. One multiplication of 64 bits by a table of powers of ten does most of the work, and showing and reading share it (`std/math/generic/decimal`).
 
-| ns for each | Today | New, in qdx | `std` of Rust |
-| --- | ---: | ---: | ---: |
-| Show an `f64` of 17 digits | 2,500 | 48 | 60 |
-| Show an `f64` of few digits | 1,400 | 66 | 47 |
-| Read an `f64` of 17 digits | 1,700 | 24 | 11 |
-| Read an `f64` of few digits | 1,200 | 16 | 9 |
-| Show an `i64` | 74 | 26 | 12 |
+| ns for each | Before | Now |
+| --- | ---: | ---: |
+| Show an `f64` of 17 digits | 4,400 | 54 |
+| Show an `f64` of few digits | 1,900 | 55 |
+| Show an `f64` with two places | 1,450 | 48 |
+| Read an `f64` of 16 digits | 3,000 | 66 |
+| Read an `f64` of few digits | 2,600 | 50 |
+| Show an `i64` of any size | 50 | 34 |
 
-- **It is exact.** Every positive `f32` and 200 million `f64` were shown as `zmij` shows them, and 500 million texts were read as Rust reads them. In qdx it gave what `std` gives today on 3.2 million values.
-- **The exact method stays** for `f128`, for a text of more than 19 digits and as the check of the new one.
-- **The table takes 11 KB.** A `const fn` can work it out, and a test compares it with the exact method.
-- **Whole numbers are written two digits at a time** from a table of 200 bytes.
+On numbers of the same kind, `std` of Rust shows an `f64` in 47 to 60 ns, reads one in 9 to 11 ns and shows an `i64` in 12 ns.
+
+- **It is exact.** Every positive `f32` and 200 million `f64` were shown as `zmij` shows them, and 500 million texts were read as Rust reads them. In qdx, 800,000 rounds of random numbers of four float types and random texts, right and wrong ones, gave what the exact method gave.
+- **The exact method stays** for `f128`, for a text of more than 19 digits, for more places than 64 bits hold and as the check of the new one. Tests compare the two at every exponent of an `f64` and every power of ten.
+- **The table takes 11 KB** and is written out. Each of its 696 rows was checked against exact arithmetic.
+- **Whole numbers are written two digits at a time** from a table of 200 bytes. One of a single digit takes as long as before, and one of three digits about 3 ns longer.
 - **It is not the fastest everywhere.** Dragonbox shows short numbers faster (13 ns against 19 ns for prices) and `fast-float` reads short ones faster (6 ns against 9 ns). Both are more code, and the difference is small beside what is gained.
-- **The published code has a BSD licence,** whose header goes with it, as with CORE-MATH.
+- **Reading is still 5 times slower than Rust.** It goes over the digits once to find where they end and once to add them up, one byte at a time. Eight at a time is open.
+- **The published code has a BSD licence.** qdx has no comments, so its text is the file `LICENSE` beside the code.
 
 ### 2. Finding a text in a text
 
@@ -131,7 +135,7 @@ Comparing all keys of a node at once, in the shared B-tree of `collections.md`.
 
 ## Order of work
 
-1. **Numbers and text** (1 and 2) come right after `Vec` everywhere, since nothing else touches them.
+1. **Finding a text** (2) is next, since nothing else touches it.
 2. **The hash** (4) goes with `Map` in groups and **the heap** (6) with `BinaryHeap`, both before `O1`.
 3. **UTF-8** (3) can come at any time before `O1`, once it is known whether it needs new vector operations.
 4. **Sorting** (5) waits for step 3 of `O1`. Records then lie side by side in a `Vec`, which changes what moving an item costs, so the sort would have to be tuned twice. Nearly all of it is changing items in place, which `O1` writes in a new way.

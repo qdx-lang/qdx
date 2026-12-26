@@ -1,3 +1,12 @@
+trait WrittenDigits {
+  fn digit_count(self: self) -> i64
+  fn write_at(self: self, dst: pointer, at: i64, count: i64) -> i64
+}
+
+trait WordFloat {
+  fn bits_in_a_word(self: self) -> Option[u64]
+}
+
 record Decimal { digits: string, point: i64 }
 
 record SpacedFloat { whole: Natural@std/math/generic/natural, unit: i64, is_closer_below: bool }
@@ -22,6 +31,22 @@ const log_fraction_bits: i64 = 32
 
 const log_ten_of_two: i64 = 1292913986
 
+impl[T: SmallFloat@std/math/generic/number] WordFloat for T {
+  fn bits_in_a_word(self: T) -> Option[u64] { Some(value: u64(self.to_bits())) }
+}
+
+impl WordFloat for f32 {
+  fn bits_in_a_word(self: f32) -> Option[u64] { Some(value: u64(self.to_bits())) }
+}
+
+impl WordFloat for f64 {
+  fn bits_in_a_word(self: f64) -> Option[u64] { Some(value: self.to_bits()) }
+}
+
+impl WordFloat for f128 {
+  fn bits_in_a_word(self: f128) -> Option[u64] { None() }
+}
+
 impl[T: Float] Show for T {
   fn show(self: T) -> string { self.float_text() }
 }
@@ -33,8 +58,16 @@ impl[T: Float] Display for T {
 
 fn float_text[T: Float](self: T) -> string {
   if self == 0.0 { "0.0" }
-  else if self < 0.0 { "-" ++ (-self).float_text() }
-  else { self.split_bits().space(self.layout()).range().shortest_decimal().text() }
+  else {
+    let size = if self < 0.0 { -self } else { self };
+    match size.bits_in_a_word() {
+      Some(bits) => {
+        let found = shortest_decimal@std/math/generic/decimal(bits, size.layout());
+        found.digits.text(found.digits.digit_count() + found.tens, self < 0.0)
+      },
+      None() => size.exact_text(self < 0.0)
+    }
+  }
 }
 test float_text_is_the_shortest_that_reads_back {
   let narrow: f32 = 0.1;
@@ -52,6 +85,32 @@ test float_text_has_a_dot_or_an_exponent {
   2.0.float_text() == "2.0" and (-0.0).float_text() == "0.0" and (-1.5).float_text() == "-1.5"
     and 0.0001.float_text() == "0.0001" and 0.00012.float_text() == "0.00012" and 0.00001.float_text() == "1e-5"
     and 1e15.float_text() == "1000000000000000.0" and 1e16.float_text() == "1e16" and 1.25e20.float_text() == "1.25e20"
+}
+
+fn exact_text[T: Float](self: T, is_negative: bool) -> string {
+  let found = self.split_bits().space(self.layout()).range().shortest_decimal();
+  found.digits.text(found.point, is_negative)
+}
+test exact_text_is_what_scaling_gives {
+  let narrow: f32 = 16777216.0;
+  let least: f32 = 1e-45;
+  let half: f16 = 0.1;
+  let brain: bf16 = 3.140625;
+  1e23.exact_text(false) == 1e23.float_text() and 5e-324.exact_text(false) == 5e-324.float_text()
+    and 4503599627370496.0.exact_text(true) == (-4503599627370496.0).float_text()
+    and 1.7976931348623157e308.exact_text(false) == 1.7976931348623157e308.float_text()
+    and narrow.exact_text(false) == narrow.float_text() and least.exact_text(false) == least.float_text()
+    and half.exact_text(false) == half.float_text() and brain.exact_text(false) == brain.float_text()
+}
+test exact_text_agrees_with_scaling_at_every_exponent {
+  let mut bits: u64 = 0x0008B5AF1D3C2E47;
+  let mut agrees = true;
+  while bits < 0x7FF0000000000000 {
+    let value: Option[f64] = bits.from_bits();
+    agrees = agrees and value.unwrap().exact_text(false) == value.unwrap().float_text();
+    bits = bits + 0x0010000000000000;
+  }
+  agrees and 0.3.exact_text(true) == "-0.3"
 }
 
 fn space(self: FloatSplit@std/math/generic/number, layout: FloatLayout@std/math/generic/number) -> SpacedFloat {
@@ -124,32 +183,85 @@ fn rounds_up(self: DigitFound, one: Natural@std/math/generic/natural) -> bool {
 
 fn digit_text(self: i64) -> string { raw_string(u8(u8(self) + '0').byte()) }
 
-fn text(self: Decimal) -> string {
-  let count = self.digits.len();
-  if self.point > point_after_most_digits or self.point < -most_zeros_after_point { self.text_with_exponent() }
-  else if self.point <= 0 { "0." ++ zeros_text(-self.point, "") ++ self.digits }
-  else if self.point >= count { self.digits ++ zeros_text(self.point - count, "") ++ ".0" }
-  else { self.digits.slice(0, self.point) ++ "." ++ self.digits.slice(self.point, count) }
+impl WrittenDigits for u64 {
+  fn digit_count(self: u64) -> i64 { count_digits@std/fmt/digits(self) }
+  fn write_at(self: u64, dst: pointer, at: i64, count: i64) -> i64 { write_digits@std/fmt/digits(self, dst, at, count) }
 }
 
-fn text_with_exponent(self: Decimal) -> string {
-  let after_first = self.digits.slice(1, self.digits.len());
-  self.digits.slice(0, 1) ++ (if after_first == "" { "" } else { "." ++ after_first }) ++ "e" ++ (self.point - 1).to_text()
+impl WrittenDigits for string {
+  fn digit_count(self: string) -> i64 { self.len() }
+  fn write_at(self: string, dst: pointer, at: i64, count: i64) -> i64 { raw_copy(raw_addr(self.to_bytes()), raw_offset(dst, at), count); 0 }
 }
 
-fn zeros_text(count: i64, done: string) -> string { if count == 0 { done } else { zeros_text(count - 1, done ++ "0") } }
+fn text[D: WrittenDigits](self: D, point: i64, is_negative: bool) -> string {
+  let count = self.digit_count();
+  let start = if is_negative { 1 } else { 0 };
+  if point > point_after_most_digits or point < -most_zeros_after_point { self.text_with_exponent(count, point - 1, is_negative) }
+  else if point <= 0 {
+    let out = start_text(start + 2 - point + count, is_negative);
+    let dst = raw_addr(out);
+    write_zeros(dst, start, 2 - point);
+    raw_poke(raw_offset(dst, start + 1), i64('.'));
+    self.write_at(dst, start + 2 - point, count);
+    raw_string(out)
+  }
+  else if point >= count {
+    let out = start_text(start + point + 2, is_negative);
+    let dst = raw_addr(out);
+    self.write_at(dst, start, count);
+    write_zeros(dst, start + count, point + 2 - count);
+    raw_poke(raw_offset(dst, start + point), i64('.'));
+    raw_string(out)
+  }
+  else {
+    let out = start_text(start + count + 1, is_negative);
+    self.write_with_dot(raw_addr(out), start, point, count);
+    raw_string(out)
+  }
+}
+
+fn text_with_exponent[D: WrittenDigits](self: D, count: i64, power: i64, is_negative: bool) -> string {
+  let start = if is_negative { 1 } else { 0 };
+  let written_power = power.to_text();
+  let end = start + (if count == 1 { 1 } else { count + 1 });
+  let out = start_text(end + 1 + written_power.len(), is_negative);
+  let dst = raw_addr(out);
+  if count == 1 { self.write_at(dst, start, count) } else { self.write_with_dot(dst, start, 1, count) };
+  raw_poke(raw_offset(dst, end), i64('e'));
+  raw_copy(raw_addr(written_power.to_bytes()), raw_offset(dst, end + 1), written_power.len());
+  raw_string(out)
+}
+
+fn start_text(size: i64, is_negative: bool) -> bytes {
+  let out = raw_alloc(size);
+  if is_negative { raw_poke(raw_addr(out), i64('-')); };
+  out
+}
+
+fn write_with_dot[D: WrittenDigits](self: D, dst: pointer, at: i64, point: i64, count: i64) -> i64 {
+  self.write_at(dst, at + 1, count);
+  move_left(dst, at, at + point);
+  raw_poke(raw_offset(dst, at + point), i64('.'));
+  0
+}
+
+fn move_left(dst: pointer, at: i64, end: i64) -> i64 {
+  if at == end { 0 } else { raw_poke(raw_offset(dst, at), raw_peek(raw_offset(dst, at + 1))); move_left(dst, at + 1, end) }
+}
+
+fn write_zeros(dst: pointer, at: i64, count: i64) -> i64 {
+  if count == 0 { 0 } else { raw_poke(raw_offset(dst, at), i64('0')); write_zeros(dst, at + 1, count - 1) }
+}
 
 fn with_digits[T: Float](self: T, count: i64) -> string {
-  if self < 0.0 { "-" ++ (-self).with_digits(count) }
-  else {
-    let split = self.split_bits().space(self.layout());
-    let value = split.whole.times_power_of_two(if split.unit > 0 { split.unit } else { 0 });
-    let one = natural_of@std/math/generic/natural(1).times_power_of_two(if split.unit < 0 { -split.unit } else { 0 });
-    let whole = value.whole_digits(one);
-    let divided = LongDivision(rest: value, one: one.times_power_of_ten(whole), digits: "").divide(whole + count);
-    let digits = divided.round();
-    let point = digits.len() - count;
-    if count == 0 { digits } else { digits.slice(0, point) ++ "." ++ digits.slice(point, digits.len()) }
+  let size = if self < 0.0 { -self } else { self };
+  let rounded = match size.bits_in_a_word() {
+    Some(bits) => rounded_at@std/math/generic/decimal(bits, size.layout(), count),
+    None() => None()
+  };
+  match rounded {
+    Some(digits) => digits.text_with_places(count, self < 0.0),
+    None() => (if self < 0.0 { "-" } else { "" }) ++ size.exact_digits(count)
   }
 }
 test with_digits_rounds_the_exact_value {
@@ -158,6 +270,39 @@ test with_digits_rounds_the_exact_value {
     and 1.005.with_digits(2) == "1.00" and 9.996.with_digits(2) == "10.00" and (-0.5).with_digits(1) == "-0.5"
     and 0.0.with_digits(3) == "0.000" and 1e21.with_digits(1) == "1000000000000000000000.0" and narrow.with_digits(10) == "0.1000000015"
     and 5e-324.with_digits(2) == "0.00" and 0.999.with_digits(0) == "1"
+}
+
+fn exact_digits[T: Float](self: T, count: i64) -> string {
+  let split = self.split_bits().space(self.layout());
+  let value = split.whole.times_power_of_two(if split.unit > 0 { split.unit } else { 0 });
+  let one = natural_of@std/math/generic/natural(1).times_power_of_two(if split.unit < 0 { -split.unit } else { 0 });
+  let whole = value.whole_digits(one);
+  let divided = LongDivision(rest: value, one: one.times_power_of_ten(whole), digits: "").divide(whole + count);
+  let digits = divided.round();
+  let point = digits.len() - count;
+  if count == 0 { digits } else { digits.slice(0, point) ++ "." ++ digits.slice(point, digits.len()) }
+}
+test exact_digits_are_what_scaling_gives {
+  let narrow: f32 = 0.1;
+  let half: f16 = 2.5;
+  1.005.exact_digits(2) == 1.005.with_digits(2) and 0.5.exact_digits(0) == 0.5.with_digits(0) and 1.5.exact_digits(0) == 1.5.with_digits(0)
+    and 123456.789.exact_digits(9) == 123456.789.with_digits(9) and 0.0.exact_digits(4) == 0.0.with_digits(4)
+    and narrow.exact_digits(6) == narrow.with_digits(6) and half.exact_digits(0) == half.with_digits(0)
+}
+
+fn text_with_places(self: u64, places: i64, is_negative: bool) -> string {
+  let start = if is_negative { 1 } else { 0 };
+  let count = count_digits@std/fmt/digits(self).max(places + 1);
+  let out = start_text(start + count + (if places == 0 { 0 } else { 1 }), is_negative);
+  if places == 0 { self.write_at(raw_addr(out), start, count) } else { self.write_with_dot(raw_addr(out), start, count - places, count) };
+  raw_string(out)
+}
+test text_with_places_fills_with_zeros {
+  let zero: u64 = 0;
+  let five: u64 = 5;
+  let long: u64 = 1234;
+  five.text_with_places(3, false) == "0.005" and zero.text_with_places(2, false) == "0.00" and long.text_with_places(2, false) == "12.34"
+    and five.text_with_places(0, false) == "5" and five.text_with_places(1, true) == "-0.5"
 }
 
 fn whole_digits(self: Natural@std/math/generic/natural, one: Natural@std/math/generic/natural) -> i64 {
