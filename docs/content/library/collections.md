@@ -242,7 +242,7 @@ In `std/collections/map/map.qdx`. The key type has `Equal` and `Hash`, as intege
 | `empty_map()` | `Map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: Map[string, i64] = empty_map();`. | |
 | `m.len()` | `i64` | The number of entries. | Constant. |
 | `m.is_empty()` | `bool` | Whether `m` has no entries. | Constant. |
-| `m.entries()` | `List[MapEntry[K, V]]` | Every entry, in the order its key was first added. | Grows with the entry count. |
+| `m.entries()` | `Vec[MapEntry[K, V]]` | Every entry, in the order its key was first added. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `Map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Constant on average. |
 | `m.with_first_entry(key: K, value: V)` | `Map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Constant on average. |
 | `m.without(key: K)` | `Map[K, V]` | `m` without `key`. The other entries keep their order. | Constant on average. |
@@ -291,7 +291,7 @@ In `std/collections/ordered_map/ordered_map.qdx`. The key type has [ordering]({{
 | --- | --- | --- | --- |
 | `empty_ordered_map@std/collections/ordered_map()` | `OrderedMap@std/collections/ordered_map[K, V]` | A map with no entries. | |
 | `m.is_empty()` | `bool` | Whether `m` has no entries. | Constant. |
-| `m.entries()` | `List[MapEntry[K, V]]` | Every entry, in key order. | Grows with the entry count. |
+| `m.entries()` | `Vec[MapEntry[K, V]]` | Every entry, in key order. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `OrderedMap[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
 | `m.with_first_entry(key: K, value: V)` | `OrderedMap[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
 | `m.value_of(key: K)` | `Option[V]` | The value `key` holds, or `None()`. | Grows with the logarithm of the entry count. |

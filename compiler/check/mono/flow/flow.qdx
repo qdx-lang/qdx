@@ -61,13 +61,13 @@ fn single_obj_val(site: i64) -> FlowVal {
   FlowVal(funcs: empty_map(), objs: empty_map().with_entry(site, true))
 }
 
-fn merge_set[K: Equal + Hash](self: Map[K, bool], more: List[MapEntry[K, bool]], changed: bool) -> SetMerge[K] {
-  match more {
-    Nil() => SetMerge(items: self, changed: changed),
-    Cons(head, tail) =>
-      if self.contains(head.key) { self.merge_set(tail, changed) }
-      else { self.with_entry(head.key, true).merge_set(tail, true) }
+fn merge_set[K: Equal + Hash](self: Map[K, bool], more: Vec[MapEntry[K, bool]], changed: bool) -> SetMerge[K] {
+  let mut items = self;
+  let mut grew = changed;
+  for e in more {
+    if not items.contains(e.key) { items = items.with_entry(e.key, true); grew = true; }
   }
+  SetMerge(items: items, changed: grew)
 }
 
 fn merge_val(self: FlowVal, other: FlowVal) -> ValMerge {
@@ -167,11 +167,8 @@ fn assign_local(self: FlowState, func: string, name: string) -> FlowVal {
   }
 }
 
-fn add_vec_items(self: FlowState, vecs: List[MapEntry[i64, bool]], item: FlowVal) -> FlowState {
-  match vecs {
-    Nil() => self,
-    Cons(head, tail) => self.add_field(head.key, vec_items_slot, item).add_vec_items(tail, item)
-  }
+fn add_vec_items(self: FlowState, vecs: Vec[MapEntry[i64, bool]], item: FlowVal) -> FlowState {
+vecs.fold(self, |state, e| state.add_field(e.key, vec_items_slot, item))
 }
 
 const vec_items_slot: i64 = 0
@@ -210,14 +207,9 @@ fn add_variant_reach(self: FlowState, variant: string, label: string, at: Pos@co
   else { let mut updated = self; updated.variant_reaches = self.variant_reaches.with_entry(variant, row.with_entry(label, at)); updated.changed = true; updated }
 }
 
-fn record_funcs_reaching(self: FlowState, variant: string, funcs: List[MapEntry[string, bool]],
+fn record_funcs_reaching(self: FlowState, variant: string, funcs: Vec[MapEntry[string, bool]],
   own_closures: Map[string, ClosureSite], at: Pos@compiler/source) -> FlowState {
-  match funcs {
-    Nil() => self,
-    Cons(head, tail) =>
-      (if own_closures.contains(head.key) { self.add_variant_reach(variant, head.key, at) } else { self })
-        .record_funcs_reaching(variant, tail, own_closures, at)
-  }
+  funcs.fold(self, |state, e| if own_closures.contains(e.key) { state.add_variant_reach(variant, e.key, at) } else { state })
 }
 
 pub record DeepCollect { funcs: Map[string, bool], seen_objs: Map[i64, bool] }
@@ -227,27 +219,22 @@ fn collect_deep_val(self: FlowState, val: FlowVal, acc: DeepCollect) -> DeepColl
   self.collect_deep_objs(val.objs.entries(), { let mut updated = acc; updated.funcs = with_funcs; updated })
 }
 
-fn collect_deep_objs(self: FlowState, objs: List[MapEntry[i64, bool]], acc: DeepCollect) -> DeepCollect {
-  match objs {
-    Nil() => acc,
-    Cons(head, tail) =>
-      if acc.seen_objs.contains(head.key) { self.collect_deep_objs(tail, acc) }
-      else {
-        let next_acc = { let mut updated = acc; updated.seen_objs = acc.seen_objs.with_entry(head.key, true); updated };
-        let after = match self.fields.value_of(head.key) {
-          None() => next_acc,
-          Some(row) => self.collect_deep_fields(row.entries(), next_acc)
-        };
-        self.collect_deep_objs(tail, after)
+fn collect_deep_objs(self: FlowState, objs: Vec[MapEntry[i64, bool]], acc: DeepCollect) -> DeepCollect {
+  let mut found = acc;
+  for obj in objs {
+    if not found.seen_objs.contains(obj.key) {
+      found.seen_objs = found.seen_objs.with_entry(obj.key, true);
+      match self.fields.value_of(obj.key) {
+        None() => {},
+        Some(row) => { found = self.collect_deep_fields(row.entries(), found); }
       }
+    }
   }
+  found
 }
 
-fn collect_deep_fields(self: FlowState, entries: List[MapEntry[i64, FlowVal]], acc: DeepCollect) -> DeepCollect {
-  match entries {
-    Nil() => acc,
-    Cons(head, tail) => self.collect_deep_fields(tail, self.collect_deep_val(head.value, acc))
-  }
+fn collect_deep_fields(self: FlowState, entries: Vec[MapEntry[i64, FlowVal]], acc: DeepCollect) -> DeepCollect {
+entries.fold(acc, |found, e| self.collect_deep_val(e.value, found))
 }
 
 fn nth_flow_val(self: List[FlowVal], index: i64) -> FlowVal {
@@ -288,78 +275,38 @@ fn record_variant_call(self: FlowEnv, callee: string, arg_vals: List[FlowVal], a
   }
 }
 
-fn read_objs_field(self: FlowState, objs: List[MapEntry[i64, bool]], index: i64, acc: FlowVal) -> FlowVal {
-  match objs {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let next = match self.fields.value_of(head.key) {
-        None() => acc,
-        Some(row) => match row.value_of(index) {
-          None() => acc,
-          Some(val) => acc.join_val(val)
-        }
-      };
-      self.read_objs_field(tail, index, next)
+fn read_objs_field(self: FlowState, objs: Vec[MapEntry[i64, bool]], index: i64, acc: FlowVal) -> FlowVal {
+  objs.fold(acc, |found, obj| match self.fields.value_of(obj.key) {
+    None() => found,
+    Some(row) => match row.value_of(index) {
+      None() => found,
+      Some(val) => found.join_val(val)
     }
-  }
+  })
 }
 
-fn read_closures_capture(self: FlowState, funcs: List[MapEntry[string, bool]], cap_index: i64, acc: FlowVal)
+fn read_closures_capture(self: FlowState, funcs: Vec[MapEntry[string, bool]], cap_index: i64, acc: FlowVal)
   -> FlowVal {
-  match funcs {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let next = match self.captures.value_of(head.key) {
-        None() => acc,
-        Some(row) => match row.value_of(cap_index) {
-          None() => acc,
-          Some(val) => acc.join_val(val)
-        }
-      };
-      self.read_closures_capture(tail, cap_index, next)
+  funcs.fold(acc, |found, func| match self.captures.value_of(func.key) {
+    None() => found,
+    Some(row) => match row.value_of(cap_index) {
+      None() => found,
+      Some(val) => found.join_val(val)
     }
-  }
+  })
 }
 
-fn read_case_slot(self: FlowState, objs: List[MapEntry[i64, bool]], case_index: i64, slot: i64, acc: FlowVal)
+fn read_case_slot(self: FlowState, objs: Vec[MapEntry[i64, bool]], case_index: i64, slot: i64, acc: FlowVal)
   -> FlowVal {
-  match objs {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let next = match self.obj_cases.value_of(head.key) {
-        Some(ci) =>
-          if ci != case_index { acc }
-          else {
-            match self.fields.value_of(head.key) {
-              None() => acc,
-              Some(row) => match row.value_of(slot) {
-                None() => acc,
-                Some(val) => acc.join_val(val)
-              }
-            }
-          },
-        None() => acc
-      };
-      self.read_case_slot(tail, case_index, slot, next)
-    }
-  }
+  self.read_objs_field(objs.filter(|obj| self.obj_cases.value_of(obj.key) == Some(value: case_index)), slot, acc)
 }
 
-fn filter_objs_by_case(self: FlowState, objs: List[MapEntry[i64, bool]], case_index: i64, acc: Map[i64, bool])
+fn filter_objs_by_case(self: FlowState, objs: Vec[MapEntry[i64, bool]], case_index: i64, acc: Map[i64, bool])
   -> Map[i64, bool] {
-  match objs {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let next = match self.obj_cases.value_of(head.key) {
-        Some(ci) => if ci == case_index { acc.with_entry(head.key, true) } else { acc },
-        None() => acc
-      };
-      self.filter_objs_by_case(tail, case_index, next)
-    }
-  }
+  objs.fold(acc, |kept, obj| if self.obj_cases.value_of(obj.key) == Some(value: case_index) { kept.with_entry(obj.key, true) } else { kept })
 }
 
-fn bind_case_fields(self: FlowState, objs: List[MapEntry[i64, bool]], case_index: i64, binders: List[string],
+fn bind_case_fields(self: FlowState, objs: Vec[MapEntry[i64, bool]], case_index: i64, binders: List[string],
   slot: i64, bound: OrderedMap@std/collections/ordered_map[string, FlowVal]) -> OrderedMap@std/collections/ordered_map[string, FlowVal] {
   match binders {
     Nil() => bound,
@@ -374,7 +321,7 @@ fn bind_case_fields(self: FlowState, objs: List[MapEntry[i64, bool]], case_index
   }
 }
 
-fn bind_arm_cases(self: FlowState, objs: List[MapEntry[i64, bool]], cases: List[CaseMatch@compiler/check/checked],
+fn bind_arm_cases(self: FlowState, objs: Vec[MapEntry[i64, bool]], cases: List[CaseMatch@compiler/check/checked],
   bound: OrderedMap@std/collections/ordered_map[string, FlowVal]) -> OrderedMap@std/collections/ordered_map[string, FlowVal] {
   match cases {
     Nil() => bound,
@@ -383,41 +330,34 @@ fn bind_arm_cases(self: FlowState, objs: List[MapEntry[i64, bool]], cases: List[
   }
 }
 
-fn merge_env_entries(self: OrderedMap@std/collections/ordered_map[string, FlowVal], entries: List[MapEntry[string, FlowVal]]) -> OrderedMap@std/collections/ordered_map[string, FlowVal] {
-  match entries {
-    Nil() => self,
-    Cons(head, tail) => self.with_entry(head.key, head.value).merge_env_entries(tail)
-  }
+fn merge_env_entries(self: OrderedMap@std/collections/ordered_map[string, FlowVal], entries: Vec[MapEntry[string, FlowVal]]) -> OrderedMap@std/collections/ordered_map[string, FlowVal] {
+entries.fold(self, |env, e| env.with_entry(e.key, e.value))
 }
 
-fn indirect_call_step(self: FlowEnv, funcs: List[MapEntry[string, bool]], arg_vals: List[FlowVal],
+fn indirect_call_step(self: FlowEnv, funcs: Vec[MapEntry[string, bool]], arg_vals: List[FlowVal],
   at: Pos@compiler/source, state: FlowState, acc: FlowVal) -> FlowStep {
-  match funcs {
-    Nil() => FlowStep(value: acc, state: state, next_site: 0),
-    Cons(head, tail) => {
-      let s1 = state.add_params(head.key, 0, arg_vals);
-      let s2 = self.record_variant_call(head.key, arg_vals, at, s1);
-      let ret = s2.returns.value_of(head.key).unwrap_or(empty_flow_val());
-      self.indirect_call_step(tail, arg_vals, at, s2, acc.join_val(ret))
-    }
+  let mut now = state;
+  let mut value = acc;
+  for func in funcs {
+    now = self.record_variant_call(func.key, arg_vals, at, now.add_params(func.key, 0, arg_vals));
+    value = value.join_val(now.returns.value_of(func.key).unwrap_or(empty_flow_val()));
   }
+  FlowStep(value: value, state: now, next_site: 0)
 }
 
-fn generic_call_step(self: FlowEnv, funcs: List[MapEntry[string, bool]], types: List[Ty@compiler/source], arg_vals: List[FlowVal],
+fn generic_call_step(self: FlowEnv, funcs: Vec[MapEntry[string, bool]], types: List[Ty@compiler/source], arg_vals: List[FlowVal],
   at: Pos@compiler/source, done: FlowStep) -> FlowStep {
-  match funcs {
-    Nil() => done,
-    Cons(head, tail) => {
-      let copy = match self.generic_fns.value_of(head.key) {
-        Some(made) => made.name.instance_label@compiler/source(made.args ++ types),
-        None() => head.key
-      };
-      let held = done.state.captures.value_of(head.key).unwrap_or(empty_ordered_map@std/collections/ordered_map()).entries()
-        .fold(done.state, |known, capture| known.add_param(copy, arg_vals.len() + capture.key, capture.value));
-      let one = empty_map[string, bool]().with_entry(copy, true).entries();
-      self.generic_call_step(tail, types, arg_vals, at, self.indirect_call_step(one, arg_vals, at, held, done.value))
-    }
+  let mut step = done;
+  for func in funcs {
+    let copy = match self.generic_fns.value_of(func.key) {
+      Some(made) => made.name.instance_label@compiler/source(made.args ++ types),
+      None() => func.key
+    };
+    let held = step.state.captures.value_of(func.key).unwrap_or(empty_ordered_map@std/collections/ordered_map()).entries()
+      .fold(step.state, |known, capture| known.add_param(copy, arg_vals.len() + capture.key, capture.value));
+    step = self.indirect_call_step([MapEntry(key: copy, value: true)].to_vec(), arg_vals, at, held, step.value);
   }
+  step
 }
 
 fn flow_expr(self: FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], e: Expr@compiler/check/checked,
@@ -624,7 +564,7 @@ fn place_flow(self: FlowEnv, cur_func: string, env: OrderedMap@std/collections/o
   }
 }
 
-fn flow_arms(self: FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], objs: List[MapEntry[i64, bool]],
+fn flow_arms(self: FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], objs: Vec[MapEntry[i64, bool]],
   arms: List[Arm@compiler/check/checked], state: FlowState, next_site: i64, acc: FlowVal) -> FlowStep {
   match arms {
     Nil() => FlowStep(value: acc, state: state, next_site: next_site),
