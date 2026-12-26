@@ -11,6 +11,7 @@ weight: 2
 | --- | --- | --- | --- |
 | `data.starts_at(part: bytes, at: i64)` | `bool` | Whether `part` appears in `data` at position `at`. | |
 | `data.index_of_byte(wanted: u8, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `data` if there is none. | |
+| `lowest_set_bit@std/bytes(mask: u32)` | `i64` | The position of the lowest set bit of `mask`, counted from 0, such as the first byte that fits in the mask `movemask` gives. -1 when `mask` is 0. | Four instructions. |
 | `data.repeat(count: i64)` | `bytes` | `data` written `count` times. Stops if `count` is negative. | One allocation, filled by doubling. |
 | `data.hex_of()` | `string` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
 

@@ -1,6 +1,6 @@
 # Newer algorithms for `std` (`S6`)
 
-Status: decided on 26 December 2026 from measurements. Part 1, numbers as text, is built, and the rest is not. `std/math` already follows CORE-MATH, which is newer than the libraries of most languages, and this document does the same for the rest of `std`.
+Status: decided on 26 December 2026 from measurements. Numbers as text (part 1) and finding a text (part 2) are built. `std/math` already follows CORE-MATH, which is newer than the libraries of most languages, and this document does the same for the rest of `std`.
 
 ## Why qdx can take them
 
@@ -41,19 +41,19 @@ On numbers of the same kind, `std` of Rust shows an `f64` in 47 to 60 ns, reads 
 
 ### 2. Finding a text in a text
 
-`index_of` looks for the first byte and compares from there, so a common first letter stops it all the time. The new way compares the first and the last byte of the wanted text at 32 places at once and looks closer only where both fit.
+Built on 26 December 2026. `index_of` looked for the first byte and compared from there, so a common first letter stopped it all the time. It now compares the first and the last byte of the wanted text at 32 places at once and looks closer only where both fit. `contains`, `split` and `replace` search the same way, except for a single byte, which has its own search.
 
-| Searching 280 KB of source, in qdx | Today | New |
+| Searching 280 KB of source | Before | Now |
 | --- | ---: | ---: |
-| `"e_x_y_z"` | 0.6 GB/s | 17 GB/s |
-| `"const fn missing"` | 1.5 GB/s | 16 GB/s |
-| `"  let nothing = 0"` | 0.5 GB/s | 17 GB/s |
-| `"zq"`, whose first byte is rare | 47 GB/s | 17 GB/s |
+| `"e_x_y_z"` | 1.3 GB/s | 16 GB/s |
+| `"const fn missing"` | 8.7 GB/s | 15 GB/s |
+| `"  let nothing = 0"` | 0.6 GB/s | 15 GB/s |
+| `"zq"`, whose first byte is rare | 52 GB/s | 15 GB/s |
 
-- **A text shorter than 32 bytes and the wanted text** is searched as today, which costs at most 2% there.
-- **A rare first byte is slower than today.** Choosing the two rarest bytes would help and needs a table of how often each byte occurs. It is left out until a program needs it.
-- **A wanted text whose two bytes fit everywhere,** such as `"aaaa"` in many `a`, still compares at every place, as today.
-- **`lowest_set_bit_u32`** takes five branches for what `leading_zeros` of `mask & (0 - mask)` says at once.
+- **A text shorter than 32 bytes and the wanted text** is searched as before, and takes at most 5% longer.
+- **A rare first byte is slower than before.** Choosing the two rarest bytes would help and needs a table of how often each byte occurs. It is left out until a program needs it.
+- **A wanted text whose two bytes fit everywhere,** such as `"aaaa"` in many `a`, still compares at every place, as before.
+- **It finds what the old search finds** on 3.6 million random texts, and a test compares the two at every part of a text.
 
 ### 3. Checking UTF-8
 
@@ -135,11 +135,10 @@ Comparing all keys of a node at once, in the shared B-tree of `collections.md`.
 
 ## Order of work
 
-1. **Finding a text** (2) is next, since nothing else touches it.
-2. **The hash** (4) goes with `Map` in groups and **the heap** (6) with `BinaryHeap`, both before `O1`.
-3. **UTF-8** (3) can come at any time before `O1`, once it is known whether it needs new vector operations.
-4. **Sorting** (5) waits for step 3 of `O1`. Records then lie side by side in a `Vec`, which changes what moving an item costs, so the sort would have to be tuned twice. Nearly all of it is changing items in place, which `O1` writes in a new way.
-5. **The ordered map** (7) waits for `Rc[T]` of `O1`.
+1. **The hash** (4) goes with `Map` in groups and **the heap** (6) with `BinaryHeap`, both before `O1`.
+2. **UTF-8** (3) can come at any time before `O1`, once it is known whether it needs new vector operations.
+3. **Sorting** (5) waits for step 3 of `O1`. Records then lie side by side in a `Vec`, which changes what moving an item costs, so the sort would have to be tuned twice. Nearly all of it is changing items in place, which `O1` writes in a new way.
+4. **The ordered map** (7) waits for `Rc[T]` of `O1`.
 
 Each is checked against what it replaces on random input before that is taken out.
 
