@@ -16,6 +16,26 @@ pub fn note_add_use(self: Pending, a: Atom@compiler/ir/tree) -> Pending {
 
 pub fn block_atoms(self: Atom@compiler/ir/tree, names: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] { names.with_atom_name(self) }
 
+fn is_inverted(self: Pending, a: Atom@compiler/ir/tree) -> bool {
+  match a.atom_name@compiler/places() {
+    Some(name) => self.inverted.contains(name),
+    None() => false
+  }
+}
+
+fn inverts(self: Value@compiler/ir/tree) -> bool {
+  match self.kind {
+    VBinary(op, kind, left, right) =>
+      op == ArithBitXor@compiler/check/checked() and right.written_int() == Some(value: kind.complement_mask()) and left.written_int() == None(),
+    VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
+  }
+}
+
+fn note_inverted(self: Pending, name: string, v: Value@compiler/ir/tree) -> Pending {
+  if v.inverts() { let mut updated = self; updated.inverted = self.inverted.with_entry(name, true); updated } else { self }
+}
+
 pub fn note_value(self: Pending, v: Value@compiler/ir/tree) -> Pending {
   match v.kind {
     VBinary(op, kind, left, right) => if op == ArithAppend@compiler/check/checked() {
@@ -25,7 +45,8 @@ pub fn note_value(self: Pending, v: Value@compiler/ir/tree) -> Pending {
       updated
     } else if op == ArithBitAnd@compiler/check/checked() {
       let mut updated = self;
-      updated.masked = self.masked.with_atom_name(left).with_atom_name(right);
+      let with_left = self.masked.with_atom_name(left);
+      updated.masked = if self.is_inverted(left) and self.is_inverted(right) { with_left } else { with_left.with_atom_name(right) };
       updated.add_blocked = self.add_blocked.with_atom_name(left).with_atom_name(right);
       updated
     } else if op == ArithAdd@compiler/check/checked()
@@ -182,7 +203,8 @@ pub fn note_steps(self: List[Step@compiler/ir/tree], p: Pending, result: Value@c
   match self {
     Nil() => p.note_value(result),
     Cons(head, tail) => match head {
-      StLet(_, _, bound) | StFields(_, _, bound) => tail.note_steps(p.note_value(bound), result),
+      StLet(name, _, bound) => tail.note_steps(p.note_value(bound).note_inverted(name, bound), result),
+      StFields(_, _, bound) => tail.note_steps(p.note_value(bound), result),
       StRun(ran) => tail.note_steps(p.note_value(ran), result)
     }
   }
@@ -194,8 +216,7 @@ pub fn defer(self: Pending, name: string, made: bool, v: Value@compiler/ir/tree)
       VBinary(op, kind, left, right) => if self.widths.fed.contains(name) { Some(value: self.with_sum(name, v)) }
       else if op == ArithAppend@compiler/check/checked() and self.append_pieces.contains(name) {
         Some(value: { let mut updated = self; updated.appends = self.appends.with_entry(name, v); updated })
-      } else if op == ArithBitXor@compiler/check/checked() and right.written_int() == Some(value: kind.complement_mask())
-        and self.masked.contains(name) and left.written_int() == None() {
+      } else if v.inverts() and self.masked.contains(name) {
         Some(value: { let mut updated = self; updated.complements = self.complements.with_entry(name, left); updated })
       } else if op == ArithAdd@compiler/check/checked() and self.added_to.contains(name)
         and not self.add_blocked.contains(name) and not self.masked.contains(name)
