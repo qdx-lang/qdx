@@ -25,7 +25,7 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
 
 ### Stage 1, general-purpose passes that match and beat `gcc -O2`
 
-`P10a` to `P10f`, the parity of `P10g` and the constant arguments of `P10i` are built and documented in `docs/content/internals/generated-code.md` and `docs/content/internals/compiler.md`. `P10f` left the block loops of `std/crypto` unrotated, because they keep their values in frame slots across calls, and turning such a loop around measured as more instructions with no branch saved. Their branches wait for `P12`.
+`P10a` to `P10f`, the parity of `P10g`, `P10j` and the constant arguments of `P10i` are built and documented in `docs/content/internals/generated-code.md` and `docs/content/internals/compiler.md`. `P10f` left the block loops of `std/crypto` unrotated, because they keep their values in frame slots across calls, and turning such a loop around measured as more instructions with no branch saved. Their branches wait for `P12`.
 
 1. **`P10g`, parity between records and flattened parameters.**
    - Parity was reached on 11 December 2026, when SHA-256 written with records and written with separate parameters ran the same 3,004,148 instructions with the same memory accesses. Numbers put in, field reads read once and steps put in order, described in `docs/content/internals/compiler.md`, made the two sources compile alike.
@@ -42,11 +42,7 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
    - A `match` tests its cases one after another in the order they are declared, so a case declared late, such as `VSwitch` among the 17 cases of `ValueKind`, pays a compare and a branch for each case before it. Moving the IR walkers from closure traversals to derived functions, which list every case in declaration order, built `tasks` in 4,112 more instructions, with the added branches and reads where the cases are tested. Jumping through a table indexed by the case number costs the same for every case, and the chain stays only where it is measured to cost less.
    - A name bound in several arms of one function stays in the frame in all of them. Comparing two values of a union of 5 cases ran 12.4% more instructions with `p`, `q`, `r` and `s` in every arm than with other names in each, measured on 25 December 2026. Giving each binding a name of its own before registers are chosen removes the difference.
    - *Target:* `match self.kind` costs what `match k` costs, a `match` costs the same for every case, and a derived walk costs no more than the same walk written by hand on the same tree.
-4. **`P10j`, division by a written number.**
-   - `x / 2`, `x / 10` and `%` by a written number run the processor's division. A written divisor only saves the test for zero. Found on 23 December 2026, when a search for the highest set bit in `std/math` halved its step with `/ 2` and ran six divisions a call.
-   - For an unsigned number, a power of two is a shift, and its remainder an `and`. A signed one adds the divisor less one to a negative number first, since `/` rounds towards zero. Any other divisor is a multiplication by a reciprocal worked out while compiling and a shift, after Granlund and Montgomery (PLDI 1994).
-   - *Target:* no `div` for a written divisor, with the same result for every value of each integer type.
-5. **`P10k`, small functions that branch, called from several places.**
+4. **`P10k`, small functions that branch, called from several places.**
    - Inlining copies a function with several callers only when it neither branches nor calls. Clear code is made of small helpers that do branch, such as `move_left` in `std/math/generic/number/f128.qdx`, so an `f128` addition makes 35 calls. That breaks Requirement 1.
    - Copying every body under a size was measured on 30 November 2026 and was slower (`docs/content/internals/numbers.md`), so size alone is not the rule.
    - Not designed yet. One rule to measure first is to copy a function where the numbers written in a call decide its branches, as `move_left(58)` decides all three of its own, since only the arm that runs is left in the copy. It is best measured after step 3 of `O1`, which changes what a call that passes a record costs.
