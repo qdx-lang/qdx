@@ -319,22 +319,42 @@ fn mentions_whole_or_slot(self: Term@compiler/ir/tree, start: i64, name: string,
   found or mentions_whole_or_slot_value(self.result, name, slot)
 }
 
-record After { block: Term@compiler/ir/tree, next: i64 }
+record After { block: Term@compiler/ir/tree, last_reads: Map[string, i64], next: i64 }
 
-fn after_all(self: Term@compiler/ir/tree) -> After { After(block: self, next: self.steps.len() + 1) }
+fn after(self: Term@compiler/ir/tree, last_reads: Map[string, i64], next: i64) -> After { After(block: self, last_reads: last_reads, next: next) }
+
+fn after_all(self: Term@compiler/ir/tree) -> After { self.after(empty_map(), self.steps.len() + 1) }
 
 fn is_nothing(self: After) -> bool { self.next > self.block.steps.len() }
 
-fn reads(self: After, name: string) -> bool { not self.is_nothing() and self.block.steps.mentions_from@compiler/ir/tree(self.next, self.block.result, name) }
+fn note_read(self: Map[string, i64], a: Atom@compiler/ir/tree, place: i64) -> Map[string, i64] {
+  match a.kind {
+    AVar(name) => self.with_entry(name, place),
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
+  }
+}
 
-fn reads_slot(self: After, name: string, slot: i64) -> bool { not self.is_nothing() and self.block.mentions_whole_or_slot(self.next, name, slot) }
+fn last_reads(self: Term@compiler/ir/tree) -> Map[string, i64] {
+  let mut last = empty_map();
+  for i in 0..self.steps.len() { last = self.steps.at(i).fold_parts[Atom@compiler/ir/tree](last, |last, a| last.note_read(a, i)); }
+  self.result.fold_parts[Atom@compiler/ir/tree](last, |last, a| last.note_read(a, self.steps.len()))
+}
+
+fn reads(self: After, name: string) -> bool {
+  match self.last_reads.value_of(name) {
+    Some(last) => last >= self.next,
+    None() => false
+  }
+}
+
+fn reads_slot(self: After, name: string, slot: i64) -> bool { self.reads(name) and self.block.mentions_whole_or_slot(self.next, name, slot) }
 test reads_slot_looks_only_at_what_follows {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
   let r = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "r"));
   let field: fn(i64) -> Value@compiler/ir/tree = |slot| Value@compiler/ir/tree(at: at, kind: VGet@compiler/ir/tree(target: r, index: slot, place: word_place@compiler/check/checked(slot)));
   let block = Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: "x", made: false, value: field(0))].to_vec(), result: field(1));
-  After(block: block, next: 0).reads_slot("r", 0) and not After(block: block, next: 1).reads_slot("r", 0) and After(block: block, next: 1).reads_slot("r", 1)
-    and not block.after_all().reads_slot("r", 1)
+  let from: fn(i64) -> After = |next| block.after(block.last_reads(), next);
+  from(0).reads_slot("r", 0) and not from(1).reads_slot("r", 0) and from(1).reads_slot("r", 1) and not block.after_all().reads_slot("r", 1)
 }
 
 record UniqueFacts {
