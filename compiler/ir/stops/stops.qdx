@@ -1,0 +1,69 @@
+pub fn without_steps_after_stops(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
+  let stopping = self.program_funcs().stopping_funcs@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map());
+  self.with_program_funcs(self.program_funcs().map(|f| { let mut updated = f; updated.body = f.body.cut_term(stopping).term; updated }))
+}
+
+record CutTerm { term: Term@compiler/ir/tree, stops: bool }
+
+record CutValue { value: Value@compiler/ir/tree, stops: bool }
+
+fn cut_term(self: Term@compiler/ir/tree, stopping: OrderedMap@std/collections/ordered_map[string, bool]) -> CutTerm {
+  let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+  let mut last = CutValue(value: self.result, stops: false);
+  for step in self.steps {
+    last = step.value_in().cut_value(stopping);
+    if last.stops { break; }
+    steps = steps.push(step.with_value(last.value));
+  }
+  if not last.stops { last = self.result.cut_value(stopping); }
+  CutTerm(term: Term@compiler/ir/tree(steps: steps, result: last.value), stops: last.stops)
+}
+test cut_term_ends_at_a_step_that_always_stops {
+  let stop = StRun@compiler/ir/tree(value: value_of(VBuiltin@compiler/ir/tree(which: MStop@compiler/check/builtins(), args: [named("text")].to_vec())));
+  let read = StRun@compiler/ir/tree(value: value_of(VAtom@compiler/ir/tree(a: named("x"))));
+  let after: fn(Step@compiler/ir/tree) -> Term@compiler/ir/tree = |step| Term@compiler/ir/tree(steps: [read, step, read].to_vec(), result: read.value_in());
+  let choose: fn(Term@compiler/ir/tree, Term@compiler/ir/tree) -> Step@compiler/ir/tree = |first, second|
+    StRun@compiler/ir/tree(value: value_of(VIf@compiler/ir/tree(cond: named("c"), then_term: first, else_term: second)));
+  let ended = Term@compiler/ir/tree(steps: [read].to_vec(), result: stop.value_in());
+  let going = Term@compiler/ir/tree(steps: empty_vec(), result: read.value_in());
+  let none: OrderedMap@std/collections/ordered_map[string, bool] = empty_ordered_map@std/collections/ordered_map();
+  after(stop).cut_term(none).term == ended
+    and after(choose(after(stop), after(stop))).cut_term(none).term == Term@compiler/ir/tree(steps: [read].to_vec(), result: choose(ended, ended).value_in())
+    and after(choose(after(stop), going)).cut_term(none).term == after(choose(ended, going))
+}
+
+fn named(name: string) -> Atom@compiler/ir/tree { Atom@compiler/ir/tree(at: Pos@compiler/source(file: "", line: 0, col: 0), kind: AVar@compiler/ir/tree(name: name)) }
+
+fn value_of(kind: ValueKind@compiler/ir/tree) -> Value@compiler/ir/tree { Value@compiler/ir/tree(at: Pos@compiler/source(file: "", line: 0, col: 0), kind: kind) }
+
+fn cut_value(self: Value@compiler/ir/tree, stopping: OrderedMap@std/collections/ordered_map[string, bool]) -> CutValue {
+  match self.kind {
+    VIf(cond, then_term, else_term) => {
+      let first = then_term.cut_term(stopping);
+      let second = else_term.cut_term(stopping);
+      CutValue(value: self.with_kind(VIf@compiler/ir/tree(cond: cond, then_term: first.term, else_term: second.term)), stops: first.stops and second.stops)
+    },
+    VSwitch(scrutinee, arms) => {
+      let mut stops = true;
+      let mut done: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(arms.len());
+      for arm in arms {
+        let body = arm.body.cut_term(stopping);
+        stops = stops and body.stops;
+        done = done.push(IrArm@compiler/ir/tree(cases: arm.cases, body: body.term));
+      }
+      CutValue(value: self.with_kind(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: done)), stops: stops)
+    },
+    VShort(op, left, right) =>
+      CutValue(value: self.with_kind(VShort@compiler/ir/tree(op: op, left: left, right: right.cut_term(stopping).term)), stops: false),
+    VBlock(body) => {
+      let inside = body.cut_term(stopping);
+      CutValue(value: self.with_kind(VBlock@compiler/ir/tree(body: inside.term)), stops: inside.stops)
+    },
+    VRegion(body, kept, loose) => {
+      let inside = body.cut_term(stopping);
+      CutValue(value: self.with_kind(VRegion@compiler/ir/tree(body: inside.term, kept: kept, loose: loose)), stops: inside.stops)
+    },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..) | VCall(..)
+      | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VGet(..) => CutValue(value: self, stops: self.always_stops(stopping))
+  }
+}
