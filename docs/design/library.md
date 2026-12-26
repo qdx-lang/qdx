@@ -124,7 +124,7 @@ Decided 25 December 2026. It replaces the plan to give the name `List` to what `
 
 Most code goes through a `Vec` with a `for` (`loops.md`). Of the 1,802 places that take a list apart today, 77% go through every item, 14% read the first one, and 8% need the rest of the list.
 
-Those 8% get a pattern when `O1` builds `&[T]`, and use an index until then.
+Those 8% get a pattern with `&[T]`, which comes before `O1` (`roadmap.md`), and stay as they are until then.
 
 ```text
 fn sum(items: &[i64], total: i64) -> i64 {
