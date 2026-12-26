@@ -66,10 +66,10 @@ fn find_known(self: Seen, a: Atom@compiler/ir/tree) -> Option[Known] {
   }
 }
 
-fn find_all(self: Seen, atoms: Vec[Atom@compiler/ir/tree]) -> Option[List[Known]] {
-  let mut found: List[Known] = [];
-  for atom in atoms { found = Cons(head: self.find_known(atom)?, tail: found); }
-  Some(value: found.reverse())
+fn find_all(self: Seen, atoms: Vec[Atom@compiler/ir/tree]) -> Option[Vec[Known]] {
+  let mut found: Vec[Known] = vec_with_capacity(atoms.len());
+  for atom in atoms { found = found.push(self.find_known(atom)?); }
+  Some(value: found)
 }
 
 fn as_number(self: Known) -> Option[i64] {
@@ -79,45 +79,36 @@ fn as_number(self: Known) -> Option[i64] {
   }
 }
 
-fn case_number(form: BlockForm@compiler/check/checked, case_index: i64, places: List[FieldPlace@compiler/check/checked], values: List[Known]) -> Option[Known] {
-  match values {
-    Nil() => Some(value: KnNumber(value: case_index)),
-    Cons(only, _) => if form.is_nested() and only.as_number() == None() { Some(value: only) } else {
-      let start: Option[i64] = Some(value: if form.is_nested() { 0 } else { case_index });
-      places.zip_known(values).fold(start, |sum, placed| match sum {
-        Some(done) => placed.value.as_number().map(|n| done + (n << placed.place.offset)),
-        None() => None()
-      }).map(|n| KnNumber(value: n))
-    }
+fn case_number(form: BlockForm@compiler/check/checked, case_index: i64, places: Vec[FieldPlace@compiler/check/checked], values: Vec[Known]) -> Option[Known] {
+  if form.is_nested() and not values.is_empty() and values.at(0).as_number() == None() { Some(value: values.at(0)) } else {
+    let mut number = if form.is_nested() and not values.is_empty() { 0 } else { case_index };
+    for at in 0..values.len() { number = number + (values.at(at).as_number()? << places.at(at).offset); }
+    Some(value: KnNumber(value: number))
   }
 }
 
 record PlacedKnown { place: FieldPlace@compiler/check/checked, value: Known }
 
-fn zip_known(self: List[FieldPlace@compiler/check/checked], values: List[Known]) -> List[PlacedKnown] {
-  match self {
-    Nil() => [],
-    Cons(place, later) => match values {
-      Nil() => [],
-      Cons(value, more) => Cons(head: PlacedKnown(place: place, value: value), tail: later.zip_known(more))
-    }
-  }
+fn zip_known(self: Vec[FieldPlace@compiler/check/checked], values: Vec[Known]) -> Vec[PlacedKnown] {
+  let mut placed: Vec[PlacedKnown] = vec_with_capacity(self.len());
+  for at in 0..self.len() { placed = placed.push(PlacedKnown(place: self.at(at), value: values.at(at))); }
+  placed
 }
 
-fn fill_places(places: List[FieldPlace@compiler/check/checked], values: List[Known], start: Filled) -> Filled {
+fn fill_places(places: Vec[FieldPlace@compiler/check/checked], values: Vec[Known], start: Filled) -> Filled {
   places.zip_known(values).sort_by(|p| p.place.offset)
     .fold(start, |filled, p| filled.with_part(p.place.offset, p.value.part_in(p.place.stored.storage_size())))
 }
 test fill_places_puts_each_field_at_its_place {
-  let places = [FieldPlace@compiler/check/checked(offset: 8, stored: AsWord@compiler/check/checked()), FieldPlace@compiler/check/checked(offset: 6, stored: AsU8@compiler/check/checked())];
+  let places = [FieldPlace@compiler/check/checked(offset: 8, stored: AsWord@compiler/check/checked()), FieldPlace@compiler/check/checked(offset: 6, stored: AsU8@compiler/check/checked())].to_vec();
   let start = Filled(last_first: [], end: 0).with_part(0, SpData@compiler/ir/tree(data: "\x02"));
-  fill_places(places, [KnNumber(value: -1), KnNumber(value: 7)], start).last_first.join_data()
+  fill_places(places, [KnNumber(value: -1), KnNumber(value: 7)].to_vec(), start).last_first.join_data()
     == [SpData@compiler/ir/tree(data: "\x02\x00\x00\x00\x00\x00\x07\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF")]
 }
 
 fn store_make(self: Seen, form: BlockForm@compiler/check/checked, case_index: i64, fields: Vec[PlacedAtom@compiler/ir/tree]) -> Option[Known] {
   let values = self.find_all(fields.map(|f| f.value))?;
-  let places = fields.map(|f| f.place).to_list();
+  let places = fields.map(|f| f.place);
   if not form.has_block() { case_number(form, case_index, places, values) }
   else if fields.is_empty() and not form.is_case() { Some(value: KnNumber(value: 0)) }
   else {
@@ -157,14 +148,17 @@ fn vector_known(self: Seen, op: SimdOp@compiler/check/builtins, args: Vec[Atom@c
     SoReadItems(..) | SoWriteItems(..) => None(),
     SoLoadLe(_) => match args.at(0).kind {
       ABytes(data) => {
-        let at = self.find_all(args.slice(1, args.len()))?.first_number()?;
+        let at = self.find_known(args.at(1))?.as_number()?;
         if at >= 0 and at + vector_size <= data.len() { Some(value: KnWide(data: data.slice(at, at + vector_size))) } else { None() }
       },
       AInt(_) | ABool(_) | AVar(_) | AFn(_) => None()
     },
     SoFloat(float_op, kind) => match float_op {
       FvConstant(bits) => Some(value: KnWide(data: lanes(bits, TFloat@compiler/source(kind: kind).item_size@compiler/check/checked(), vector_size))),
-      FvFromBits() => self.find_all(args)?.first_wide(),
+      FvFromBits() => {
+        let bits = self.find_known(args.at(0))?;
+        if bits.is_vector() { Some(value: bits) } else { None() }
+      },
       FvSplat() | FvToBits() | FvToBytes() | FvLane() | FvAdd() | FvSub() | FvMul() | FvDiv() | FvNeg() | FvSqrt() | FvAbs() | FvMin() | FvMax()
         | FvRounded(_) | FvMulAdd() | FvCmpeq() | FvCmpgt() | FvEq() | FvNe() => None()
     },
@@ -176,32 +170,11 @@ fn vector_known(self: Seen, op: SimdOp@compiler/check/builtins, args: Vec[Atom@c
 
 const vector_size: i64 = 32
 
-fn first_number(self: List[Known]) -> Option[i64] {
-  match self {
-    Cons(head, _) => head.as_number(),
-    Nil() => None()
-  }
+fn wide_float(self: Seen, words: Vec[Atom@compiler/ir/tree]) -> Option[Known] {
+  let high = self.find_known(words.at(0))?.as_number()?;
+  let low = self.find_known(words.at(1))?.as_number()?;
+  Some(value: KnWide(data: low.to_le_bytes() ++ high.to_le_bytes()))
 }
-
-fn first_wide(self: List[Known]) -> Option[Known] {
-  match self {
-    Cons(head, _) => if head.is_vector() { Some(value: head) } else { None() },
-    Nil() => None()
-  }
-}
-
-fn joined_words(self: List[Known]) -> Option[Known] {
-  match self {
-    Cons(high, rest) => {
-      let top = high.as_number()?;
-      let low = rest.first_number()?;
-      Some(value: KnWide(data: low.to_le_bytes() ++ top.to_le_bytes()))
-    },
-    Nil() => None()
-  }
-}
-
-fn wide_float(self: Seen, words: Vec[Atom@compiler/ir/tree]) -> Option[Known] { self.find_all(words)?.joined_words() }
 
 fn store_builtin(self: Seen, which: MachineOp@compiler/check/builtins, args: Vec[Atom@compiler/ir/tree]) -> Option[Known] {
   match which {
@@ -265,7 +238,7 @@ impl StoredIn for Value@compiler/ir/tree {
     match self.kind {
       VMake(..) | VAtom(_) => if w.gives_fields { self } else { self.store_whole(w) },
       VRegion(body, kept, loose) =>
-        self.with_kind(VRegion@compiler/ir/tree(body: body.store_in(w.giving_fields(w.gives_fields and loose != [])), kept: kept, loose: loose)),
+        self.with_kind(VRegion@compiler/ir/tree(body: body.store_in(w.giving_fields(w.gives_fields and not loose.is_empty())), kept: kept, loose: loose)),
       VBuiltin(..) => self.store_whole(w),
       others => self.with_kind(self.kind.store_in(w))
     }

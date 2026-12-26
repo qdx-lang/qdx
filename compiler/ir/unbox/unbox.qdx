@@ -56,7 +56,7 @@ fn makes_record(self: Term@compiler/ir/tree) -> bool {
   match self.result.record_fields() {
     Some(_) => true,
     None() => match self.result.kind {
-      VRegion(_, _, loose) => loose != [],
+      VRegion(_, _, loose) => not loose.is_empty(),
       VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
         | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
         | VMake(..) | VBlock(_) | VGet(..) | VSwitch(..) => false
@@ -222,48 +222,30 @@ fn param_plan_of(self: string, body: Term@compiler/ir/tree) -> ParamPlan {
   else { PSplit(uses: u.fields.sort_by(|f| f.index).without_repeats()) }
 }
 
-fn param_plans(self: List[string], body: Term@compiler/ir/tree, made_at_every_call: List[bool], forced: List[string]) -> List[ParamPlan] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match made_at_every_call {
-      Nil() => Cons(head: if forced.contains(head) { head.param_plan_of(body) } else { PKept() },
-        tail: tail.param_plans(body, [], forced)),
-      Cons(made, later) => Cons(head: if made or forced.contains(head) { head.param_plan_of(body) } else { PKept() },
-        tail: tail.param_plans(body, later, forced))
-    }
+fn param_plans(self: List[string], body: Term@compiler/ir/tree, made_at_every_call: Vec[bool], forced: List[string]) -> List[ParamPlan] {
+  let mut plans: List[ParamPlan] = [];
+  let mut at = 0;
+  for param in self {
+    let splits = made_at_every_call.flag_at@compiler/ir/tree(at) or forced.contains(param);
+    plans = Cons(head: if splits { param.param_plan_of(body) } else { PKept() }, tail: plans);
+    at = at + 1;
   }
+  plans.reverse()
 }
 
-fn known_atoms(self: Vec[Atom@compiler/ir/tree], env: List[Known]) -> List[bool] {
+fn known_atoms(self: Vec[Atom@compiler/ir/tree], env: List[Known]) -> Vec[bool] {
   self.map(|a| match a.kind {
     AVar(name) => env.fields_of(name) != None(),
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
-  }).to_list()
+  })
 }
 
-fn both_known(self: List[bool], other: List[bool]) -> List[bool] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match other {
-      Nil() => [],
-      Cons(first, rest) => Cons(head: head and first, tail: tail.both_known(rest))
-    }
-  }
-}
-
-record Scan { sites: OrderedMap@std/collections/ordered_map[string, List[bool]], forwards: bool }
-
-fn any_known(self: List[bool]) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => head or tail.any_known()
-  }
-}
+record Scan { sites: OrderedMap@std/collections/ordered_map[string, Vec[bool]], forwards: bool }
 
 fn with_call(self: Scan, label: string, args: Vec[Atom@compiler/ir/tree], env: List[Known]) -> Scan {
   match self.sites.value_of(label) {
-    Some(before) => if before.any_known() {
-      Scan(sites: self.sites.with_entry(label, before.both_known(args.known_atoms(env))), forwards: self.forwards)
+    Some(before) => if before.any_true@compiler/ir/tree() {
+      Scan(sites: self.sites.with_entry(label, before.both_true@compiler/ir/tree(args.known_atoms(env))), forwards: self.forwards)
     } else { self },
     None() => Scan(sites: self.sites.with_entry(label, args.known_atoms(env)), forwards: self.forwards)
   }
@@ -316,7 +298,7 @@ impl UnboxSites for Term@compiler/ir/tree {
   }
 }
 
-record Scanned { sites: OrderedMap@std/collections/ordered_map[string, List[bool]], forwarding: OrderedMap@std/collections/ordered_map[string, bool] }
+record Scanned { sites: OrderedMap@std/collections/ordered_map[string, Vec[bool]], forwarding: OrderedMap@std/collections/ordered_map[string, bool] }
 
 fn funcs_sites(self: Vec[IrFunc@compiler/ir/tree]) -> Scanned {
   let mut found = Scanned(sites: empty_ordered_map@std/collections/ordered_map(), forwarding: empty_ordered_map@std/collections/ordered_map());
@@ -338,10 +320,10 @@ fn splits_any(self: List[ParamPlan]) -> bool {
   }
 }
 
-fn plans_of(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool], sites: OrderedMap@std/collections/ordered_map[string, List[bool]], forced: OrderedMap@std/collections/ordered_map[string, List[string]])
+fn plans_of(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool], sites: OrderedMap@std/collections/ordered_map[string, Vec[bool]], forced: OrderedMap@std/collections/ordered_map[string, List[string]])
   -> OrderedMap@std/collections/ordered_map[string, List[ParamPlan]] {
   self.fold(empty_ordered_map@std/collections/ordered_map(), |plans, f| if fixed.contains(f.name) { plans } else {
-    let planned = f.params.param_plans(f.body, sites.value_of(f.name).unwrap_or([]), forced.value_of(f.name).unwrap_or([]));
+    let planned = f.params.param_plans(f.body, sites.value_of(f.name).unwrap_or(empty_vec()), forced.value_of(f.name).unwrap_or([]));
     if planned.splits_any() { plans.with_entry(f.name, planned) } else { plans }
   })
 }
@@ -672,17 +654,17 @@ fn needs_rewrite(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collection
   plans.contains(self.name) or forwarding.contains(self.name) or self.body.calls_any_of(plans)
 }
 
-fn plan_param_ymm(self: List[bool], plans: List[ParamPlan]) -> List[bool] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match plans {
-      Nil() => self,
-      Cons(plan, later) => match plan {
-        PKept() => Cons(head: head, tail: tail.plan_param_ymm(later)),
-        PSplit(fields) => fields.map(|f| f.place.stored.is_vector()) ++ tail.plan_param_ymm(later)
-      }
+fn plan_param_ymm(self: Vec[bool], plans: List[ParamPlan]) -> Vec[bool] {
+  let mut flags: Vec[bool] = vec_with_capacity(self.len());
+  let mut at = 0;
+  for plan in plans {
+    match plan {
+      PKept() => { flags = flags.push(self.at(at)); },
+      PSplit(fields) => { flags = fields.fold(flags, |all, f| all.push(f.place.stored.is_vector())); }
     }
+    at = at + 1;
   }
+  flags
 }
 
 fn unbox_func(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]]) -> IrFunc@compiler/ir/tree {

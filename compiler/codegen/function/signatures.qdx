@@ -5,7 +5,7 @@ pub fn empty_simd_sigs() -> SimdSigs@compiler/codegen/function/state {
 pub fn collect_simd_sigs(self: Vec[IrFunc@compiler/ir/tree], acc: SimdSigs@compiler/codegen/function/state) -> SimdSigs@compiler/codegen/function/state {
   self.fold(acc, |sigs, f| if not f.has_ymm_sig() { sigs } else {
     SimdSigs@compiler/codegen/function/state(
-      param_ymm: if f.param_ymm.any_ymm@compiler/codegen/function/regalloc() { sigs.param_ymm.with_entry(f.name, f.param_ymm) } else { sigs.param_ymm },
+      param_ymm: if f.param_ymm.any_true@compiler/ir/tree() { sigs.param_ymm.with_entry(f.name, f.param_ymm) } else { sigs.param_ymm },
       ret_ymm: if f.ret_ymm { sigs.ret_ymm.with_entry(f.name, true) } else { sigs.ret_ymm }
     )
   })
@@ -84,65 +84,60 @@ pub record MixedEntry {
   gpr_moves: List[RegMove@compiler/places], ymm_moves: List[RegMove@compiler/places]
 }
 
-fn enter_mixed(params: List[string], flags: List[bool], gpr_regs: OrderedMap@std/collections/ordered_map[string, i64], ymm_regs: OrderedMap@std/collections/ordered_map[string, i64],
-  disps: List[i64], gpr_idx: i64, ymm_idx: i64, e: MixedEntry) -> MixedEntry {
-  match params {
-    Nil() => e,
-    Cons(head, tail) => match flags {
-      Nil() => e,
-      Cons(is_ymm, ft) => match disps {
-        Nil() => e,
-        Cons(disp, dt) =>
-          if is_ymm {
-            if ymm_idx >= ymm_register_count@compiler/places() {
-              enter_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1,
-                { let mut updated = e; updated.env = e.env.with_entry(head, InYmmFrame(disp: disp)); updated })
-            } else {
-              let arrival = ymm_argument_registers@compiler/places().int_at@compiler/places(ymm_idx);
-              match ymm_regs.value_of(head) {
-                Some(number) => enter_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1, {
-                  let mut updated = e;
-                  updated.env = e.env.with_entry(head, InYmm(number: number));
-                  updated.ymm_moves = if number == arrival { e.ymm_moves }
-                    else { Cons(head: RegMove@compiler/places(target: number, source: arrival), tail: e.ymm_moves) };
-                  updated
-                }),
-                None() => enter_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1, {
-                  let mut updated = e;
-                  updated.code = e.code.seq(store_ymm_slot@compiler/places(e.pushed, arrival));
-                  updated.env = e.env.with_entry(head, InYmmFrame(disp: ymm_local_disp@compiler/places(e.pushed)));
-                  updated.pushed = e.pushed + simd_words@compiler/places;
-                  updated
-                })
-              }
-            }
-          } else {
-            if gpr_idx >= register_count@compiler/places() {
-              enter_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx,
-                { let mut updated = e; updated.env = e.env.with_entry(head, InFrame(disp: disp)); updated })
-            } else {
-              let arrival = argument_registers@compiler/places().int_at@compiler/places(gpr_idx);
-              match gpr_regs.value_of(head) {
-                Some(number) => enter_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx, {
-                  let mut updated = e;
-                  updated.env = e.env.with_entry(head, InRegister(number: number));
-                  updated.gpr_moves = if number == arrival { e.gpr_moves }
-                    else { Cons(head: RegMove@compiler/places(target: number, source: arrival), tail: e.gpr_moves) };
-                  updated
-                }),
-                None() => enter_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx, {
-                  let mut updated = e;
-                  updated.code = e.code.seq(store_slot@compiler/codegen/function/calls(e.pushed, arrival));
-                  updated.env = e.env.with_entry(head, InFrame(disp: local_disp@compiler/places(e.pushed)));
-                  updated.pushed = e.pushed + 1;
-                  updated
-                })
-              }
-            }
-          }
+fn enter_mixed(params: List[string], flags: Vec[bool], gpr_regs: OrderedMap@std/collections/ordered_map[string, i64], ymm_regs: OrderedMap@std/collections/ordered_map[string, i64],
+  disps: List[i64], start: MixedEntry) -> MixedEntry {
+  let mut entry = start;
+  let mut words = 0;
+  let mut vectors = 0;
+  for param in params {
+    let at = words + vectors;
+    if flags.at(at) {
+      entry = entry.enter_vector(param, vectors, disps.int_at@compiler/places(at), ymm_regs);
+      vectors = vectors + 1;
+    } else {
+      entry = entry.enter_word(param, words, disps.int_at@compiler/places(at), gpr_regs);
+      words = words + 1;
+    }
+  }
+  entry
+}
+
+fn enter_vector(self: MixedEntry, param: string, index: i64, disp: i64, ymm_regs: OrderedMap@std/collections/ordered_map[string, i64]) -> MixedEntry {
+  let mut entry = self;
+  if index >= ymm_register_count@compiler/places() { entry.env = self.env.with_entry(param, InYmmFrame(disp: disp)); } else {
+    let arrival = ymm_argument_registers@compiler/places().int_at@compiler/places(index);
+    match ymm_regs.value_of(param) {
+      Some(number) => {
+        entry.env = self.env.with_entry(param, InYmm(number: number));
+        if number != arrival { entry.ymm_moves = Cons(head: RegMove@compiler/places(target: number, source: arrival), tail: self.ymm_moves); }
+      },
+      None() => {
+        entry.code = self.code.seq(store_ymm_slot@compiler/places(self.pushed, arrival));
+        entry.env = self.env.with_entry(param, InYmmFrame(disp: ymm_local_disp@compiler/places(self.pushed)));
+        entry.pushed = self.pushed + simd_words@compiler/places;
       }
     }
   }
+  entry
+}
+
+fn enter_word(self: MixedEntry, param: string, index: i64, disp: i64, gpr_regs: OrderedMap@std/collections/ordered_map[string, i64]) -> MixedEntry {
+  let mut entry = self;
+  if index >= register_count@compiler/places() { entry.env = self.env.with_entry(param, InFrame(disp: disp)); } else {
+    let arrival = argument_registers@compiler/places().int_at@compiler/places(index);
+    match gpr_regs.value_of(param) {
+      Some(number) => {
+        entry.env = self.env.with_entry(param, InRegister(number: number));
+        if number != arrival { entry.gpr_moves = Cons(head: RegMove@compiler/places(target: number, source: arrival), tail: self.gpr_moves); }
+      },
+      None() => {
+        entry.code = self.code.seq(store_slot@compiler/codegen/function/calls(self.pushed, arrival));
+        entry.env = self.env.with_entry(param, InFrame(disp: local_disp@compiler/places(self.pushed)));
+        entry.pushed = self.pushed + 1;
+      }
+    }
+  }
+  entry
 }
 
 fn ret_removing_bytes(bytes_count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
