@@ -1,6 +1,6 @@
 pub record FnEntry { hash: bytes, case_index: i64, canonical_name: string }
 
-pub record FnTypeTable { fn_type: Ty@compiler/source, entries: List[FnEntry] }
+pub record FnTypeTable { fn_type: Ty@compiler/source, entries: Vec[FnEntry] }
 
 pub record FunctionHashes {
   by_func: OrderedMap@std/collections/ordered_map[string, FnEntry], by_type: OrderedMap@std/collections/ordered_map[string, FnTypeTable], captures: OrderedMap@std/collections/ordered_map[string, List[Ty@compiler/source]]
@@ -12,179 +12,116 @@ pub fn empty_function_hashes() -> FunctionHashes {
 
 record FnRefSite { called: Called, label: string, fn_type: Ty@compiler/source, captures: List[Ty@compiler/source] }
 
-fn captures_by_name(self: List[FnRefSite], by_func: OrderedMap@std/collections/ordered_map[string, FnEntry], acc: OrderedMap@std/collections/ordered_map[string, List[Ty@compiler/source]])
-  -> OrderedMap@std/collections/ordered_map[string, List[Ty@compiler/source]] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.captures_by_name(by_func, match head.captures {
-      Nil() => acc,
-      Cons(..) => match by_func.value_of(head.label) {
-        Some(entry) => acc.with_entry(entry.canonical_name, head.captures),
-        None() => acc
-      }
-    })
-  }
+fn captures_by_name(self: Vec[FnRefSite], by_func: OrderedMap@std/collections/ordered_map[string, FnEntry]) -> OrderedMap@std/collections/ordered_map[string, List[Ty@compiler/source]] {
+  self.fold(empty_ordered_map@std/collections/ordered_map(), |all, site| if site.captures == [] { all } else {
+    match by_func.value_of(site.label) {
+      Some(entry) => all.with_entry(entry.canonical_name, site.captures),
+      None() => all
+    }
+  })
 }
 
-fn refs(self: Expr@compiler/check/checked, acc: List[FnRefSite]) -> List[FnRefSite] {
+fn refs(self: Expr@compiler/check/checked, acc: Vec[FnRefSite]) -> Vec[FnRefSite] {
   match self.kind {
     KFn(name, type_args, fn_type, captures) => {
       let called = Called(name: name, type_args: type_args);
       let site = FnRefSite(called: called, label: called.label(), fn_type: fn_type, captures: captures.capture_types@compiler/check/checked());
-      captures.fold_parts[Expr@compiler/check/checked](Cons(head: site, tail: acc), |found, e| e.refs(found))
+      captures.fold_parts[Expr@compiler/check/checked](acc.push(site), |found, e| e.refs(found))
     },
     KByType(..) | KCode(..) | KPut(..) => acc,
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |found, e| e.refs(found))
   }
 }
 
-fn refs_in_funcs(self: Vec[Func@compiler/check/checked], acc: List[FnRefSite]) -> List[FnRefSite] {
-  self.fold(acc, |all, f| f.body.fold_parts[Expr@compiler/check/checked](all, |found, e| e.refs(found)))
+fn refs_in_funcs(self: Vec[Func@compiler/check/checked]) -> Vec[FnRefSite] {
+  self.fold(empty_vec(), |all, f| f.body.fold_parts[Expr@compiler/check/checked](all, |found, e| e.refs(found)))
 }
 
 pub fn funcs_table(self: Vec[Func@compiler/check/checked]) -> Map[string, Func@compiler/check/checked] {
   self.fold(empty_map(), |table, f| table.with_entry(f.name, f))
 }
 
-fn drop_seen(self: List[Called], seen: OrderedMap@std/collections/ordered_map[string, bool], kept: List[Called]) -> List[Called] {
-  match self {
-    Nil() => kept,
-    Cons(head, tail) => {
-      let label = head.label();
-      if seen.contains(label) { tail.drop_seen(seen, kept) } else { tail.drop_seen(seen.with_entry(label, true), Cons(head: head, tail: kept)) }
-    }
+fn drop_seen(self: Vec[Called], before: OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[Called] {
+  let mut seen = before;
+  let mut kept = empty_vec();
+  for called in self {
+    let label = called.label();
+    if not seen.contains(label) { seen = seen.with_entry(label, true); kept = kept.push(called); }
   }
+  kept
 }
 test drop_seen_keeps_each_new_call_once {
   let called: fn(string) -> Called = |name| Called(name: name, type_args: []);
   let seen: OrderedMap@std/collections/ordered_map[string, bool] = empty_ordered_map@std/collections/ordered_map();
-  [called("a"), called("b"), called("c"), called("b")].drop_seen(seen.with_entry("a", true), []).map(|c| c.name).sort() == ["b", "c"]
+  [called("a"), called("b"), called("c"), called("b")].to_vec().drop_seen(seen.with_entry("a", true)).map(|c| c.name) == ["b", "c"].to_vec()
 }
 
 record ReachedFunc { label: string, func: Func@compiler/check/checked }
 
-fn reach_all(pending: List[Called], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked],
-  seen: OrderedMap@std/collections/ordered_map[string, bool], reached: List[ReachedFunc]) -> List[ReachedFunc] {
-  match pending {
-    Nil() => reached,
-    Cons(head, tail) => {
-      let label = head.label();
-      if seen.contains(label) { reach_all(tail, shapes, find, seen, reached) }
-      else {
-        let now = seen.with_entry(label, true);
-        match find(head) {
-          None() => reach_all(tail, shapes, find, now, reached),
-          Some(f) => {
-            let deps = region { f.func_deps(shapes).drop_seen(now, []) };
-            reach_all(deps ++ tail, shapes, find, now, Cons(head: ReachedFunc(label: label, func: f), tail: reached))
-          }
+fn reach_all(roots: Vec[Called], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked]) -> Vec[ReachedFunc] {
+  let mut seen = empty_ordered_map@std/collections/ordered_map();
+  let mut pending = roots.drop_seen(seen);
+  let mut reached = empty_vec();
+  let mut at = 0;
+  while at < pending.len() {
+    let called = pending.at(at);
+    let label = called.label();
+    at = at + 1;
+    if not seen.contains(label) {
+      seen = seen.with_entry(label, true);
+      match find(called) {
+        None() => {},
+        Some(f) => {
+          reached = reached.push(ReachedFunc(label: label, func: f));
+          for dep in region { f.func_deps(shapes).drop_seen(seen) } { pending = pending.push(dep); }
         }
       }
     }
   }
+  reached
 }
 
-fn root_types_of_funcs(names: List[string], table: Map[string, Func@compiler/check/checked],
-  acc: List[Ty@compiler/source]) -> List[Ty@compiler/source] {
-  match names {
-    Nil() => acc,
-    Cons(head, tail) => match table.value_of(head) {
-      Some(f) => root_types_of_funcs(tail, table, f.func_root_types(acc)),
-      None() => root_types_of_funcs(tail, table, acc)
-    }
-  }
+fn root_types_of_funcs(reached: Vec[ReachedFunc]) -> List[Ty@compiler/source] { reached.fold([], |found, r| r.func.func_root_types(found)) }
+
+fn build_func_adj(reached: Vec[ReachedFunc], shapes: Shapes@compiler/check/checked) -> OrderedMap@std/collections/ordered_map[string, Vec[string]] {
+  reached.fold(empty_ordered_map@std/collections/ordered_map(), |adj, r| adj.with_entry(r.label, region { r.func.func_deps(shapes).map(|c| c.label()) }))
 }
 
-fn build_func_adj(names: List[string], shapes: Shapes@compiler/check/checked,
-  table: Map[string, Func@compiler/check/checked], acc: OrderedMap@std/collections/ordered_map[string, List[string]]) -> OrderedMap@std/collections/ordered_map[string, List[string]] {
-  match names {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let deps: List[string] = match table.value_of(head) {
-        Some(f) => region { f.func_deps(shapes).map(|c| c.label()) },
-        None() => []
-      };
-      build_func_adj(tail, shapes, table, acc.with_entry(head, deps))
-    }
-  }
+fn hash_all_sccs(sccs: Vec[Vec[string]], shapes: Shapes@compiler/check/checked, table: Map[string, Func@compiler/check/checked], type_hashes: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  sccs.fold(empty_ordered_map@std/collections/ordered_map(), |done, scc| hash_scc(HashCtx(shapes: shapes, funcs: table, type_hashes: type_hashes, done: done), scc))
 }
 
-fn hash_all_sccs(sccs: List[List[string]], shapes: Shapes@compiler/check/checked,
-  table: Map[string, Func@compiler/check/checked], type_hashes: OrderedMap@std/collections/ordered_map[string, bytes],
-  done: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  match sccs {
-    Nil() => done,
-    Cons(head, tail) => {
-      let next_done = region { hash_scc(HashCtx(shapes: shapes, funcs: table, type_hashes: type_hashes, done: done), head) };
-      hash_all_sccs(tail, shapes, table, type_hashes, next_done)
-    }
-  }
+record TypeGroup { fn_type: Ty@compiler/source, labels: Vec[string] }
+
+fn group_by_type(sites: Vec[FnRefSite]) -> OrderedMap@std/collections/ordered_map[string, TypeGroup] {
+  sites.fold(empty_ordered_map@std/collections/ordered_map(), |groups, site| {
+    let key = site.fn_type.type_name();
+    let labels = match groups.value_of(key) {
+      Some(group) => group.labels,
+      None() => empty_vec()
+    };
+    if labels.contains(site.label) { groups } else { groups.with_entry(key, TypeGroup(fn_type: site.fn_type, labels: labels.push(site.label))) }
+  })
 }
 
-record TypeGroup { fn_type: Ty@compiler/source, labels: List[string] }
-
-fn group_by_type(sites: List[FnRefSite], acc: OrderedMap@std/collections/ordered_map[string, TypeGroup]) -> OrderedMap@std/collections/ordered_map[string, TypeGroup] {
-  match sites {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let key = head.fn_type.type_name();
-      let updated = match acc.value_of(key) {
-        Some(g) => if g.labels.contains(head.label) { g }
-          else { TypeGroup(fn_type: g.fn_type, labels: Cons(head: head.label, tail: g.labels)) },
-        None() => TypeGroup(fn_type: head.fn_type, labels: [head.label])
-      };
-      group_by_type(tail, acc.with_entry(key, updated))
-    }
-  }
-}
-
-fn bucket_by_hash(labels: List[string], done: OrderedMap@std/collections/ordered_map[string, bytes],
-  buckets: OrderedMap@std/collections/ordered_map[bytes, List[string]]) -> OrderedMap@std/collections/ordered_map[bytes, List[string]] {
-  match labels {
-    Nil() => buckets,
-    Cons(head, tail) => {
-      let h = done.value_of(head).unwrap_or("");
-      let prev = buckets.value_of(h).unwrap_or([]);
-      bucket_by_hash(tail, done, buckets.with_entry(h, Cons(head: head, tail: prev)))
-    }
-  }
-}
-
-fn map_keys(entries: Vec[MapEntry[bytes, List[string]]]) -> List[bytes] { entries.map(|e| e.key).to_list() }
-
-fn bind_labels_entry(labels: List[string], entry: FnEntry,
-  by_func: OrderedMap@std/collections/ordered_map[string, FnEntry]) -> OrderedMap@std/collections/ordered_map[string, FnEntry] {
-  match labels {
-    Nil() => by_func,
-    Cons(head, tail) => bind_labels_entry(tail, entry, by_func.with_entry(head, entry))
-  }
-}
-
-fn table_from_sorted_hashes(hashes: List[bytes], buckets: OrderedMap@std/collections/ordered_map[bytes, List[string]], index: i64,
-  by_func: OrderedMap@std/collections/ordered_map[string, FnEntry], entries_rev: List[FnEntry])
-  -> (List[FnEntry], OrderedMap@std/collections/ordered_map[string, FnEntry]) {
-  match hashes {
-    Nil() => (entries_rev.reverse(), by_func),
-    Cons(h, tail) => {
-      let labels = buckets.value_of(h).unwrap_or([]).sort();
-      let canon = match labels {
-        Nil() => "",
-        Cons(first, _) => first
-      };
-      let entry = FnEntry(hash: h, case_index: index, canonical_name: canon);
-      table_from_sorted_hashes(tail, buckets, index + 1, bind_labels_entry(labels, entry, by_func),
-        Cons(head: entry, tail: entries_rev))
-    }
-  }
+fn bucket_by_hash(labels: Vec[string], done: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[bytes, Vec[string]] {
+  labels.fold(empty_ordered_map@std/collections/ordered_map(), |buckets, label| {
+    let hash = done.value_of(label).unwrap_or("");
+    buckets.with_entry(hash, buckets.value_of(hash).unwrap_or(empty_vec()).push(label))
+  })
 }
 
 fn build_all_tables(groups: Vec[MapEntry[string, TypeGroup]], done: OrderedMap@std/collections/ordered_map[string, bytes]) -> FunctionHashes {
   let mut by_func: OrderedMap@std/collections/ordered_map[string, FnEntry] = empty_ordered_map@std/collections/ordered_map();
   let mut by_type: OrderedMap@std/collections/ordered_map[string, FnTypeTable] = empty_ordered_map@std/collections/ordered_map();
   for group in groups {
-    let buckets = bucket_by_hash(group.value.labels, done, empty_ordered_map@std/collections/ordered_map());
-    let (entries, next_by_func) = table_from_sorted_hashes(map_keys(buckets.entries()).sort(), buckets, 0, by_func, []);
-    by_func = next_by_func;
+    let mut entries = empty_vec();
+    for bucket in bucket_by_hash(group.value.labels, done).entries() {
+      let labels = bucket.value.sort();
+      let entry = FnEntry(hash: bucket.key, case_index: entries.len(), canonical_name: labels.at(0));
+      by_func = labels.fold(by_func, |all, label| all.with_entry(label, entry));
+      entries = entries.push(entry);
+    }
     by_type = by_type.with_entry(group.key, FnTypeTable(fn_type: group.value.fn_type, entries: entries));
   }
   FunctionHashes(by_func: by_func, by_type: by_type, captures: empty_ordered_map@std/collections/ordered_map())
@@ -232,13 +169,6 @@ fn ref_fn(name: string, ps: List[Ty@compiler/source], ret: Ty@compiler/source) -
   ex(KFn@compiler/check/checked(name: name, type_args: [], fn_type: tf(ps, ret), captures: empty_vec()))
 }
 
-fn head_case_zero(self: List[FnEntry]) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, _) => head.case_index == 0
-  }
-}
-
 fn blank_shapes() -> Shapes@compiler/check/checked {
   let none: List[RecordDecl@compiler/source] = [];
   none.shapes_of@compiler/check/checked([], empty_map())
@@ -249,27 +179,22 @@ pub fn find_in_table(self: Vec[Func@compiler/check/checked]) -> fn(Called) -> Op
   |c| table.value_of(c.label())
 }
 
-pub fn hash_called(self: List[Called], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked])
-  -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  let reached = region { reach_all(self, shapes, find, empty_ordered_map@std/collections/ordered_map(), []) };
+pub fn hash_called(self: Vec[Called], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  let reached = region { reach_all(self, shapes, find) };
   let funcs = reached.fold(empty_map(), |table, r| table.with_entry(r.label, r.func));
-  let names = reached.map(|r| r.label).sort();
-  let type_hashes = region { type_decl_hashes(shapes, root_types_of_funcs(names, funcs, [])) };
-  let sccs = region { tarjan_sccs(names, build_func_adj(names, shapes, funcs, empty_ordered_map@std/collections/ordered_map())) };
-  let all = region { hash_all_sccs(sccs, shapes, funcs, type_hashes, empty_ordered_map@std/collections/ordered_map()) };
+  let type_hashes = region { type_decl_hashes(shapes, root_types_of_funcs(reached)) };
+  let sccs = region { tarjan_sccs(reached.map(|r| r.label).sort(), build_func_adj(reached, shapes)) };
+  let all = region { hash_all_sccs(sccs, shapes, funcs, type_hashes) };
   self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, c| match all.value_of(c.label()) {
     Some(hash) => kept.with_entry(c.label(), hash),
     None() => kept
   })
 }
 
-pub fn hash_values(self: Vec[Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked])
-  -> OrderedMap@std/collections/ordered_map[string, bytes] {
+pub fn hash_values(self: Vec[Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, find: fn(Called) -> Option[Func@compiler/check/checked]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
   region {
-    match self.refs_in_funcs([]) {
-      Nil() => empty_ordered_map@std/collections/ordered_map(),
-      Cons(first, later) => Cons(head: first, tail: later).map(|site| site.called).hash_called(shapes, find)
-    }
+    let sites = self.refs_in_funcs();
+    if sites.is_empty() { empty_ordered_map@std/collections/ordered_map() } else { sites.map(|site| site.called).hash_called(shapes, find) }
   }
 }
 
@@ -312,12 +237,12 @@ fn hash_of_value(self: Program@compiler/check/checked, label: string) -> bytes {
 }
 
 pub fn hash_functions(self: Program@compiler/check/checked) -> FunctionHashes {
-  let sites = region { self.funcs.refs_in_funcs([]) };
-  let by_type = group_by_type(sites, empty_ordered_map@std/collections/ordered_map()).entries();
+  let sites = region { self.funcs.refs_in_funcs() };
+  let by_type = group_by_type(sites).entries();
   let done = sites.fold(empty_ordered_map@std/collections/ordered_map(), |all, site| all.with_entry(site.label, self.hash_of_value(site.label)));
   let built = build_all_tables(by_type, done);
   let mut updated = built;
-  updated.captures = sites.captures_by_name(built.by_func, empty_ordered_map@std/collections/ordered_map());
+  updated.captures = sites.captures_by_name(built.by_func);
   updated
 }
 test renaming_invariance_and_signature_sensitivity {
@@ -571,7 +496,7 @@ test view_and_type_changes_change_function_hash {
   hash_of_fn(h1, "cmp_items") != hash_of_fn(h2, "cmp_items")
     and hash_of_fn(h1, "cmp_items") != hash_of_fn(h3, "cmp_items")
     and tbl.entries.len() == 1
-    and tbl.entries.head_case_zero()
+    and tbl.entries.at(0).case_index == 0
 }
 
 fn call_named(name: string) -> Expr@compiler/check/checked { ex(KCall@compiler/check/checked(name: name, type_args: [], args: [kv("x")].to_vec())) }

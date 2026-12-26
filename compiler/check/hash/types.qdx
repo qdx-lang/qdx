@@ -83,41 +83,26 @@ fn index_of_name(self: List[string], target: string, at: i64) -> Option[i64] {
   }
 }
 
-fn names_in_ty(self: Ty@compiler/source, acc: List[string]) -> List[string] {
+fn names_in_ty(self: Ty@compiler/source, acc: Vec[string]) -> Vec[string] {
   match self {
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TSimd(_) => acc,
     TFn(params, ret, _) | TPolyFn(_, _, params, ret, _) => params.names_in_tys(ret.names_in_ty(acc)),
     TVec(elem) => elem.names_in_ty(acc),
     TTuple(items) => items.names_in_tys(acc),
-    TRecord(name, args) | TUnion(name, args) => args.names_in_tys(Cons(head: name, tail: acc))
+    TRecord(name, args) | TUnion(name, args) => args.names_in_tys(acc.push(name))
   }
 }
 
-fn names_in_tys(self: List[Ty@compiler/source], acc: List[string]) -> List[string] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.names_in_tys(head.names_in_ty(acc))
-  }
-}
+fn names_in_tys(self: List[Ty@compiler/source], acc: Vec[string]) -> Vec[string] { self.fold(acc, |found, t| t.names_in_ty(found)) }
 
-fn names_in_params(self: List[Param@compiler/source], acc: List[string]) -> List[string] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.names_in_params(head.type.names_in_ty(acc))
-  }
-}
+fn names_in_params(self: List[Param@compiler/source], acc: Vec[string]) -> Vec[string] { self.fold(acc, |found, p| p.type.names_in_ty(found)) }
 
-fn names_in_cases(self: List[CaseDecl@compiler/source], acc: List[string]) -> List[string] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.names_in_cases(head.fields.names_in_params(acc))
-  }
-}
+fn names_in_cases(self: List[CaseDecl@compiler/source], acc: Vec[string]) -> Vec[string] { self.fold(acc, |found, c| c.fields.names_in_params(found)) }
 
-fn decl_type_deps(shapes: Shapes@compiler/check/checked, name: string) -> List[string] {
-  let view_deps: List[string] = match shapes.views.value_of(name) {
-    Some(v) => v.result.names_in_ty([]),
-    None() => []
+fn decl_type_deps(shapes: Shapes@compiler/check/checked, name: string) -> Vec[string] {
+  let view_deps = match shapes.views.value_of(name) {
+    Some(v) => v.result.names_in_ty(empty_vec()),
+    None() => empty_vec()
   };
   match shapes.records.value_of(name) {
     Some(decl) => decl.fields.names_in_params(view_deps),
@@ -128,32 +113,25 @@ fn decl_type_deps(shapes: Shapes@compiler/check/checked, name: string) -> List[s
   }
 }
 
-fn collect_decl_names(pending: List[string], shapes: Shapes@compiler/check/checked,
-  seen: OrderedMap@std/collections/ordered_map[string, bool], acc: List[string]) -> List[string] {
-  match pending {
-    Nil() => acc,
-    Cons(head, tail) =>
-      if seen.contains(head) { collect_decl_names(tail, shapes, seen, acc) }
-      else {
-        let deps = decl_type_deps(shapes, head);
-        collect_decl_names(deps ++ tail, shapes, seen.with_entry(head, true), Cons(head: head, tail: acc))
-      }
+fn collect_decl_names(self: List[Ty@compiler/source], shapes: Shapes@compiler/check/checked) -> Vec[string] {
+  let mut seen: OrderedMap@std/collections/ordered_map[string, bool] = empty_ordered_map@std/collections/ordered_map();
+  let mut pending = self.names_in_tys(empty_vec());
+  let mut found = empty_vec();
+  let mut at = 0;
+  while at < pending.len() {
+    let name = pending.at(at);
+    at = at + 1;
+    if not seen.contains(name) {
+      seen = seen.with_entry(name, true);
+      found = found.push(name);
+      for dep in decl_type_deps(shapes, name) { pending = pending.push(dep); }
+    }
   }
+  found
 }
 
-fn build_type_adj(names: List[string], shapes: Shapes@compiler/check/checked,
-  acc: OrderedMap@std/collections/ordered_map[string, List[string]]) -> OrderedMap@std/collections/ordered_map[string, List[string]] {
-  match names {
-    Nil() => acc,
-    Cons(head, tail) => build_type_adj(tail, shapes, acc.with_entry(head, decl_type_deps(shapes, head)))
-  }
-}
-
-fn scc_index_map(self: List[string], index: i64, acc: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
-  match self {
-    Nil() => acc,
-    Cons(head, tail) => tail.scc_index_map(index + 1, acc.with_entry(head, index))
-  }
+fn build_type_adj(names: Vec[string], shapes: Shapes@compiler/check/checked) -> OrderedMap@std/collections/ordered_map[string, Vec[string]] {
+  names.fold(empty_ordered_map@std/collections/ordered_map(), |adj, name| adj.with_entry(name, decl_type_deps(shapes, name)))
 }
 
 fn encode_type_name[H: Hasher](d: H, name: string, scc_index: OrderedMap@std/collections/ordered_map[string, i64],
@@ -267,45 +245,23 @@ fn encode_type_member(d: Digest@std/crypto/blake3, name: string, shapes: Shapes@
   }
 }
 
-fn encode_type_scc(d: Digest@std/crypto/blake3, members: List[string], shapes: Shapes@compiler/check/checked,
-  scc_index: OrderedMap@std/collections/ordered_map[string, i64], done: OrderedMap@std/collections/ordered_map[string, bytes]) -> Digest@std/crypto/blake3 {
-  match members {
-    Nil() => d,
-    Cons(head, tail) =>
-      encode_type_scc(encode_type_member(d, head, shapes, scc_index, done), tail, shapes, scc_index, done)
-  }
+fn store_type_members(members: Vec[string], group_hash: bytes, done: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  members.place_of_each().entries().fold(done, |all, e|
+    all.with_entry(e.key, blake3_start@std/crypto/blake3().mix(tag_type_member).mix_bytes(group_hash).mix(e.value).finish()))
 }
 
-fn store_type_members(members: List[string], group_hash: bytes, idx: i64,
-  done: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  match members {
-    Nil() => done,
-    Cons(head, tail) => {
-      let mh = blake3_start@std/crypto/blake3().mix(tag_type_member).mix_bytes(group_hash).mix(idx).finish();
-      store_type_members(tail, group_hash, idx + 1, done.with_entry(head, mh))
-    }
-  }
-}
-
-fn hash_type_sccs(sccs: List[List[string]], shapes: Shapes@compiler/check/checked,
-  done: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  match sccs {
-    Nil() => done,
-    Cons(raw_scc, tail) => {
-      let scc = raw_scc.sort();
-      let scc_index = scc.scc_index_map(0, empty_ordered_map@std/collections/ordered_map());
-      let d0 = blake3_start@std/crypto/blake3().mix(tag_type_scc).mix(scc.len());
-      let group_hash = encode_type_scc(d0, scc, shapes, scc_index, done).finish();
-      hash_type_sccs(tail, shapes, store_type_members(scc, group_hash, 0, done))
-    }
-  }
+fn hash_type_sccs(sccs: Vec[Vec[string]], shapes: Shapes@compiler/check/checked) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  sccs.fold(empty_ordered_map@std/collections/ordered_map(), |done, scc| {
+    let places = scc.place_of_each();
+    let start = blake3_start@std/crypto/blake3().mix(tag_type_scc).mix(scc.len());
+    let group_hash = scc.fold(start, |d, name| encode_type_member(d, name, shapes, places, done)).finish();
+    store_type_members(scc, group_hash, done)
+  })
 }
 
 fn type_decl_hashes(shapes: Shapes@compiler/check/checked, root_types: List[Ty@compiler/source]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  let roots = root_types.names_in_tys([]).sort();
-  let all = collect_decl_names(roots, shapes, empty_ordered_map@std/collections/ordered_map(), []).sort();
-  let adj = build_type_adj(all, shapes, empty_ordered_map@std/collections/ordered_map());
-  hash_type_sccs(tarjan_sccs(all, adj), shapes, empty_ordered_map@std/collections/ordered_map())
+  let all = root_types.collect_decl_names(shapes).sort();
+  hash_type_sccs(tarjan_sccs(all, build_type_adj(all, shapes)), shapes)
 }
 
 fn encode_concrete_ty[H: Hasher](d: H, t: Ty@compiler/source,
@@ -391,9 +347,6 @@ fn walk_views_ty(t: Ty@compiler/source, shapes: Shapes@compiler/check/checked, s
   }
 }
 
-fn views_from_entries(self: Vec[MapEntry[string, NamedView]]) -> List[NamedView] { self.map(|e| e.value).to_list() }
-
-fn reachable_views(tys: List[Ty@compiler/source], shapes: Shapes@compiler/check/checked) -> List[NamedView] {
-  walk_views_tys(tys, shapes, ViewWalk(visited: empty_ordered_map@std/collections/ordered_map(), found_views: empty_ordered_map@std/collections/ordered_map()))
-    .found_views.entries().views_from_entries()
+fn reachable_views(tys: List[Ty@compiler/source], shapes: Shapes@compiler/check/checked) -> Vec[NamedView] {
+  walk_views_tys(tys, shapes, ViewWalk(visited: empty_ordered_map@std/collections/ordered_map(), found_views: empty_ordered_map@std/collections/ordered_map())).found_views.entries().map(|e| e.value)
 }

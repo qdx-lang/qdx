@@ -54,63 +54,32 @@ union SccPiece {
 }
 
 record SccBuf {
-  cur: List[bytes],
-  pieces: List[SccPiece]
+  cur: Vec[bytes],
+  pieces: Vec[SccPiece]
 }
 
-fn flush_buf(self: SccBuf) -> List[SccPiece] {
-  match self.cur {
-    Nil() => self.pieces.reverse(),
-    Cons(..) => Cons(head: SpBytes(data: self.cur.reverse().join("")), tail: self.pieces).reverse()
-  }
+fn empty_scc_buf() -> SccBuf { SccBuf(cur: empty_vec(), pieces: empty_vec()) }
+
+fn flush_buf(self: SccBuf) -> Vec[SccPiece] {
+  if self.cur.is_empty() { self.pieces } else { self.pieces.push(SpBytes(data: self.cur.join(""))) }
 }
 
-union HashSink {
-  HsDigest(d: Digest@std/crypto/blake3),
-  HsRecord(buf: SccBuf)
+trait Sink: Hasher {
+  fn mix_group_call(self, label: string) -> self
 }
 
-impl Hasher for HashSink {
-  fn mix(self: HashSink, value: i64) -> HashSink {
-    match self {
-      HsDigest(d) => HsDigest(d: d.mix(value)),
-      HsRecord(buf) => HsRecord(buf: { let mut updated = buf; updated.cur = Cons(head: value.to_le_bytes(), tail: buf.cur); updated })
-    }
-  }
-
-  fn mix_bytes(self: HashSink, data: bytes) -> HashSink {
-    match self {
-      HsDigest(d) => HsDigest(d: d.mix_bytes(data)),
-      HsRecord(buf) => HsRecord(buf: { let mut updated = buf; updated.cur = Cons(head: data, tail: Cons(head: data.len().to_le_bytes(), tail: buf.cur)); updated })
-    }
-  }
+impl Sink for Digest@std/crypto/blake3 {
+  fn mix_group_call(self: Digest@std/crypto/blake3, label: string) -> Digest@std/crypto/blake3 { self.mix_bytes(label.to_bytes()) }
 }
 
-fn sink_record_ref(self: HashSink, label: string) -> HashSink {
-  match self {
-    HsDigest(_) => self,
-    HsRecord(buf) => {
-      let next_pieces = match buf.cur {
-        Nil() => Cons(head: SpRef(label: label), tail: buf.pieces),
-        Cons(..) => Cons(head: SpRef(label: label), tail: Cons(head: SpBytes(data: buf.cur.reverse().join("")), tail: buf.pieces))
-      };
-      HsRecord(buf: SccBuf(cur: [], pieces: next_pieces))
-    }
-  }
+impl Hasher for SccBuf {
+  fn mix(self: SccBuf, value: i64) -> SccBuf { SccBuf(cur: self.cur.push(value.to_le_bytes()), pieces: self.pieces) }
+
+  fn mix_bytes(self: SccBuf, data: bytes) -> SccBuf { SccBuf(cur: self.cur.push(data.len().to_le_bytes()).push(data), pieces: self.pieces) }
 }
 
-fn sink_digest(self: HashSink) -> Digest@std/crypto/blake3 {
-  match self {
-    HsDigest(d) => d,
-    HsRecord(_) => blake3_start@std/crypto/blake3()
-  }
-}
-
-fn sink_pieces(self: HashSink) -> List[SccPiece] {
-  match self {
-    HsDigest(_) => [],
-    HsRecord(buf) => buf.flush_buf()
-  }
+impl Sink for SccBuf {
+  fn mix_group_call(self: SccBuf, label: string) -> SccBuf { SccBuf(cur: empty_vec(), pieces: self.flush_buf().push(SpRef(label: label))) }
 }
 
 union RefMode {
@@ -149,19 +118,19 @@ fn func_root_types(self: Func@compiler/check/checked, acc: List[Ty@compiler/sour
   self.body.fold_parts[Expr@compiler/check/checked](Cons(head: self.concrete_ret(), tail: self.concrete_param_types() ++ acc), |found, e| e.root_types(found))
 }
 
-fn deps(self: Expr@compiler/check/checked, acc: List[Called]) -> List[Called] {
+fn deps(self: Expr@compiler/check/checked, acc: Vec[Called]) -> Vec[Called] {
   match self.kind {
-    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](Cons(head: Called(name: name, type_args: type_args), tail: acc), |found, e| e.deps(found)),
-    KCall(name, type_args, args) => args.fold(Cons(head: Called(name: name, type_args: type_args), tail: acc), |found, e| e.deps(found)),
+    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](acc.push(Called(name: name, type_args: type_args)), |found, e| e.deps(found)),
+    KCall(name, type_args, args) => args.fold(acc.push(Called(name: name, type_args: type_args)), |found, e| e.deps(found)),
     KBuiltin(which, args) => args.fold(match which.builtin_label() {
-      Some(label) => Cons(head: Called(name: label, type_args: []), tail: acc),
+      Some(label) => acc.push(Called(name: label, type_args: [])),
       None() => acc
     }, |found, e| e.deps(found)),
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |found, e| e.deps(found))
   }
 }
 
-pub fn func_deps(self: Func@compiler/check/checked, shapes: Shapes@compiler/check/checked) -> List[Called] {
+pub fn func_deps(self: Func@compiler/check/checked, shapes: Shapes@compiler/check/checked) -> Vec[Called] {
   let views = reachable_views(self.func_root_types([]), shapes).map(|v| v.called);
   self.body.fold_parts[Expr@compiler/check/checked](views, |found, e| e.deps(found))
 }
@@ -345,12 +314,12 @@ fn encode_scc_ref(d: Digest@std/crypto/blake3, label: string, mode: RefMode) -> 
   }
 }
 
-fn encode_fn_ref(d: HashSink, ctx: HashCtx, label: string, mode: RefMode) -> HashSink {
+fn encode_fn_ref[S: Sink](d: S, ctx: HashCtx, label: string, mode: RefMode) -> S {
   match mode {
     RmSingleton(self_name) =>
       if label == self_name { d.mix(tag_self_ref).mix(0) } else { encode_ext_ref(d, ctx.done, label) },
     RmRecord(in_scc) =>
-      if in_scc.contains(label) { d.sink_record_ref(label) } else { encode_ext_ref(d, ctx.done, label) },
+      if in_scc.contains(label) { d.mix_group_call(label) } else { encode_ext_ref(d, ctx.done, label) },
     RmWlRound0(self_name, in_scc) =>
       if in_scc.contains(label) {
         d.mix(if label == self_name { tag_wl_self_bottom } else { tag_wl_bottom })
@@ -391,8 +360,8 @@ fn encode_arm_cases[H: Hasher](d: H, cases: Vec[CaseMatch@compiler/check/checked
   cases.fold(d, |sink, c| encode_case_binders(sink.mix(c.case_index).mix(c.binders.len()), c.binders, canonical))
 }
 
-fn encode_arms(d: HashSink, ctx: HashCtx, arms: Vec[Arm@compiler/check/checked],
-  env: List[string], mode: RefMode) -> HashSink {
+fn encode_arms[S: Sink](d: S, ctx: HashCtx, arms: Vec[Arm@compiler/check/checked],
+  env: List[string], mode: RefMode) -> S {
   let mut sink = d;
   for arm in arms {
     let canonical = arm.cases.canonical_arm_binders();
@@ -402,20 +371,20 @@ fn encode_arms(d: HashSink, ctx: HashCtx, arms: Vec[Arm@compiler/check/checked],
   sink
 }
 
-fn encode_places(d: HashSink, ctx: HashCtx, fields: Vec[Placed@compiler/check/checked],
-  env: List[string], mode: RefMode) -> HashSink {
+fn encode_places[S: Sink](d: S, ctx: HashCtx, fields: Vec[Placed@compiler/check/checked],
+  env: List[string], mode: RefMode) -> S {
   let mut sink = d;
   for f in fields { sink = encode_expr(sink.mix(f.slot), ctx, f.value, env, mode); }
   sink
 }
 
-fn encode_exprs(d: HashSink, ctx: HashCtx, exprs: Vec[Expr@compiler/check/checked],
-  env: List[string], mode: RefMode) -> HashSink {
+fn encode_exprs[S: Sink](d: S, ctx: HashCtx, exprs: Vec[Expr@compiler/check/checked],
+  env: List[string], mode: RefMode) -> S {
   exprs.fold(d, |sink, e| encode_expr(sink, ctx, e, env, mode))
 }
 
-fn encode_block(d: HashSink, ctx: HashCtx, b: Block@compiler/check/checked,
-  env: List[string], mode: RefMode) -> HashSink {
+fn encode_block[S: Sink](d: S, ctx: HashCtx, b: Block@compiler/check/checked,
+  env: List[string], mode: RefMode) -> S {
   let mut mixed = d.mix(b.stmts.len());
   let mut inside = env;
   for s in b.stmts {
@@ -430,8 +399,8 @@ fn encode_block(d: HashSink, ctx: HashCtx, b: Block@compiler/check/checked,
   encode_expr(mixed.mix(0), ctx, b.result, inside, mode)
 }
 
-fn encode_expr(d: HashSink, ctx: HashCtx, e: Expr@compiler/check/checked,
-  env: List[string], mode: RefMode) -> HashSink {
+fn encode_expr[S: Sink](d: S, ctx: HashCtx, e: Expr@compiler/check/checked,
+  env: List[string], mode: RefMode) -> S {
   match e.kind {
     KInt(value) => d.mix(tag_k_int).mix(value),
     KBool(value) => d.mix(tag_k_bool).mix(value.bool_bit()),
@@ -534,28 +503,21 @@ fn encode_expr(d: HashSink, ctx: HashCtx, e: Expr@compiler/check/checked,
   }
 }
 
-fn encode_place(d: HashSink, name: string, is_ambient: bool, env: List[string]) -> HashSink {
+fn encode_place[S: Sink](d: S, name: string, is_ambient: bool, env: List[string]) -> S {
   if is_ambient { d.mix(1).mix_bytes(name.to_bytes()) } else { d.mix(0).mix(env.index_of_name(name, 0).unwrap_or(-1)) }
 }
 
-fn encode_views(d: HashSink, ctx: HashCtx, views: List[NamedView],
-  mode: RefMode) -> HashSink {
-  match views {
-    Nil() => d,
-    Cons(head, tail) => {
-      let label = head.called.label();
-      let next = if ctx.funcs.contains(label) {
-        encode_fn_ref(d.mix(tag_view_ref).mix_bytes(head.type_key.to_bytes()), ctx, label, mode)
-      } else {
-        d.mix(tag_view_uninst).mix_bytes(head.type_key.to_bytes()).mix_bytes(label.to_bytes())
-      };
-      encode_views(next, ctx, tail, mode)
-    }
-  }
+fn encode_views[S: Sink](d: S, ctx: HashCtx, views: Vec[NamedView], mode: RefMode) -> S {
+  views.fold(d, |sink, view| {
+    let label = view.called.label();
+    let key = view.type_key.to_bytes();
+    if ctx.funcs.contains(label) { encode_fn_ref(sink.mix(tag_view_ref).mix_bytes(key), ctx, label, mode) }
+    else { sink.mix(tag_view_uninst).mix_bytes(key).mix_bytes(label.to_bytes()) }
+  })
 }
 
-fn encode_func(d: HashSink, ctx: HashCtx, f: Func@compiler/check/checked,
-  mode: RefMode) -> HashSink {
+fn encode_func[S: Sink](d: S, ctx: HashCtx, f: Func@compiler/check/checked,
+  mode: RefMode) -> S {
   let d0 = match mode {
     RmWlStep(self_name, colors) => match colors.value_of(self_name) {
       Some(c) => d.mix(tag_wl_own).mix_bytes(c),

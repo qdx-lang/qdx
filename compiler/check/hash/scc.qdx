@@ -7,38 +7,28 @@ fn hash_singleton(ctx: HashCtx, label: string) -> bytes {
   region {
     match ctx.funcs.value_of(label) {
       None() => blake3_start@std/crypto/blake3().mix(tag_ext_raw).mix_bytes(label.to_bytes()).finish(),
-      Some(f) => encode_func(HsDigest(d: blake3_start@std/crypto/blake3()), ctx, f, RmSingleton(self_name: label)).sink_digest().finish()
+      Some(f) => encode_func(blake3_start@std/crypto/blake3(), ctx, f, RmSingleton(self_name: label)).finish()
     }
   }
 }
 
-fn record_scc_templates(ctx: HashCtx, members: List[string], in_scc: OrderedMap@std/collections/ordered_map[string, bool],
-  acc: OrderedMap@std/collections/ordered_map[string, List[SccPiece]]) -> OrderedMap@std/collections/ordered_map[string, List[SccPiece]] {
-  match members {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let pieces = region {
-        match ctx.funcs.value_of(head) {
-          None() => [SpBytes(data: tag_ext_raw.to_le_bytes() ++ head.len().to_le_bytes() ++ head.to_bytes())],
-          Some(f) => encode_func(HsRecord(buf: SccBuf(cur: [], pieces: [])), ctx, f, RmRecord(in_scc: in_scc)).sink_pieces()
-        }
-      };
-      record_scc_templates(ctx, tail, in_scc, acc.with_entry(head, pieces))
+fn record_scc_templates(ctx: HashCtx, members: Vec[string], in_scc: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]] {
+  members.fold(empty_ordered_map@std/collections/ordered_map(), |all, name| all.with_entry(name, region {
+    match ctx.funcs.value_of(name) {
+      None() => [SpBytes(data: tag_ext_raw.to_le_bytes() ++ name.len().to_le_bytes() ++ name.to_bytes())].to_vec(),
+      Some(f) => encode_func(empty_scc_buf(), ctx, f, RmRecord(in_scc: in_scc)).flush_buf()
     }
-  }
+  }))
 }
 
-fn replay_pieces(d: Digest@std/crypto/blake3, pieces: List[SccPiece], mode: RefMode) -> Digest@std/crypto/blake3 {
-  match pieces {
-    Nil() => d,
-    Cons(head, tail) => replay_pieces(match head {
-      SpBytes(data) => d.feed(data),
-      SpRef(label) => encode_scc_ref(d, label, mode)
-    }, tail, mode)
-  }
+fn replay_pieces(d: Digest@std/crypto/blake3, pieces: Vec[SccPiece], mode: RefMode) -> Digest@std/crypto/blake3 {
+  pieces.fold(d, |fed, piece| match piece {
+    SpBytes(data) => fed.feed(data),
+    SpRef(label) => encode_scc_ref(fed, label, mode)
+  })
 }
 
-fn hash_template_with_mode(templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], label: string, mode: RefMode) -> bytes {
+fn hash_template_with_mode(templates: OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]], label: string, mode: RefMode) -> bytes {
   region {
     let d0 = match mode {
       RmWlStep(self_name, colors) => match colors.value_of(self_name) {
@@ -54,26 +44,12 @@ fn hash_template_with_mode(templates: OrderedMap@std/collections/ordered_map[str
   }
 }
 
-fn round0_colors(templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], members: List[string], in_scc: OrderedMap@std/collections/ordered_map[string, bool],
-  acc: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  match members {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let c = hash_template_with_mode(templates, head, RmWlRound0(self_name: head, in_scc: in_scc));
-      round0_colors(templates, tail, in_scc, acc.with_entry(head, c))
-    }
-  }
+fn round0_colors(templates: OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]], members: Vec[string], in_scc: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  members.fold(empty_ordered_map@std/collections/ordered_map(), |all, name| all.with_entry(name, hash_template_with_mode(templates, name, RmWlRound0(self_name: name, in_scc: in_scc))))
 }
 
-fn step_colors(templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], members: List[string], colors: OrderedMap@std/collections/ordered_map[string, bytes],
-  acc: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  match members {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let c = hash_template_with_mode(templates, head, RmWlStep(self_name: head, colors: colors));
-      step_colors(templates, tail, colors, acc.with_entry(head, c))
-    }
-  }
+fn step_colors(templates: OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]], members: Vec[string], colors: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  members.fold(empty_ordered_map@std/collections/ordered_map(), |all, name| all.with_entry(name, hash_template_with_mode(templates, name, RmWlStep(self_name: name, colors: colors))))
 }
 
 fn distinct_colors(entries: Vec[MapEntry[string, bytes]]) -> i64 {
@@ -85,149 +61,99 @@ fn distinct_colors(entries: Vec[MapEntry[string, bytes]]) -> i64 {
   count
 }
 
-fn wl_refine(templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], members: List[string], colors: OrderedMap@std/collections/ordered_map[string, bytes],
+fn wl_refine(templates: OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]], members: Vec[string], colors: OrderedMap@std/collections/ordered_map[string, bytes],
   round: i64) -> OrderedMap@std/collections/ordered_map[string, bytes] {
   let prev = distinct_colors(colors.entries());
   if prev >= members.len() or round >= wl_max_rounds { colors } else {
-    let next = region { step_colors(templates, members, colors, empty_ordered_map@std/collections/ordered_map()) };
+    let next = region { step_colors(templates, members, colors) };
     let now = distinct_colors(next.entries());
     if now <= prev { next } else { wl_refine(templates, members, next, round + 1) }
   }
 }
 
-fn group_by_color(members: List[string], colors: OrderedMap@std/collections/ordered_map[string, bytes],
-  groups: OrderedMap@std/collections/ordered_map[bytes, List[string]]) -> OrderedMap@std/collections/ordered_map[bytes, List[string]] {
-  match members {
-    Nil() => groups,
-    Cons(head, tail) => {
-      let c = colors.value_of(head).unwrap_or("");
-      let prev = groups.value_of(c).unwrap_or([]);
-      group_by_color(tail, colors, groups.with_entry(c, Cons(head: head, tail: prev)))
-    }
-  }
+fn group_by_color(members: Vec[string], colors: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[bytes, Vec[string]] {
+  members.fold(empty_ordered_map@std/collections/ordered_map(), |groups, name| {
+    let color = colors.value_of(name).unwrap_or("");
+    groups.with_entry(color, groups.value_of(color).unwrap_or(empty_vec()).push(name))
+  })
 }
 
-fn extract_classes(entries: Vec[MapEntry[bytes, List[string]]]) -> List[List[string]] { entries.map(|e| e.value.sort()).to_list() }
-
-fn smallest_class(self: List[List[string]]) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(first, rest) => rest.fold(first, |smallest, class| if class.len() < smallest.len() { class } else { smallest })
-  }
+fn smallest_class(self: OrderedMap@std/collections/ordered_map[bytes, Vec[string]]) -> Vec[string] {
+  let classes = self.entries();
+  classes.fold(classes.at(0).value, |smallest, class| if class.value.len() < smallest.len() { class.value } else { smallest })
 }
 
-fn order_positions(order: List[string], index: i64, acc: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
-  match order {
-    Nil() => acc,
-    Cons(head, tail) => order_positions(tail, index + 1, acc.with_entry(head, index))
-  }
-}
-
-fn encode_group_members(d: Digest@std/crypto/blake3, templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], order: List[string],
-  pos: OrderedMap@std/collections/ordered_map[string, i64]) -> Digest@std/crypto/blake3 {
-  match order {
-    Nil() => d,
-    Cons(head, tail) => {
-      let d1 = match templates.value_of(head) {
-        None() => d.mix(tag_ext_raw).mix_bytes(head.to_bytes()),
-        Some(pieces) => replay_pieces(d, pieces, RmOrdered(pos: pos))
-      };
-      encode_group_members(d1, templates, tail, pos)
-    }
-  }
-}
-
-fn scc_group_hash(templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], order: List[string]) -> bytes {
+fn scc_group_hash(templates: OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]], order: Vec[string]) -> bytes {
   region {
-    let pos = order_positions(order, 0, empty_ordered_map@std/collections/ordered_map());
-    let d0 = blake3_start@std/crypto/blake3().mix(tag_scc_group).mix(order.len());
-    encode_group_members(d0, templates, order, pos).finish()
+    let mode = RmOrdered(pos: order.place_of_each());
+    order.fold(blake3_start@std/crypto/blake3().mix(tag_scc_group).mix(order.len()), |d, name| match templates.value_of(name) {
+      None() => d.mix(tag_ext_raw).mix_bytes(name.to_bytes()),
+      Some(pieces) => replay_pieces(d, pieces, mode)
+    }).finish()
   }
 }
 
-fn calls_in_group(self: List[SccPiece]) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head {
-      SpRef(label) => Cons(head: label, tail: tail.calls_in_group()),
-      SpBytes(_) => tail.calls_in_group()
+record Followed { seen: OrderedMap@std/collections/ordered_map[string, bool], order: Vec[string] }
+
+fn follow_calls(self: Followed, templates: OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]], name: string) -> Followed {
+  if self.seen.contains(name) { self }
+  else {
+    let mut now = self;
+    now.seen = now.seen.with_entry(name, true);
+    now.order = now.order.push(name);
+    for piece in templates.value_of(name).unwrap_or(empty_vec()) {
+      match piece {
+        SpRef(label) => { now = now.follow_calls(templates, label); },
+        SpBytes(_) => {}
+      }
     }
-  }
-}
-
-fn follow_calls(templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], pending: List[string], seen: OrderedMap@std/collections/ordered_map[string, bool],
-  order: List[string]) -> List[string] {
-  match pending {
-    Nil() => order.reverse(),
-    Cons(head, tail) =>
-      if seen.contains(head) { follow_calls(templates, tail, seen, order) }
-      else { follow_calls(templates, templates.value_of(head).unwrap_or([]).calls_in_group() ++ tail, seen.with_entry(head, true), Cons(head: head, tail: order)) }
+    now
   }
 }
 test follow_calls_takes_the_calls_in_the_order_they_are_written {
-  let calls: fn(List[string]) -> List[SccPiece] = |names| names.map(|n| SpRef(label: n));
+  let calls: fn(List[string]) -> Vec[SccPiece] = |names| names.map(|n| SpRef(label: n)).to_vec();
   let templates = empty_ordered_map@std/collections/ordered_map().with_entry("a", calls(["c", "b"])).with_entry("b", calls(["a"]))
     .with_entry("c", calls(["d", "a"])).with_entry("d", calls(["b"]));
-  follow_calls(templates, ["a"], empty_ordered_map@std/collections/ordered_map(), []) == ["a", "c", "d", "b"]
-    and follow_calls(templates, ["b"], empty_ordered_map@std/collections/ordered_map(), []) == ["b", "a", "c", "d"]
+  let none = Followed(seen: empty_ordered_map@std/collections/ordered_map(), order: empty_vec());
+  none.follow_calls(templates, "a").order == ["a", "c", "d", "b"].to_vec() and none.follow_calls(templates, "b").order == ["b", "a", "c", "d"].to_vec()
 }
 
-record BestOrders { hash: bytes, orders: List[List[string]] }
+record BestOrders { hash: bytes, orders: Vec[Vec[string]] }
 
-fn try_start(self: Option[BestOrders], templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], start: string, size: i64) -> Option[BestOrders] {
-  let order = follow_calls(templates, [start], empty_ordered_map@std/collections/ordered_map(), []);
+fn try_start(self: Option[BestOrders], templates: OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]], start: string, size: i64) -> Option[BestOrders] {
+  let order = Followed(seen: empty_ordered_map@std/collections/ordered_map(), order: empty_vec()).follow_calls(templates, start).order;
   if order.len() != size { panic("a group of functions that call each other has one that '{}' never reaches", start) };
   let hash = scc_group_hash(templates, order);
   match self {
-    None() => Some(value: BestOrders(hash: hash, orders: [order])),
+    None() => Some(value: BestOrders(hash: hash, orders: [order].to_vec())),
     Some(best) =>
-      if hash < best.hash { Some(value: BestOrders(hash: hash, orders: [order])) }
-      else if hash == best.hash { Some(value: BestOrders(hash: hash, orders: Cons(head: order, tail: best.orders))) }
+      if hash < best.hash { Some(value: BestOrders(hash: hash, orders: [order].to_vec())) }
+      else if hash == best.hash { Some(value: BestOrders(hash: hash, orders: best.orders.push(order))) }
       else { self }
   }
 }
 
-fn find_best_orders(templates: OrderedMap@std/collections/ordered_map[string, List[SccPiece]], members: List[string], colors: OrderedMap@std/collections/ordered_map[string, bytes]) -> BestOrders {
-  let starts = extract_classes(group_by_color(members, colors, empty_ordered_map@std/collections/ordered_map()).entries()).smallest_class();
+fn find_best_orders(templates: OrderedMap@std/collections/ordered_map[string, Vec[SccPiece]], members: Vec[string], colors: OrderedMap@std/collections/ordered_map[string, bytes]) -> BestOrders {
+  let starts = group_by_color(members, colors).smallest_class();
   starts.fold(None(), |best, start| region { best.try_start(templates, start, members.len()) }).unwrap()
 }
 
-fn min_pos_in_orders(name: string, orders: List[List[string]], best: i64) -> i64 {
-  match orders {
-    Nil() => best,
-    Cons(head, tail) => {
-      let idx = head.index_of_name(name, 0).unwrap_or(best);
-      min_pos_in_orders(name, tail, best.min(idx))
-    }
-  }
+fn store_orbit_hashes(members: Vec[string], best: BestOrders, done: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  let past_last = members.len() + 100;
+  members.fold(done, |all, name| {
+    let orbit = best.orders.fold(past_last, |least, order| least.min(order.index_of(name).unwrap_or(past_last)));
+    all.with_entry(name, blake3_start@std/crypto/blake3().mix(tag_scc_member).mix_bytes(best.hash).mix(orbit).finish())
+  })
 }
 
-fn store_orbit_hashes(members: List[string], group_hash: bytes, best_orders: List[List[string]],
-  done: OrderedMap@std/collections/ordered_map[string, bytes]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  match members {
-    Nil() => done,
-    Cons(head, tail) => {
-      let orbit = min_pos_in_orders(head, best_orders, members.len() + 100);
-      let mh = blake3_start@std/crypto/blake3().mix(tag_scc_member).mix_bytes(group_hash).mix(orbit).finish();
-      store_orbit_hashes(tail, group_hash, best_orders, done.with_entry(head, mh))
-    }
-  }
-}
-
-fn hash_scc(ctx: HashCtx, raw_scc: List[string]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
-  let members = raw_scc.sort();
-  match members {
-    Nil() => ctx.done,
-    Cons(only, rest) => match rest {
-      Nil() => ctx.done.with_entry(only, hash_singleton(ctx, only)),
-      Cons(..) => {
-        let in_scc = members.bytes_set(empty_ordered_map@std/collections/ordered_map());
-        let templates = record_scc_templates(ctx, members, in_scc, empty_ordered_map@std/collections/ordered_map());
-        let c0 = round0_colors(templates, members, in_scc, empty_ordered_map@std/collections/ordered_map());
-        let refined = wl_refine(templates, members, c0, 1);
-        let best = find_best_orders(templates, members, refined);
-        store_orbit_hashes(members, best.hash, best.orders, ctx.done)
-      }
-    }
+fn hash_scc(ctx: HashCtx, members: Vec[string]) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  if members.len() == 1 { ctx.done.with_entry(members.at(0), hash_singleton(ctx, members.at(0))) }
+  else {
+    let best = region {
+      let in_scc = members.name_set();
+      let templates = record_scc_templates(ctx, members, in_scc);
+      find_best_orders(templates, members, wl_refine(templates, members, round0_colors(templates, members, in_scc), 1))
+    };
+    store_orbit_hashes(members, best, ctx.done)
   }
 }
