@@ -65,16 +65,19 @@ impl RenamesOutside for Arm@compiler/check/checked {
 }
 
 impl RenamesOutside for Block@compiler/check/checked {
-  fn rename_outside(self: Block@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string]) -> Block@compiler/check/checked { self.stmts.rename_stmts(names, [], self.result) }
-}
-
-fn rename_stmts(self: List[Stmt@compiler/check/checked], names: OrderedMap@std/collections/ordered_map[string, string], done: List[Stmt@compiler/check/checked], result: Expr@compiler/check/checked) -> Block@compiler/check/checked {
-  match self {
-    Nil() => Block@compiler/check/checked(stmts: done.reverse(), result: result.rename_outside(names)),
-    Cons(head, tail) => match head {
-      SBind(name, value) => tail.rename_stmts(names.hide([name]), Cons(head: SBind(name: name, value: value.rename_outside(names)), tail: done), result),
-      SRun(value) => tail.rename_stmts(names, Cons(head: SRun(value: value.rename_outside(names)), tail: done), result)
+  fn rename_outside(self: Block@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string]) -> Block@compiler/check/checked {
+    let mut inside = names;
+    let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
+    for s in self.stmts {
+      match s {
+        SBind(name, value) => {
+          done = done.push(SBind(name: name, value: value.rename_outside(inside)));
+          inside = inside.hide([name]);
+        },
+        SRun(value) => { done = done.push(SRun(value: value.rename_outside(inside))); }
+      }
     }
+    Block@compiler/check/checked(stmts: done, result: self.result.rename_outside(inside))
   }
 }
 
@@ -102,7 +105,7 @@ fn leaves(self: Expr@compiler/check/checked) -> bool {
 
 fn nothing(at: Pos@compiler/source) -> Expr@compiler/check/checked { Expr@compiler/check/checked(at: at, kind: KInt(value: 0)) }
 
-fn only(self: Expr@compiler/check/checked) -> Block@compiler/check/checked { Block@compiler/check/checked(stmts: [], result: self) }
+fn only(self: Expr@compiler/check/checked) -> Block@compiler/check/checked { Block@compiler/check/checked(stmts: empty_vec(), result: self) }
 
 fn always_leaves(self: Expr@compiler/check/checked) -> bool {
   match self.kind {
@@ -150,19 +153,25 @@ fn ends_by_choosing(self: Expr@compiler/check/checked) -> bool {
   }
 }
 
-fn go_through(self: Block@compiler/check/checked, exits: Leaving, after: Expr@compiler/check/checked) -> Block@compiler/check/checked { self.stmts.stmts_through(exits, after, [], self.result) }
-
-fn stmts_through(self: List[Stmt@compiler/check/checked], exits: Leaving, after: Expr@compiler/check/checked, done: List[Stmt@compiler/check/checked], result: Expr@compiler/check/checked) -> Block@compiler/check/checked {
-  match self {
-    Nil() => if result.leaves() or (result.ends_by_choosing() and after.is_short()) { Block@compiler/check/checked(stmts: done.reverse(), result: result.leave_through(exits, after)) }
-      else { Block@compiler/check/checked(stmts: Cons(head: SRun@compiler/check/checked(value: result), tail: done).reverse(), result: after) },
-    Cons(head, tail) => match head {
-      SBind(..) => tail.stmts_through(exits, after, Cons(head: head, tail: done), result),
-      SRun(value) => if not value.leaves() and not (tail == [] and result.is_nothing() and value.ends_by_choosing() and after.is_short()) { tail.stmts_through(exits, after, Cons(head: head, tail: done), result) } else {
-        let rest = tail.stmts_through(exits, after, [], result);
-        Block@compiler/check/checked(stmts: done.reverse(), result: value.leave_through(exits, Expr@compiler/check/checked(at: value.at, kind: KBlock(body: rest, made: exits.ret))))
-      }
-    }
+fn go_through(self: Block@compiler/check/checked, exits: Leaving, after: Expr@compiler/check/checked) -> Block@compiler/check/checked {
+  let may_choose_last = self.result.is_nothing() and after.is_short();
+  let mut before: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
+  let mut leaving: Option[Expr@compiler/check/checked] = None();
+  for s in self.stmts {
+    leaving = match s {
+      SRun(value) => if value.leaves() or (may_choose_last and before.len() == self.stmts.len() - 1 and value.ends_by_choosing()) { Some(value: value) } else { None() },
+      SBind(..) => None()
+    };
+    if leaving != None() { break; }
+    before = before.push(s);
+  }
+  match leaving {
+    Some(value) => {
+      let rest = self.after(before.len()).go_through(exits, after);
+      Block@compiler/check/checked(stmts: before, result: value.leave_through(exits, Expr@compiler/check/checked(at: value.at, kind: KBlock(body: rest, made: exits.ret))))
+    },
+    None() => if self.result.leaves() or (self.result.ends_by_choosing() and after.is_short()) { Block@compiler/check/checked(stmts: before, result: self.result.leave_through(exits, after)) }
+      else { Block@compiler/check/checked(stmts: before.push(SRun@compiler/check/checked(value: self.result)), result: after) }
   }
 }
 
@@ -211,7 +220,7 @@ fn leave_by_mark(self: Expr@compiler/check/checked, exits: Leaving, after: Expr@
   let was: fn(i64) -> Expr@compiler/check/checked = |how| self.with_kind(KCompare(op: CmpEq(), compared: t_i64@compiler/source(), left: self.with_kind(KVar(name: mark)), right: self.with_kind(KInt(value: how))));
   let choose: fn(Expr@compiler/check/checked, Expr@compiler/check/checked, Expr@compiler/check/checked) -> Expr@compiler/check/checked = |cond, then_value, else_value|
     self.with_kind(KIf(cond: cond, then_block: then_value.only(), else_block: else_value.only(), made: exits.ret));
-  self.with_kind(KBlock(body: Block@compiler/check/checked(stmts: [SBind(name: mark, value: self.with_kind(KInt(value: 0))), SRun(value: marked)],
+  self.with_kind(KBlock(body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: mark, value: self.with_kind(KInt(value: 0))), SRun@compiler/check/checked(value: marked)].to_vec(),
     result: choose(was(left_by_break), exits.leave, choose(was(left_by_continue), exits.again, after))), made: exits.ret))
 }
 
@@ -271,7 +280,7 @@ fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond:
   loops_made = number + 1;
   let name = self.name ++ loop_mark ++ number.to_text();
   let fresh = reads.fold(empty_ordered_map@std/collections/ordered_map[string, string](), |all, r| all.with_entry(r.name, r.name ++ loop_mark ++ number.to_text()));
-  let whole = Expr@compiler/check/checked(at: at, kind: KBlock(body: Block@compiler/check/checked(stmts: [SRun(value: cond), SRun(value: Expr@compiler/check/checked(at: at, kind: KBlock(body: body, made: TTuple(items: []))))],
+  let whole = Expr@compiler/check/checked(at: at, kind: KBlock(body: Block@compiler/check/checked(stmts: [SRun@compiler/check/checked(value: cond), SRun@compiler/check/checked(value: Expr@compiler/check/checked(at: at, kind: KBlock(body: body, made: TTuple(items: []))))].to_vec(),
     result: Expr@compiler/check/checked(at: at, kind: KBlock(body: next, made: TTuple(items: [])))), made: TTuple(items: [])));
   let set = whole.names_assigned(empty_ordered_map@std/collections/ordered_map());
   let handed_back = reads.filter(|v| set.contains(v.name) and later.contains(v.name)).map(|v| v.name);
@@ -305,7 +314,7 @@ fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond:
 
 fn failing_case(self: TryShape@compiler/check/checked) -> i64 { self.err_index }
 
-fn as_stmts(self: Block@compiler/check/checked) -> List[Stmt@compiler/check/checked] { self.stmts ++ [SRun(value: self.result)] }
+fn as_stmts(self: Block@compiler/check/checked) -> Vec[Stmt@compiler/check/checked] { self.stmts.push(SRun(value: self.result)) }
 
 fn names_used(self: Expr@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   match self.kind {
@@ -351,24 +360,35 @@ impl[T: LoopsReplaced] LoopsReplaced for Vec[T] {}
 
 impl LoopsReplaced for Block@compiler/check/checked {
   fn replace_loops(self: Block@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
-    self.stmts.replace_in_stmts(f, later, [], self.result)
+    let uses = self.uses_after_each(later);
+    let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
+    for s in self.stmts { done = done.push(s.replace_in_stmt(f, uses.at(done.len()))); }
+    Block@compiler/check/checked(stmts: done, result: self.result.replace_loops(f, later))
   }
+}
+
+fn uses_after_each(self: Block@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[OrderedMap@std/collections/ordered_map[string, bool]] {
+  let mut found = self.result.names_used(later);
+  let mut uses = vec_repeat(found, self.stmts.len());
+  let mut at = self.stmts.len() - 1;
+  while at >= 0 {
+    uses = uses.with_at(at, found);
+    found = match self.stmts.at(at) { SBind(_, value) | SRun(value) => value.names_used(found) };
+    at = at - 1;
+  }
+  uses
+}
+test uses_after_each_leaves_out_what_only_the_statement_itself_and_those_before_it_use {
+  let read: fn(string) -> Expr@compiler/check/checked = |name| Expr@compiler/check/checked(at: Pos@compiler/source(file: "", line: 0, col: 0), kind: KVar(name: name));
+  let block = Block@compiler/check/checked(stmts: [SRun@compiler/check/checked(value: read("a")), SRun@compiler/check/checked(value: read("b"))].to_vec(), result: read("c"));
+  let uses = block.uses_after_each(empty_ordered_map@std/collections/ordered_map());
+  uses.map(|u| [u.contains("a"), u.contains("b"), u.contains("c")]) == [[false, true, true], [false, false, true]].to_vec()
 }
 
 fn replace_in_stmt(self: Stmt@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Stmt@compiler/check/checked using (loop_funcs, loops_made) {
   match self {
     SBind(name, value) => SBind@compiler/check/checked(name: name, value: value.replace_loops(f, later)),
     SRun(value) => SRun@compiler/check/checked(value: value.replace_loops(f, later))
-  }
-}
-
-fn replace_in_stmts(self: List[Stmt@compiler/check/checked], f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool], done: List[Stmt@compiler/check/checked], result: Expr@compiler/check/checked) -> Block@compiler/check/checked {
-  match self {
-    Nil() => Block@compiler/check/checked(stmts: done.reverse(), result: result.replace_loops(f, later)),
-    Cons(head, tail) => {
-      let after = Block@compiler/check/checked(stmts: tail, result: result).block_uses(later);
-      tail.replace_in_stmts(f, later, Cons(head: head.replace_in_stmt(f, after), tail: done), result)
-    }
   }
 }
 
@@ -454,30 +474,30 @@ test is_one_more_than_takes_only_a_step_of_one {
   step(1).is_one_more_than("i") and not step(32).is_one_more_than("i") and not step(1).is_one_more_than("j")
 }
 
-fn unfolded(self: List[Stmt@compiler/check/checked]) -> List[Stmt@compiler/check/checked] {
-  let mut done: List[Stmt@compiler/check/checked] = [];
+fn unfolded(self: Vec[Stmt@compiler/check/checked]) -> Vec[Stmt@compiler/check/checked] {
+  let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.len());
   for s in self {
     let inside = match s {
       SRun(value) => value.stmts_around_a_loop(),
-      SBind(..) => []
+      SBind(..) => empty_vec()
     };
-    if inside == [] { done = Cons(head: s, tail: done); } else { for one in inside.unfolded() { done = Cons(head: one, tail: done); } }
+    if inside.is_empty() { done = done.push(s); } else { for one in inside.unfolded() { done = done.push(one); } }
   }
-  done.reverse()
+  done
 }
 
-fn stmts_around_a_loop(self: Expr@compiler/check/checked) -> List[Stmt@compiler/check/checked] {
+fn stmts_around_a_loop(self: Expr@compiler/check/checked) -> Vec[Stmt@compiler/check/checked] {
   match self.kind {
-    KBlock(body, _) => if body.result.is_nothing() and body.stmts.any(|s| s.runs_a_loop()) { body.stmts } else { [] },
+    KBlock(body, _) => if body.result.is_nothing() and body.stmts.any(|s| s.runs_a_loop()) { body.stmts } else { empty_vec() },
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
       | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
-      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => []
+      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => empty_vec()
   }
 }
 
 fn runs_a_loop(self: Stmt@compiler/check/checked) -> bool {
   match self {
-    SRun(value) => value.is_loop() or value.stmts_around_a_loop() != [],
+    SRun(value) => value.is_loop() or not value.stmts_around_a_loop().is_empty(),
     SBind(..) => false
   }
 }
@@ -492,26 +512,26 @@ fn is_loop(self: Expr@compiler/check/checked) -> bool {
 }
 
 fn finish(self: Func@compiler/check/checked, b: Block@compiler/check/checked) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
-  self.finish_stmts(b.stmts.unfolded(), [], b.result)
+  let whole = Block@compiler/check/checked(stmts: b.stmts.unfolded(), result: b.result);
+  let uses = whole.uses_after_each(self.names_handed_back(self.params, self.modes));
+  let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(whole.stmts.len());
+  let mut ending: Option[Expr@compiler/check/checked] = None();
+  for s in whole.stmts {
+    ending = match s {
+      SRun(value) => if value.is_loop() { self.loop_that_ends(value, whole.after(done.len())) } else { None() },
+      SBind(..) => None()
+    };
+    if ending != None() { break; }
+    done = done.push(s.replace_in_stmt(self, uses.at(done.len())));
+  }
+  Block@compiler/check/checked(stmts: done, result: match ending {
+    Some(last) => last,
+    None() => self.finish_result(b.result)
+  })
 }
 
-fn finish_stmts(self: Func@compiler/check/checked, stmts: List[Stmt@compiler/check/checked], done: List[Stmt@compiler/check/checked], result: Expr@compiler/check/checked)
-  -> Block@compiler/check/checked using (loop_funcs, loops_made) {
-  let kept = self.names_handed_back(self.params, self.modes);
-  match stmts {
-    Nil() => Block@compiler/check/checked(stmts: done.reverse(), result: self.finish_result(result)),
-    Cons(head, tail) => {
-      let rest = Block@compiler/check/checked(stmts: tail, result: result);
-      let ending = match head {
-        SRun(value) => self.loop_that_ends(value, rest),
-        SBind(..) => None()
-      };
-      match ending {
-        Some(last) => Block@compiler/check/checked(stmts: done.reverse(), result: last),
-        None() => self.finish_stmts(tail, Cons(head: head.replace_in_stmt(self, rest.block_uses(kept)), tail: done), result)
-      }
-    }
-  }
+fn after(self: Block@compiler/check/checked, at: i64) -> Block@compiler/check/checked {
+  Block@compiler/check/checked(stmts: self.stmts.slice(at + 1, self.stmts.len()), result: self.result)
 }
 
 fn finish_result(self: Func@compiler/check/checked, e: Expr@compiler/check/checked) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {

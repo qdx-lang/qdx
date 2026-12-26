@@ -70,7 +70,7 @@ test can_write_out_leaves_a_value_with_values_inside_for_run_time {
 }
 
 fn block_expr(at: Pos@compiler/source, body: Block@compiler/check/checked, made: Ty@compiler/source) -> Expr@compiler/check/checked {
-  if body.stmts == [] { body.result } else { Expr@compiler/check/checked(at: at, kind: KBlock(body: body, made: made)) }
+  if body.stmts.is_empty() { body.result } else { Expr@compiler/check/checked(at: at, kind: KBlock(body: body, made: made)) }
 }
 
 fn bytes_written(self: Expr@compiler/check/checked) -> Option[bytes] {
@@ -209,14 +209,14 @@ fn in_slot(self: Vec[Placed@compiler/check/checked], slot: i64) -> Expr@compiler
   self.first_where(|f| f.slot == slot).unwrap().value
 }
 
-fn bind_slots(names: List[string], fields: Vec[Placed@compiler/check/checked], slot: i64) -> List[Stmt@compiler/check/checked] {
-  match names {
-    Nil() => [],
-    Cons(name, later) => {
-      let rest = bind_slots(later, fields, slot + 1);
-      if name == ignored_field@compiler/source { rest } else { Cons(head: SBind@compiler/check/checked(name: name, value: fields.in_slot(slot)), tail: rest) }
-    }
+fn bind_slots(names: List[string], fields: Vec[Placed@compiler/check/checked]) -> Vec[Stmt@compiler/check/checked] {
+  let mut bound: Vec[Stmt@compiler/check/checked] = vec_with_capacity(fields.len());
+  let mut slot = 0;
+  for name in names {
+    if name != ignored_field@compiler/source { bound = bound.push(SBind@compiler/check/checked(name: name, value: fields.in_slot(slot))); }
+    slot = slot + 1;
   }
+  bound
 }
 
 trait FoldedIn {
@@ -260,7 +260,7 @@ impl FoldedIn for Expr@compiler/check/checked {
         match if w.in_macro { None() } else { w.find_make(held) } {
           Some(found) => {
             let taken = arms.arm_for_case(found.tag).unwrap();
-            block_expr(self.at, Block@compiler/check/checked(stmts: bind_slots(taken.binders, found.fields, 0), result: taken.body).fold_in(w), made)
+            block_expr(self.at, Block@compiler/check/checked(stmts: bind_slots(taken.binders, found.fields), result: taken.body).fold_in(w), made)
           },
           None() => self.with_kind(KSwitch(scrutinee: held, arms: arms.fold_in(w), of: of, made: made))
         }
@@ -301,7 +301,7 @@ fn simplify_now(self: Expr@compiler/check/checked, w: Folding) -> Expr@compiler/
         }
       },
     KBlock(body, made) => block_expr(self.at, body, made),
-    KRegion(body, _) => if body.stmts == [] and body.result.is_single_literal() { body.result } else { self },
+    KRegion(body, _) => if body.stmts.is_empty() and body.result.is_single_literal() { body.result } else { self },
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KIf(..) | KCallIndirect(..) | KCallPoly(..) | KMake(..) | KSwitch(..)
       | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => self
   }
@@ -318,28 +318,22 @@ impl FoldedIn for Arm@compiler/check/checked {
 impl FoldedIn for Block@compiler/check/checked {
   fn fold_in(self: Block@compiler/check/checked, w: Folding) -> Block@compiler/check/checked
     using (copied, names_written, types_written, closures_written, constants_open) {
-    match self.stmts {
-      Nil() => { let mut updated = self; updated.result = self.result.fold_in(w); updated },
-      Cons(head, tail) => {
-        let rest = { let mut updated = self; updated.stmts = tail; updated };
-        let keep: fn(Stmt@compiler/check/checked, Block@compiler/check/checked) -> Block@compiler/check/checked = |first, more| {
-          let mut updated = more; updated.stmts = Cons(head: first, tail: more.stmts); updated
-        };
-        match head {
-          SBind(name, value) => {
-            let bound = value.fold_in(w);
-            let written = SBind@compiler/check/checked(name: name, value: bound);
-            if w.in_macro or w.assigned.contains(name) or bound.literal_value() == None() { keep(written, rest.fold_in(w.forget_names([name]))) }
-            else if bound.is_single_literal() { rest.fold_in(w.learn_name(name, bound)) }
-            else { keep(written, rest.fold_in(w.learn_name(name, bound))) }
-          },
-          SRun(value) => {
-            let ran = value.fold_in(w);
-            let more = rest.fold_in(w);
-            if ran.literal_value() != None() { more } else { keep(SRun@compiler/check/checked(value: ran), more) }
-          }
+    let mut inside = w;
+    let mut kept: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
+    for s in self.stmts {
+      match s {
+        SBind(name, value) => {
+          let bound = value.fold_in(inside);
+          let is_known = not inside.in_macro and not inside.assigned.contains(name) and bound.literal_value() != None();
+          if not is_known or not bound.is_single_literal() { kept = kept.push(SBind@compiler/check/checked(name: name, value: bound)); }
+          inside = if is_known { inside.learn_name(name, bound) } else { inside.forget_names([name]) };
+        },
+        SRun(value) => {
+          let ran = value.fold_in(inside);
+          if ran.literal_value() == None() { kept = kept.push(SRun@compiler/check/checked(value: ran)); }
         }
       }
     }
+    Block@compiler/check/checked(stmts: kept, result: self.result.fold_in(inside))
   }
 }
