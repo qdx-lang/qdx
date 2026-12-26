@@ -203,7 +203,16 @@ impl ExtCalls for Value@compiler/ir/tree {
 impl ExtCalls for Term@compiler/ir/tree {
   fn scan_ext_calls(self: Term@compiler/ir/tree, cur_fn: string, nonneg: OrderedMap@std/collections/ordered_map[string, bool], acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo])
     -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
-    self.result.scan_ext_calls(cur_fn, nonneg, scan_ext_calls_steps(cur_fn, self.steps.to_list(), nonneg, acc))
+    let mut known = nonneg;
+    let mut found = acc;
+    for step in self.steps {
+      found = step.value_in().scan_ext_calls(cur_fn, known, found);
+      match step {
+        StLet(name, _, val) => { known = step_adds_nonneg(name, val, known); },
+        StRun(_) | StFields(..) => {}
+      }
+    }
+    self.result.scan_ext_calls(cur_fn, nonneg, found)
   }
 }
 
@@ -221,21 +230,6 @@ fn step_adds_nonneg(name: string, val: Value@compiler/ir/tree, nonneg: OrderedMa
       | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
       | VMake(..) | VBlock(_) | VGet(..)
       | VRegion(..) | VSwitch(..) => nonneg
-  }
-}
-
-fn scan_ext_calls_steps(cur_fn: string, steps: List[Step@compiler/ir/tree], nonneg: OrderedMap@std/collections/ordered_map[string, bool],
-  acc: OrderedMap@std/collections/ordered_map[string, CallArgInfo]) -> OrderedMap@std/collections/ordered_map[string, CallArgInfo] {
-  match steps {
-    Nil() => acc,
-    Cons(head, tail) => match head {
-      StLet(name, _, val) => {
-        let a1 = val.scan_ext_calls(cur_fn, nonneg, acc);
-        scan_ext_calls_steps(cur_fn, tail, step_adds_nonneg(name, val, nonneg), a1)
-      },
-      StRun(val) | StFields(_, _, val) =>
-        scan_ext_calls_steps(cur_fn, tail, nonneg, val.scan_ext_calls(cur_fn, nonneg, acc))
-    }
   }
 }
 
@@ -459,32 +453,20 @@ impl SelfCallsChecked for Value@compiler/ir/tree {
 
 impl SelfCallsChecked for Term@compiler/ir/tree {
   fn self_calls_pass(self: Term@compiler/ir/tree, fn_name: string, env: CheckEnv, holds: fn(List[Atom@compiler/ir/tree], CheckEnv) -> bool) -> bool {
-    check_self_calls_steps(fn_name, self.steps.to_list(), env, holds)
-      and self.result.self_calls_pass(fn_name, env_after_steps(self.steps.to_list(), env), holds)
+    let mut known = env;
+    let mut pass = true;
+    for step in self.steps {
+      if not step.value_in().self_calls_pass(fn_name, known, holds) { pass = false; break; }
+      known = known.with_step(step);
+    }
+    pass and self.result.self_calls_pass(fn_name, known, holds)
   }
 }
 
-fn check_self_calls_steps(fn_name: string, steps: List[Step@compiler/ir/tree], env: CheckEnv, holds: fn(List[Atom@compiler/ir/tree], CheckEnv) -> bool) -> bool {
-  match steps {
-    Nil() => true,
-    Cons(head, tail) => match head {
-      StLet(name, _, val) =>
-        val.self_calls_pass(fn_name, env, holds)
-          and check_self_calls_steps(fn_name, tail, record_step_facts(env, name, val), holds),
-      StRun(val) | StFields(_, _, val) =>
-        val.self_calls_pass(fn_name, env, holds)
-          and check_self_calls_steps(fn_name, tail, env, holds)
-    }
-  }
-}
-
-fn env_after_steps(steps: List[Step@compiler/ir/tree], env: CheckEnv) -> CheckEnv {
-  match steps {
-    Nil() => env,
-    Cons(head, tail) => match head {
-      StLet(name, _, val) => env_after_steps(tail, record_step_facts(env, name, val)),
-      StRun(_) | StFields(..) => env_after_steps(tail, env)
-    }
+fn with_step(self: CheckEnv, step: Step@compiler/ir/tree) -> CheckEnv {
+  match step {
+    StLet(name, _, val) => record_step_facts(self, name, val),
+    StRun(_) | StFields(..) => self
   }
 }
 
@@ -644,26 +626,19 @@ impl ChecksEliminated for Value@compiler/ir/tree {
 
 impl ChecksEliminated for Term@compiler/ir/tree {
   fn eliminate_checks(self: Term@compiler/ir/tree, env: CheckEnv) -> Term@compiler/ir/tree {
-    let (steps, next_env) = elim_checks_steps(self.steps.to_list(), env, []);
-    Term@compiler/ir/tree(steps: steps.to_vec(), result: self.result.eliminate_checks(next_env))
-  }
-}
-
-fn elim_checks_steps(steps: List[Step@compiler/ir/tree], env: CheckEnv, acc: List[Step@compiler/ir/tree])
-  -> (List[Step@compiler/ir/tree], CheckEnv) {
-  match steps {
-    Nil() => (acc.reverse(), env),
-    Cons(head, tail) => match head {
-      StLet(name, made, val) => {
-        let v2 = val.eliminate_checks(env);
-        let next_env = record_step_facts(env, name, v2);
-        elim_checks_steps(tail, next_env, Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: v2), tail: acc))
-      },
-      StRun(val) =>
-        elim_checks_steps(tail, env, Cons(head: StRun@compiler/ir/tree(value: val.eliminate_checks(env)), tail: acc)),
-      StFields(names, vectors, val) =>
-        elim_checks_steps(tail, env, Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: val.eliminate_checks(env)), tail: acc))
+    let mut known = env;
+    let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+    for step in self.steps {
+      let value = step.value_in().eliminate_checks(known);
+      let kept = match step {
+        StLet(name, made, _) => StLet@compiler/ir/tree(name: name, made: made, value: value),
+        StRun(_) => StRun@compiler/ir/tree(value: value),
+        StFields(names, vectors, _) => StFields@compiler/ir/tree(names: names, vectors: vectors, value: value)
+      };
+      steps = steps.push(kept);
+      known = known.with_step(kept);
     }
+    Term@compiler/ir/tree(steps: steps, result: self.result.eliminate_checks(known))
   }
 }
 
@@ -746,7 +721,8 @@ impl LicmScanned for Value@compiler/ir/tree {
 
 impl LicmScanned for Term@compiler/ir/tree {
   fn scan_licm(self: Term@compiler/ir/tree, fn_name: string, params: List[string], in_tail: bool, acc: SelfCallScan) -> SelfCallScan {
-    self.result.scan_licm(fn_name, params, in_tail, scan_licm_steps(fn_name, params, self.steps.to_list(), acc))
+    self.result.scan_licm(fn_name, params, in_tail,
+      self.steps.fold(acc, |scan, step| step.value_in().scan_licm(fn_name, params, false, scan).with_same_length(step)))
   }
 }
 
@@ -780,59 +756,54 @@ fn with_same_length(self: SelfCallScan, step: Step@compiler/ir/tree) -> SelfCall
   }
 }
 
-fn scan_licm_steps(fn_name: string, params: List[string], steps: List[Step@compiler/ir/tree], acc: SelfCallScan) -> SelfCallScan {
-  match steps {
-    Nil() => acc,
-    Cons(head, tail) => {
-      let v = match head { StLet(_, _, val) | StRun(val) | StFields(_, _, val) => val };
-      scan_licm_steps(fn_name, params, tail, v.scan_licm(fn_name, params, false, acc).with_same_length(head))
-    }
-  }
-}
-
 record HoistedLen {
   name: string,
-  step: Step@compiler/ir/tree,
   at: Pos@compiler/source
 }
 
-fn extract_invariant_lens(steps: List[Step@compiler/ir/tree], params: List[string], scan: SelfCallScan,
-  hoisted: List[HoistedLen], kept: List[Step@compiler/ir/tree]) -> (List[HoistedLen], List[Step@compiler/ir/tree]) {
-  match steps {
-    Nil() => (hoisted.reverse(), kept.reverse()),
-    Cons(head, tail) => match head {
-      StLet(name, _, val) => match val.kind {
-        VBuiltin(which, args) =>
-          if which == MLen@compiler/check/builtins() {
-            match args {
-              Cons(first, _) => match first.kind {
-                AVar(p) =>
-                  if params.contains(p)
-                    and scan.varied.value_of(p) != Some(value: true)
-                    and scan.mutated.value_of(p) != Some(value: true) {
-                    extract_invariant_lens(tail, params, scan,
-                      Cons(head: HoistedLen(name: name, step: head, at: val.at), tail: hoisted), kept)
-                  } else {
-                    extract_invariant_lens(tail, params, scan, hoisted, Cons(head: head, tail: kept))
-                  },
-                AInt(_) | ABool(_) | ABytes(_) | AFn(_) =>
-                  extract_invariant_lens(tail, params, scan, hoisted, Cons(head: head, tail: kept))
-              },
-              Nil() => extract_invariant_lens(tail, params, scan, hoisted, Cons(head: head, tail: kept))
-            }
-          } else {
-            extract_invariant_lens(tail, params, scan, hoisted, Cons(head: head, tail: kept))
-          },
-        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..)
-          | VShort(..) | VCompare(..) | VIf(..) | VCall(..)
-          | VCallIndirect(..) | VMake(..) | VBlock(_)
-          | VGet(..) | VRegion(..) | VSwitch(..) =>
-          extract_invariant_lens(tail, params, scan, hoisted, Cons(head: head, tail: kept))
+fn measured_param(self: Value@compiler/ir/tree) -> Option[string] {
+  match self.kind {
+    VBuiltin(which, args) => if which != MLen@compiler/check/builtins() { None() } else {
+      match atom_at_opt(args, 0)?.kind {
+        AVar(name) => Some(value: name),
+        AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
+      }
+    },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..)
+      | VShort(..) | VCompare(..) | VIf(..) | VCall(..)
+      | VCallIndirect(..) | VMake(..) | VBlock(_)
+      | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  }
+}
+
+fn invariant_length(self: Step@compiler/ir/tree, params: List[string], scan: SelfCallScan) -> Option[HoistedLen] {
+  match self {
+    StLet(name, _, val) => {
+      let measured = val.measured_param()?;
+      if params.contains(measured) and not scan.varied.is_set@compiler/ir/tree(measured) and not scan.mutated.is_set@compiler/ir/tree(measured) {
+        Some(value: HoistedLen(name: name, at: val.at))
+      } else { None() }
+    },
+    StRun(_) | StFields(..) => None()
+  }
+}
+
+record SplitLengths { hoisted: List[HoistedLen], measures: Vec[Step@compiler/ir/tree], kept: Vec[Step@compiler/ir/tree] }
+
+fn split_lengths(self: Vec[Step@compiler/ir/tree], params: List[string], scan: SelfCallScan) -> SplitLengths {
+  let mut hoisted: List[HoistedLen] = [];
+  let mut measures: Vec[Step@compiler/ir/tree] = empty_vec();
+  let mut kept: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.len());
+  for step in self {
+    match step.invariant_length(params, scan) {
+      Some(found) => {
+        hoisted = Cons(head: found, tail: hoisted);
+        measures = measures.push(step);
       },
-      StRun(_) | StFields(..) =>
-        extract_invariant_lens(tail, params, scan, hoisted, Cons(head: head, tail: kept))
+      None() => { kept = kept.push(step); }
     }
   }
+  SplitLengths(hoisted: hoisted.reverse(), measures: measures, kept: kept)
 }
 
 pub fn rename_self_calls(self: Value@compiler/ir/tree, old_name: string, new_name: string, extra_args: List[Atom@compiler/ir/tree]) -> Value@compiler/ir/tree {
@@ -848,13 +819,6 @@ fn hoist_names(xs: List[HoistedLen]) -> List[string] {
   match xs {
     Nil() => [],
     Cons(h, tail) => Cons(head: h.name, tail: hoist_names(tail))
-  }
-}
-
-fn hoist_steps(xs: List[HoistedLen]) -> List[Step@compiler/ir/tree] {
-  match xs {
-    Nil() => [],
-    Cons(h, tail) => Cons(head: h.step, tail: hoist_steps(tail))
   }
 }
 
@@ -887,13 +851,14 @@ fn licm_func(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collections/ordere
     let scan = f.body.scan_licm(f.name, f.params, true, empty_self_scan());
     if scan.tail_count == 0 or scan.non_tail { [f] }
     else {
-      let (hoisted, kept) = extract_invariant_lens(f.body.steps.to_list(), f.params.filter(|p| once.is_set@compiler/ir/tree(p)), scan, [], []);
+      let split = f.body.steps.split_lengths(f.params.filter(|p| once.is_set@compiler/ir/tree(p)), scan);
+      let hoisted = split.hoisted;
       match hoisted {
         Nil() => [f],
         Cons(first, _) => {
           let inner_name = f.name ++ "$licm";
           let extra_atoms = hoist_atoms(hoisted);
-          let inner_body = Term@compiler/ir/tree(steps: kept.to_vec(), result: f.body.result).map_parts[Value@compiler/ir/tree](|v| v.rename_self_calls(f.name, inner_name, extra_atoms));
+          let inner_body = Term@compiler/ir/tree(steps: split.kept, result: f.body.result).map_parts[Value@compiler/ir/tree](|v| v.rename_self_calls(f.name, inner_name, extra_atoms));
           let inner = IrFunc@compiler/ir/tree(name: inner_name,
             params: f.params ++ hoist_names(hoisted),
             param_ymm: f.param_ymm ++ hoist_ymms(hoisted),
@@ -902,7 +867,7 @@ fn licm_func(f: IrFunc@compiler/ir/tree, once: OrderedMap@std/collections/ordere
             body: inner_body);
           let wrapper_call = Value@compiler/ir/tree(at: first.at,
             kind: VCall@compiler/ir/tree(name: inner_name, type_args: [], args: licm_param_atoms(f.params, first.at) ++ extra_atoms));
-          let wrapper = { let mut updated = f; updated.body = Term@compiler/ir/tree(steps: hoist_steps(hoisted).to_vec(), result: wrapper_call); updated };
+          let wrapper = { let mut updated = f; updated.body = Term@compiler/ir/tree(steps: split.measures, result: wrapper_call); updated };
           [wrapper, inner]
         }
       }

@@ -33,18 +33,16 @@ fn field_value_at(fields: List[PlacedAtom@compiler/ir/tree], slot: i64) -> Optio
   }
 }
 
-fn binder_steps_for(binders: List[string], fields: List[PlacedAtom@compiler/ir/tree], slot: i64, at: Pos@compiler/source) -> Option[List[Step@compiler/ir/tree]] {
-  match binders {
-    Nil() => Some(value: []),
-    Cons(name, tail) => {
-      let rest = binder_steps_for(tail, fields, slot + 1, at)?;
-      if name == ignored_field@compiler/source { Some(value: rest) }
-      else {
-        let val_atom = field_value_at(fields, slot)?;
-        Some(value: Cons(head: StLet@compiler/ir/tree(name: name, made: false, value: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: val_atom))), tail: rest))
-      }
+fn binder_steps_for(binders: List[string], fields: List[PlacedAtom@compiler/ir/tree], at: Pos@compiler/source) -> Option[Vec[Step@compiler/ir/tree]] {
+  let mut steps: Vec[Step@compiler/ir/tree] = empty_vec();
+  let mut slot = 0;
+  for name in binders {
+    if name != ignored_field@compiler/source {
+      steps = steps.push(StLet@compiler/ir/tree(name: name, made: false, value: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: field_value_at(fields, slot)?))));
     }
+    slot = slot + 1;
   }
+  Some(value: steps)
 }
 
 fn binders_collide_fields(binders: List[string], fields: List[PlacedAtom@compiler/ir/tree]) -> bool {
@@ -60,8 +58,8 @@ fn inline_matched_arm(arms: List[IrArm@compiler/ir/tree], made: UnionMade, at: P
   let m = find_arm_for_case(arms, made.case_index, made.form)?;
   if binders_collide_fields(m.case_info.binders, made.fields) { None() }
   else {
-    let binds = binder_steps_for(m.case_info.binders, made.fields, 0, at)?;
-    Some(value: Term@compiler/ir/tree(steps: (binds ++ m.body.steps.to_list()).to_vec(), result: m.body.result))
+    let binds = binder_steps_for(m.case_info.binders, made.fields, at)?;
+    Some(value: Term@compiler/ir/tree(steps: binds ++ m.body.steps, result: m.body.result))
   }
 }
 
@@ -118,29 +116,22 @@ fn union_value_uses(v: Value@compiler/ir/tree, target: string) -> bool {
   }
 }
 
-fn union_steps_use(xs: List[Step@compiler/ir/tree], target: string) -> bool {
-  match xs {
-    Nil() => false,
-    Cons(head, tail) => {
-      let v = match head { StLet(_, _, val) | StRun(val) | StFields(_, _, val) => val };
-      union_value_uses(v, target) or union_steps_use(tail, target)
-    }
+fn union_uses_from(t: Term@compiler/ir/tree, start: i64, target: string) -> bool {
+  let mut found = false;
+  for i in start..t.steps.len() {
+    if union_value_uses(t.steps.at(i).value_in(), target) { found = true; break; }
   }
+  found or union_value_uses(t.result, target)
 }
 
-fn union_term_uses(t: Term@compiler/ir/tree, target: string) -> bool {
-  union_steps_use(t.steps.to_list(), target) or union_value_uses(t.result, target)
-}
+fn union_term_uses(t: Term@compiler/ir/tree, target: string) -> bool { union_uses_from(t, 0, target) }
 
-fn steps_shadow_arms(steps: List[Step@compiler/ir/tree], arms: List[IrArm@compiler/ir/tree]) -> bool {
-  match steps {
-    Nil() => false,
-    Cons(head, tail) => match head {
-      StLet(n, _, _) => union_arms_use(arms, n) or steps_shadow_arms(tail, arms),
-      StFields(ns, _, _) => names_shadow_arms(ns, arms) or steps_shadow_arms(tail, arms),
-      StRun(_) => steps_shadow_arms(tail, arms)
-    }
-  }
+fn steps_shadow_arms(steps: Vec[Step@compiler/ir/tree], arms: List[IrArm@compiler/ir/tree]) -> bool {
+  steps.any(|step| match step {
+    StLet(n, _, _) => union_arms_use(arms, n),
+    StFields(ns, _, _) => names_shadow_arms(ns, arms),
+    StRun(_) => false
+  })
 }
 
 fn names_shadow_arms(ns: List[string], arms: List[IrArm@compiler/ir/tree]) -> bool {
@@ -151,7 +142,7 @@ fn names_shadow_arms(ns: List[string], arms: List[IrArm@compiler/ir/tree]) -> bo
 }
 
 fn fuse_if_switch(cond: Atom@compiler/ir/tree, then_t: Term@compiler/ir/tree, else_t: Term@compiler/ir/tree, arms: List[IrArm@compiler/ir/tree], at: Pos@compiler/source) -> Option[Value@compiler/ir/tree] {
-  if steps_shadow_arms(then_t.steps.to_list(), arms) or steps_shadow_arms(else_t.steps.to_list(), arms) { None() }
+  if steps_shadow_arms(then_t.steps, arms) or steps_shadow_arms(else_t.steps, arms) { None() }
   else {
     let m0 = terminal_union_make(then_t.result)?;
     let m1 = terminal_union_make(else_t.result)?;
@@ -159,8 +150,8 @@ fn fuse_if_switch(cond: Atom@compiler/ir/tree, then_t: Term@compiler/ir/tree, el
     else {
       let a0 = inline_matched_arm(arms, m0, at)?;
       let a1 = inline_matched_arm(arms, m1, at)?;
-      let new_then = Term@compiler/ir/tree(steps: (then_t.steps.to_list() ++ a0.steps.to_list()).to_vec(), result: a0.result);
-      let new_else = Term@compiler/ir/tree(steps: (else_t.steps.to_list() ++ a1.steps.to_list()).to_vec(), result: a1.result);
+      let new_then = Term@compiler/ir/tree(steps: then_t.steps ++ a0.steps, result: a0.result);
+      let new_else = Term@compiler/ir/tree(steps: else_t.steps ++ a1.steps, result: a1.result);
       Some(value: Value@compiler/ir/tree(at: at, kind: VIf@compiler/ir/tree(cond: cond, then_term: new_then, else_term: new_else)))
     }
   }
@@ -220,7 +211,7 @@ fn fuse_value_switch(val: Value@compiler/ir/tree, arms: List[IrArm@compiler/ir/t
   match val.kind {
     VIf(cond, then_t, else_t) => fuse_if_switch(cond, then_t, else_t, arms, at),
     VBlock(b) =>
-      if steps_shadow_arms(b.steps.to_list(), arms) { None() }
+      if steps_shadow_arms(b.steps, arms) { None() }
       else {
         let inner = fuse_value_switch(b.result, arms, at)?;
         Some(value: Value@compiler/ir/tree(at: at, kind: VBlock@compiler/ir/tree(body: Term@compiler/ir/tree(steps: b.steps, result: inner))))
@@ -231,90 +222,118 @@ fn fuse_value_switch(val: Value@compiler/ir/tree, arms: List[IrArm@compiler/ir/t
   }
 }
 
-fn unbox_unions_steps(steps: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, Option[UnionMade]], acc: List[Step@compiler/ir/tree]) -> Term@compiler/ir/tree {
-  match steps {
-    Nil() => Term@compiler/ir/tree(steps: acc.reverse().to_vec(), result: unbox_unions_value(result, known)),
-    Cons(head, tail) => match head {
-      StLet(name, made, val) => {
-        let val2 = unbox_unions_value(val, known);
-        let killed = known.with_entry(name, None());
-        match val2.kind {
-          VIf(..) | VBlock(_) => match tail {
-            Nil() => match result.kind {
-              VSwitch(scrut, arms) =>
-                if union_atom_uses(scrut, name) and not union_arms_use(arms, name) {
-                  let arms2 = unbox_unions_arms(arms, killed);
-                  match fuse_value_switch(val2, arms2, result.at) {
-                    Some(fused) => Term@compiler/ir/tree(steps: acc.reverse().to_vec(), result: unbox_unions_value(fused, killed)),
-                    None() => Term@compiler/ir/tree(steps: Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: acc).reverse().to_vec(),
-                      result: { let mut updated = result; updated.kind = VSwitch@compiler/ir/tree(scrutinee: scrut, arms: arms2); updated })
-                  }
-                } else {
-                  Term@compiler/ir/tree(steps: Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: acc).reverse().to_vec(),
-                    result: unbox_unions_value(result, killed))
-                },
-              VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-                | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-                | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) =>
-                Term@compiler/ir/tree(steps: Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: acc).reverse().to_vec(),
-                  result: unbox_unions_value(result, killed))
-            },
-            Cons(next_step, rest_tail) => match next_step {
-              StLet(n2, m2, v2) => match v2.kind {
-                VSwitch(scrut, arms) =>
-                  if union_atom_uses(scrut, name) and not union_arms_use(arms, name)
-                    and not union_steps_use(rest_tail, name) and not union_value_uses(result, name) {
-                    let arms2 = unbox_unions_arms(arms, killed);
-                    match fuse_value_switch(val2, arms2, v2.at) {
-                      Some(fused) =>
-                        unbox_unions_steps(rest_tail, result, killed.with_entry(n2, None()),
-                          Cons(head: StLet@compiler/ir/tree(name: n2, made: m2, value: unbox_unions_value(fused, killed)), tail: acc)),
-                      None() =>
-                        unbox_unions_steps(tail, result, killed,
-                          Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
-                    }
-                  } else {
-                    unbox_unions_steps(tail, result, killed,
-                      Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
-                  },
-                VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-                  | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-                  | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) =>
-                  unbox_unions_steps(tail, result, killed,
-                    Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
-              },
-              StRun(_) | StFields(..) =>
-                unbox_unions_steps(tail, result, killed,
-                  Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
-            }
-          },
-          VMake(form, case_index, fields) => {
-            let next_known = if form.is_case() { known.with_entry(name, Some(value: UnionMade(form: form, case_index: case_index, fields: fields))) } else { killed };
-            let rest_term = unbox_unions_steps(tail, result, next_known, []);
-            if form.is_case() and not union_term_uses(rest_term, name) {
-              Term@compiler/ir/tree(steps: (acc.reverse() ++ rest_term.steps.to_list()).to_vec(), result: rest_term.result)
-            } else {
-              Term@compiler/ir/tree(steps: (acc.reverse() ++ Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: rest_term.steps.to_list())).to_vec(),
-                result: rest_term.result)
-            }
-          },
-          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-            | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-            | VGet(..) | VRegion(..) | VSwitch(..) =>
-            unbox_unions_steps(tail, result, killed,
-              Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
-        }
-      },
-      StRun(val) =>
-        unbox_unions_steps(tail, result, known, Cons(head: StRun@compiler/ir/tree(value: unbox_unions_value(val, known)), tail: acc)),
-      StFields(names, vectors, val) =>
-        unbox_unions_steps(tail, result, kill_names(known, names), Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: unbox_unions_value(val, known)), tail: acc))
+fn case_made(v: Value@compiler/ir/tree) -> Option[UnionMade] {
+  match v.kind {
+    VMake(form, case_index, fields) => if form.is_case() { Some(value: UnionMade(form: form, case_index: case_index, fields: fields)) } else { None() },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VBuiltin(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  }
+}
+
+fn value_from(t: Term@compiler/ir/tree, index: i64) -> Option[Value@compiler/ir/tree] {
+  match t.steps.get(index) {
+    None() => Some(value: t.result),
+    Some(step) => match step {
+      StLet(_, _, value) => Some(value: value),
+      StRun(_) | StFields(..) => None()
     }
   }
 }
 
-fn unbox_unions_term(t: Term@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, Option[UnionMade]]) -> Term@compiler/ir/tree {
-  unbox_unions_steps(t.steps.to_list(), t.result, known, [])
+fn fused_with_next(t: Term@compiler/ir/tree, next: i64, name: string, unboxed: Value@compiler/ir/tree,
+  known: OrderedMap@std/collections/ordered_map[string, Option[UnionMade]]) -> Option[Value@compiler/ir/tree] {
+  match unboxed.kind {
+    VIf(..) | VBlock(_) => {
+      let reader = value_from(t, next)?;
+      match reader.kind {
+        VSwitch(scrutinee, arms) =>
+          if not union_atom_uses(scrutinee, name) or union_arms_use(arms, name) or (next < t.steps.len() and union_uses_from(t, next + 1, name)) { None() }
+          else { Some(value: unbox_unions_value(fuse_value_switch(unboxed, unbox_unions_arms(arms, known), reader.at)?, known)) },
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+          | VBuiltin(..) | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) => None()
+      }
+    },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VCall(..) | VCallIndirect(..)
+      | VBuiltin(..) | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  }
+}
+
+fn without_unread_cases(t: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
+  let mut read = t.result.names_read_in(empty_ordered_map@std/collections/ordered_map());
+  let mut last_first: Vec[Step@compiler/ir/tree] = vec_with_capacity(t.steps.len());
+  let mut at = t.steps.len() - 1;
+  while at >= 0 {
+    let step = t.steps.at(at);
+    at = at - 1;
+    let is_unread = match step {
+      StLet(name, _, value) => not read.contains(name) and match case_made(value) { Some(_) => true, None() => false },
+      StRun(_) | StFields(..) => false
+    };
+    if is_unread { continue; }
+    read = step.names_read_in(read);
+    last_first = last_first.push(step);
+  }
+  Term@compiler/ir/tree(steps: last_first.reverse(), result: t.result)
+}
+test without_unread_cases_drops_a_case_that_only_a_dropped_case_reads {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name));
+  let holding: fn(string, string) -> Step@compiler/ir/tree = |name, held| StLet@compiler/ir/tree(name: name, made: true, value: Value@compiler/ir/tree(at: at,
+    kind: VMake@compiler/ir/tree(form: LoneCaseForm@compiler/check/checked(), case_index: 1,
+      fields: [PlacedAtom@compiler/ir/tree(slot: 0, place: word_place@compiler/check/checked(0), value: named(held))])));
+  let steps = [holding("a", "x"), holding("b", "a"), holding("c", "x")].to_vec();
+  let given: fn(string) -> Term@compiler/ir/tree = |name| Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: named(name))));
+  without_unread_cases(given("c")).steps.len() == 1 and without_unread_cases(given("b")).steps.len() == 2 and without_unread_cases(given("x")).steps.is_empty()
+}
+
+fn unbox_unions_term(t: Term@compiler/ir/tree, known_before: OrderedMap@std/collections/ordered_map[string, Option[UnionMade]]) -> Term@compiler/ir/tree {
+  let mut known = known_before;
+  let mut done: Vec[Step@compiler/ir/tree] = vec_with_capacity(t.steps.len());
+  let mut fused_result: Option[Value@compiler/ir/tree] = None();
+  let mut makes_cases = false;
+  let mut at = 0;
+  while at < t.steps.len() {
+    let step = t.steps.at(at);
+    at = at + 1;
+    let unboxed = unbox_unions_value(step.value_in(), known);
+    match step {
+      StLet(name, made, _) => {
+        let killed = known.with_entry(name, None());
+        match fused_with_next(t, at, name, unboxed, killed) {
+          Some(fused) => {
+            match t.steps.get(at) {
+              Some(reader) => match reader {
+                StLet(read_name, read_made, _) => {
+                  done = done.push(StLet@compiler/ir/tree(name: read_name, made: read_made, value: fused));
+                  known = killed.with_entry(read_name, None());
+                },
+                StRun(_) | StFields(..) => {}
+              },
+              None() => { fused_result = Some(value: fused); }
+            }
+            at = at + 1;
+          },
+          None() => {
+            let case_here = case_made(unboxed);
+            makes_cases = makes_cases or match case_here { Some(_) => true, None() => false };
+            done = done.push(StLet@compiler/ir/tree(name: name, made: made, value: unboxed));
+            known = known.with_entry(name, case_here);
+          }
+        }
+      },
+      StRun(_) => { done = done.push(StRun@compiler/ir/tree(value: unboxed)); },
+      StFields(names, vectors, _) => {
+        done = done.push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: unboxed));
+        known = kill_names(known, names);
+      }
+    }
+  }
+  let result = match fused_result {
+    Some(fused) => fused,
+    None() => unbox_unions_value(t.result, known)
+  };
+  let whole = Term@compiler/ir/tree(steps: done, result: result);
+  if makes_cases { without_unread_cases(whole) } else { whole }
 }
 
 fn unbox_unions_funcs(funcs: List[IrFunc@compiler/ir/tree]) -> List[IrFunc@compiler/ir/tree] {
