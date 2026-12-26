@@ -66,11 +66,11 @@ pub record CompilerParts {
 
 record Finishing {
   funcs: Map[string, Func@compiler/check/checked], parts: CompilerParts, shapes: Shapes@compiler/check/checked,
-  compiler_only: Map[string, bool], labels: Map[string, string], done: List[Func@compiler/check/checked], open: List[string]
+  compiler_only: Map[string, bool], labels: Map[string, string], done: Vec[Func@compiler/check/checked], open: List[string]
 }
 
 pub record Finished {
-  funcs: List[Func@compiler/check/checked], growth: Option[Growth@compiler/check/mono], texts: Map[string, bytes], embeds: List[string],
+  funcs: Vec[Func@compiler/check/checked], growth: Option[Growth@compiler/check/mono], texts: Map[string, bytes], embeds: List[string],
   written: Map[string, Func@compiler/check/checked], open: Map[string, Func@compiler/check/checked]
 }
 
@@ -99,21 +99,21 @@ fn start_running(self: Finishing, written: Func@compiler/check/checked, called_a
     work: { let mut updated = self; updated.open = Cons(head: written.name, tail: self.open); updated }, closures: None())
 }
 
-fn run_macros(self: Finishing, placed: PlacedFunc) -> List[PlacedFunc] {
+fn run_macros(self: Finishing, placed: PlacedFunc) -> Vec[PlacedFunc] {
   let written = placed.func;
   let run = self.start_running(written, placed.place);
   copied = { let mut updated = copied; updated.variables = empty_ordered_map@std/collections/ordered_map(); updated };
-  with mut names_written = 0, mut types_written = written.assigned_types, mut closures_written = [] {
+  with mut names_written = 0, mut types_written = written.assigned_types, mut closures_written = empty_vec() {
     let body = written.body.run_puts(run);
     body.check_scope(written.params);
     let mut updated = written;
     updated.body = body;
     updated.assigned_types = types_written;
-    Cons(head: updated, tail: closures_written).map(|f| PlacedFunc(func: f, place: placed.place))
+    ([updated].to_vec() ++ closures_written.reverse()).map(|f| PlacedFunc(func: f, place: placed.place))
   }
 }
 
-fn add_funcs(self: Finishing, funcs: List[Func@compiler/check/checked]) -> Finishing {
+fn add_funcs(self: Finishing, funcs: Vec[Func@compiler/check/checked]) -> Finishing {
   let mut updated = self;
   updated.funcs = funcs.fold(self.funcs, |all, f| all.with_entry(f.name, f));
   let working = funcs.filter(|f| self.parts.constants.contains(f.name) or f.handles_code(self.parts.types))
@@ -126,28 +126,27 @@ fn runs_in_program(self: Finishing, f: Func@compiler/check/checked) -> bool {
   not self.compiler_only.contains(f.name) and not self.takes_const(f.name)
 }
 
-fn run_all(self: Finishing, waiting: List[PlacedFunc]) -> List[PlacedFunc] {
-  match waiting {
-    Nil() => [],
-    Cons(head, tail) => {
-      let first = region { self.run_one(head) };
-      first ++ self.run_all(tail)
-    }
+fn run_all(self: Finishing, waiting: Vec[PlacedFunc]) -> Vec[PlacedFunc] {
+  let mut ran: Vec[PlacedFunc] = vec_with_capacity(waiting.len());
+  for placed in waiting {
+    let made = region { self.run_one(placed) };
+    for one in made { ran = ran.push(one); }
   }
+  ran
 }
 
-fn run_one(self: Finishing, placed: PlacedFunc) -> List[PlacedFunc] {
+fn run_one(self: Finishing, placed: PlacedFunc) -> Vec[PlacedFunc] {
   if placed.func.body.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_work(self.parts.constants)) { self.run_macros(placed) }
-  else { [placed] }
+  else { [placed].to_vec() }
 }
 
-fn take_fresh() -> List[Func@compiler/check/checked] {
+fn take_fresh() -> Vec[Func@compiler/check/checked] {
   let fresh = copied.fresh;
   copied = { let mut updated = copied; updated.fresh = []; updated };
-  fresh
+  fresh.fold(empty_vec(), |all, funcs| funcs.fold(all, |more, f| more.push(f)))
 }
 
-fn wait_for(self: Finishing, funcs: List[Func@compiler/check/checked]) -> List[PlacedFunc] {
+fn wait_for(self: Finishing, funcs: Vec[Func@compiler/check/checked]) -> Vec[PlacedFunc] {
   funcs.filter(|f| self.runs_in_program(f)).map(|f| PlacedFunc(func: f, place: None()))
 }
 
@@ -169,31 +168,25 @@ fn copy_all_calls(self: Finishing, calls: List[ClosureCall@compiler/check/mono])
 
 fn copy_calls_left(self: Finishing) -> Finishing {
   self.copy_all_calls(region { self.done.without_compiler_only(self.compiler_only).find_closure_calls@compiler/check/mono() });
-  match take_fresh() {
-    Nil() => self,
-    Cons(first, later) => {
-      let fresh = Cons(head: first, tail: later);
-      let next = self.add_funcs(fresh);
-      next.finish_round(next.wait_for(fresh))
-    }
+  let fresh = take_fresh();
+  if fresh.is_empty() { self } else {
+    let next = self.add_funcs(fresh);
+    next.finish_round(next.wait_for(fresh))
   }
 }
 
-fn finish_round(self: Finishing, waiting: List[PlacedFunc]) -> Finishing {
-  match waiting {
-    Nil() => self.copy_calls_left(),
-    Cons(..) => {
-      let ran = self.run_all(waiting);
-      let round = region { self.copy_calls(ran) };
-      let fresh = take_fresh();
-      let next = {
-        let mut updated = self.add_funcs(fresh);
-        updated.labels = round.labels;
-        updated.done = self.done ++ round.calling;
-        updated
-      };
-      next.finish_round(round.copies ++ next.wait_for(fresh))
-    }
+fn finish_round(self: Finishing, waiting: Vec[PlacedFunc]) -> Finishing {
+  if waiting.is_empty() { self.copy_calls_left() } else {
+    let ran = self.run_all(waiting);
+    let round = region { self.copy_calls(ran) };
+    let fresh = take_fresh();
+    let next = {
+      let mut updated = self.add_funcs(fresh);
+      updated.labels = round.labels;
+      updated.done = self.done ++ round.calling;
+      updated
+    };
+    next.finish_round(round.copies ++ next.wait_for(fresh))
   }
 }
 
@@ -201,7 +194,7 @@ fn read_wanted(self: Finishing, wanted: List[string], texts: Map[string, bytes])
   match wanted {
     Nil() => texts,
     Cons(name, later) => {
-      let held = with mut names_written = 0, mut types_written = empty_map(), mut closures_written = [] {
+      let held = with mut names_written = 0, mut types_written = empty_map(), mut closures_written = empty_vec() {
         self.start_running(self.funcs.value_of(name).unwrap(), None()).read_constant(name)
       };
       self.read_wanted(later, match held.as_bytes() {
@@ -212,19 +205,19 @@ fn read_wanted(self: Finishing, wanted: List[string], texts: Map[string, bytes])
   }
 }
 
-fn needs_finishing(self: List[Func@compiler/check/checked], parts: CompilerParts) -> bool {
+fn needs_finishing(self: Vec[Func@compiler/check/checked], parts: CompilerParts) -> bool {
   parts.passing.len() != 0 or parts.wanted != [] or self.any(|f| f.body.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_work(parts.constants)) or f.handles_code(parts.types))
     or self.keeps_type_params@compiler/check/mono()
 }
 
-pub fn finish_funcs(self: List[Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, parts: CompilerParts,
+pub fn finish_funcs(self: Vec[Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, parts: CompilerParts,
   growth: Growth@compiler/check/mono) -> Finished {
   if not self.needs_finishing(parts) {
     Finished(funcs: self, growth: None(), texts: empty_map(), embeds: [], written: empty_map(), open: empty_map())
   }
   else {
     with mut copied = start_copying(growth), constants_open = [] {
-      let start = Finishing(funcs: empty_map(), parts: parts, shapes: shapes, compiler_only: empty_map(), labels: empty_map(), done: [], open: []).add_funcs(self);
+      let start = Finishing(funcs: empty_map(), parts: parts, shapes: shapes, compiler_only: empty_map(), labels: empty_map(), done: empty_vec(), open: []).add_funcs(self);
       let last = start.finish_round(start.wait_for(self));
       let texts = last.read_wanted(parts.wanted, empty_map());
       Finished(funcs: last.done.without_compiler_only(last.compiler_only), growth: Some(value: copied.growth), texts: texts, embeds: copied.embeds,
