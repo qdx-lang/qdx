@@ -4,9 +4,9 @@ fn leaf_of(self: Term@compiler/ir/tree, params: List[string]) -> LeafKind {
   match self.result.kind {
     VMake(..) => self.result.make_leaf(),
     VAtom(a) => match a.kind {
-      AVar(name) => match self.steps.to_list().make_bound_last(name, None()) {
+      AVar(name) => match self.steps.make_bound_last(name, None()) {
         Some(made) => made.make_leaf(),
-        None() => if params.contains(name) and not self.steps.to_list().binds(name) { LParam(name: name) } else { LOther() }
+        None() => if params.contains(name) and not self.steps.any(|step| step.binds(name)) { LParam(name: name) } else { LOther() }
       },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => LOther()
     },
@@ -116,7 +116,7 @@ record ResultUses { whole: OrderedMap@std/collections/ordered_map[string, bool],
 
 fn whole_result_labels(self: Term@compiler/ir/tree, fields: OrderedMap@std/collections/ordered_map[string, bool], tail_of_fields: bool, used_whole: ResultUses)
   -> ResultUses {
-  let after_steps = self.steps.to_list().whole_in_steps(self, fields, used_whole);
+  let after_steps = self.whole_in_steps(fields, used_whole);
   match self.result.kind {
     VCall(name, type_args, _) => {
       let label = name.call_label@compiler/ir/tree(type_args);
@@ -154,38 +154,28 @@ fn whole_in_bound(self: Value@compiler/ir/tree, fields: OrderedMap@std/collectio
   }
 }
 
-fn whole_in_steps(self: List[Step@compiler/ir/tree], within: Term@compiler/ir/tree, fields: OrderedMap@std/collections/ordered_map[string, bool], used_whole: ResultUses)
-  -> ResultUses {
-  match self {
-    Nil() => used_whole,
-    Cons(head, tail) => tail.whole_in_steps(within, fields, match head {
-      StLet(name, _, bound) => {
-        let parts_only = match bound.kind {
-          VIf(..) | VSwitch(..) | VBlock(_) | VRegion(..) =>
-            not Term@compiler/ir/tree(steps: tail.to_vec(), result: within.result).whole_use([name]),
-          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-            | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-            | VMake(..) | VGet(..) => false
-        };
-        let inner = bound.whole_in_bound(fields, parts_only, used_whole);
-        match bound.kind {
-          VCall(callee, type_args, _) => {
-            let label = callee.call_label@compiler/ir/tree(type_args);
-            if not fields.is_set@compiler/ir/tree(label) { inner }
-            else if Term@compiler/ir/tree(steps: tail.to_vec(), result: within.result).whole_use([name]) {
-              let mut updated = inner; updated.whole = inner.whole.with_entry(label, true); updated
-            } else { let mut updated = inner; updated.parts = inner.parts.with_entry(label, true); updated }
-          },
-          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-            | VCompare(..) | VIf(..) | VCallIndirect(..) | VBuiltin(..)
-            | VMake(..) | VBlock(_) | VGet(..)
-            | VRegion(..) | VSwitch(..) => inner
-        }
+fn whole_in_steps(self: Term@compiler/ir/tree, fields: OrderedMap@std/collections/ordered_map[string, bool], used_whole: ResultUses) -> ResultUses {
+  let mut uses = used_whole;
+  for i in 0..self.steps.len() {
+    match self.steps.at(i) {
+      StLet(name, _, bound) => match bound.kind {
+        VIf(..) | VSwitch(..) | VBlock(_) | VRegion(..) => { uses = bound.whole_in_bound(fields, not self.whole_use_from(i + 1, [name]), uses); },
+        VCall(callee, type_args, _) => {
+          let label = callee.call_label@compiler/ir/tree(type_args);
+          if fields.is_set@compiler/ir/tree(label) {
+            if self.whole_use_from(i + 1, [name]) { uses.whole = uses.whole.with_entry(label, true); }
+            else { uses.parts = uses.parts.with_entry(label, true); }
+          }
+        },
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+          | VCompare(..) | VCallIndirect(..) | VBuiltin(..)
+          | VMake(..) | VGet(..) => { uses = bound.whole_in_bound(fields, false, uses); }
       },
-      StRun(ran) => ran.whole_in_bound(fields, false, used_whole),
-      StFields(_, _, bound) => bound.whole_in_bound(fields, true, used_whole)
-    })
+      StRun(ran) => { uses = ran.whole_in_bound(fields, false, uses); },
+      StFields(_, _, bound) => { uses = bound.whole_in_bound(fields, true, uses); }
+    }
   }
+  uses
 }
 
 fn funcs_whole(self: List[IrFunc@compiler/ir/tree], fields: OrderedMap@std/collections/ordered_map[string, bool], used_whole: ResultUses) -> ResultUses {
@@ -247,11 +237,11 @@ impl FieldCounts for IrArm@compiler/ir/tree {
 impl FieldCounts for Term@compiler/ir/tree {
   fn count(self: Term@compiler/ir/tree, wanted: OrderedMap@std/collections/ordered_map[string, bool], made: OrderedMap@std/collections/ordered_map[string, i64],
     counts: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
-    self.steps.to_list().count_before(wanted, made, counts, self.result)
+    self.steps.count_before(wanted, made, counts, self.result)
   }
 }
 
-fn count_before(self: List[Step@compiler/ir/tree], wanted: OrderedMap@std/collections/ordered_map[string, bool],
+fn count_before(self: Vec[Step@compiler/ir/tree], wanted: OrderedMap@std/collections/ordered_map[string, bool],
   made_before: OrderedMap@std/collections/ordered_map[string, i64], before: OrderedMap@std/collections/ordered_map[string, i64], result: Value@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, i64] {
   let mut made = made_before;
   let mut counts = before;

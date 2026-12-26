@@ -16,7 +16,7 @@ ambient mut unbox_next: i64
 
 ambient mut unbox_pinned: List[string]
 
-ambient mut unbox_done: List[Step@compiler/ir/tree]
+ambient mut unbox_done: Vec[Step@compiler/ir/tree]
 
 ambient mut unbox_dropped_reads: OrderedMap@std/collections/ordered_map[string, bool]
 
@@ -27,7 +27,7 @@ fn fresh_unbox_id() -> i64 {
 }
 
 fn emit_unbox_step(s: Step@compiler/ir/tree) -> () {
-  unbox_done = Cons(head: s, tail: unbox_done)
+  unbox_done = unbox_done.push(s);
 }
 
 fn field_name(self: string, index: i64) -> string { self ++ field_mark ++ index.to_text() }
@@ -180,7 +180,7 @@ fn read_in_branches(self: Value@compiler/ir/tree, index: i64) -> Option[Value@co
 fn read_in_branches(self: Term@compiler/ir/tree, index: i64) -> Option[Term@compiler/ir/tree] {
   match self.result.record_fields() {
     Some(fields) => match fields.at_slot(index) {
-      Some(field) => Some(value: Term@compiler/ir/tree(steps: self.steps.to_list().kept_in_order(fields).to_vec(),
+      Some(field) => Some(value: Term@compiler/ir/tree(steps: self.steps.map(|step| step.kept_in_order(fields)),
         result: Value@compiler/ir/tree(at: self.result.at, kind: VAtom@compiler/ir/tree(a: field)))),
       None() => None()
     },
@@ -191,15 +191,12 @@ fn read_in_branches(self: Term@compiler/ir/tree, index: i64) -> Option[Term@comp
   }
 }
 
-fn kept_in_order(self: List[Step@compiler/ir/tree], fields: List[PlacedAtom@compiler/ir/tree]) -> List[Step@compiler/ir/tree] {
+fn kept_in_order(self: Step@compiler/ir/tree, fields: List[PlacedAtom@compiler/ir/tree]) -> Step@compiler/ir/tree {
   match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: match head {
-      StLet(name, made, bound) =>
-        if made and fields.mentions@compiler/ir/tree(name) and not bound.is_quiet() { StLet@compiler/ir/tree(name: name, made: false, value: bound) }
-        else { head },
-      StRun(_) | StFields(..) => head
-    }, tail: tail.kept_in_order(fields))
+    StLet(name, made, bound) =>
+      if made and fields.mentions@compiler/ir/tree(name) and not bound.is_quiet() { StLet@compiler/ir/tree(name: name, made: false, value: bound) }
+      else { self },
+    StRun(_) | StFields(..) => self
   }
 }
 
@@ -314,17 +311,18 @@ impl UnboxSites for Value@compiler/ir/tree {
 }
 
 impl UnboxSites for Term@compiler/ir/tree {
-  fn unbox_sites(self: Term@compiler/ir/tree, env: List[Known], s: Scan) -> Scan { self.steps.to_list().steps_sites(env, s, self.result) }
-}
-
-fn steps_sites(self: List[Step@compiler/ir/tree], env: List[Known], s: Scan, result: Value@compiler/ir/tree) -> Scan {
-  match self {
-    Nil() => result.unbox_sites(env, s),
-    Cons(head, tail) => match head {
-      StLet(name, _, bound) => tail.steps_sites(env.with_known(name, bound), bound.unbox_sites(env, s), result),
-      StRun(ran) => tail.steps_sites(env, ran.unbox_sites(env, s), result),
-      StFields(names, _, bound) => tail.steps_sites(env.without_names_known(names), bound.unbox_sites(env, s), result)
+  fn unbox_sites(self: Term@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
+    let mut known = env;
+    let mut found = s;
+    for step in self.steps {
+      found = step.value_in().unbox_sites(known, found);
+      match step {
+        StLet(name, _, bound) => { known = known.with_known(name, bound); },
+        StRun(_) => {},
+        StFields(names, _, _) => { known = known.without_names_known(names); }
+      }
     }
+    self.result.unbox_sites(known, found)
   }
 }
 
@@ -598,35 +596,27 @@ fn with_known(self: List[Known], name: string, bound: Value@compiler/ir/tree) ->
   }
 }
 
-fn rewritten_steps(self: Rewriting, steps: List[Step@compiler/ir/tree], env: List[Known], result: Value@compiler/ir/tree) -> Value@compiler/ir/tree {
-  match steps {
-    Nil() => self.rewritten_value(result, env),
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) => {
-        let v = self.rewritten_value(bound, env);
-        let kept = env.kept_through(name, bound.at);
-        emit_unbox_step(StLet@compiler/ir/tree(name: name, made: made, value: v));
-        self.rewritten_steps(tail, kept.with_known(name, v), result)
-      },
-      StRun(ran) => {
-        let v = self.rewritten_value(ran, env);
-        emit_unbox_step(StRun@compiler/ir/tree(value: v));
-        self.rewritten_steps(tail, env, result)
-      },
-      StFields(names, vectors, bound) => {
-        let v = self.rewritten_value(bound, env);
-        let kept = env.all_kept_through(names, bound.at);
-        emit_unbox_step(StFields@compiler/ir/tree(names: names, vectors: vectors, value: v));
-        self.rewritten_steps(tail, kept.without_names_known(names), result)
+fn rewritten_term(self: Rewriting, t: Term@compiler/ir/tree, env: List[Known]) -> Term@compiler/ir/tree {
+  with mut unbox_done = vec_with_capacity(t.steps.len()) {
+    let mut known = env;
+    for step in t.steps {
+      let v = self.rewritten_value(step.value_in(), known);
+      match step {
+        StLet(name, made, bound) => {
+          let kept = known.kept_through(name, bound.at);
+          emit_unbox_step(StLet@compiler/ir/tree(name: name, made: made, value: v));
+          known = kept.with_known(name, v);
+        },
+        StRun(_) => { emit_unbox_step(StRun@compiler/ir/tree(value: v)); },
+        StFields(names, vectors, bound) => {
+          let kept = known.all_kept_through(names, bound.at);
+          emit_unbox_step(StFields@compiler/ir/tree(names: names, vectors: vectors, value: v));
+          known = kept.without_names_known(names);
+        }
       }
     }
-  }
-}
-
-fn rewritten_term(self: Rewriting, t: Term@compiler/ir/tree, env: List[Known]) -> Term@compiler/ir/tree {
-  with mut unbox_done = [] {
-    let r = self.rewritten_steps(t.steps.to_list(), env, t.result);
-    Term@compiler/ir/tree(steps: unbox_done.reverse().to_vec(), result: r)
+    let r = self.rewritten_value(t.result, known);
+    Term@compiler/ir/tree(steps: unbox_done, result: r)
   }
 }
 
@@ -683,33 +673,32 @@ impl UnreadDropped for Term@compiler/ir/tree {
   fn drop_unread(self: Term@compiler/ir/tree, read_later: OrderedMap@std/collections/ordered_map[string, bool])
     -> Part[Term@compiler/ir/tree, OrderedMap@std/collections/ordered_map[string, bool]] using (unbox_dropped_reads) {
     let result = self.result.drop_unread(read_later);
-    let steps = self.steps.to_list().reverse().read_steps_kept(result.state, []);
-    Part(value: Term@compiler/ir/tree(steps: steps.value.to_vec(), result: result.value), state: steps.state)
+    let mut later = result.state;
+    let mut last_first: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+    let mut at = self.steps.len() - 1;
+    while at >= 0 {
+      let step = self.steps.at(at);
+      at = at - 1;
+      if step.is_unread(later) {
+        unbox_dropped_reads = step.names_read_in(unbox_dropped_reads);
+        continue;
+      }
+      let inner = step.value_in().drop_unread(later);
+      last_first = last_first.push(match step {
+        StLet(name, made, _) => StLet@compiler/ir/tree(name: name, made: made, value: inner.value),
+        StRun(_) => StRun@compiler/ir/tree(value: inner.value),
+        StFields(names, vectors, _) => StFields@compiler/ir/tree(names: names, vectors: vectors, value: inner.value)
+      });
+      later = inner.state;
+    }
+    Part(value: Term@compiler/ir/tree(steps: last_first.reverse(), result: result.value), state: later)
   }
 }
 
-fn read_steps_kept(self: List[Step@compiler/ir/tree], read_later: OrderedMap@std/collections/ordered_map[string, bool], kept: List[Step@compiler/ir/tree])
-  -> Part[List[Step@compiler/ir/tree], OrderedMap@std/collections/ordered_map[string, bool]] {
+fn is_unread(self: Step@compiler/ir/tree, read_later: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
   match self {
-    Nil() => Part(value: kept, state: read_later),
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) =>
-        if bound.is_pure() and not read_later.contains(name) {
-          unbox_dropped_reads = bound.names_read_in(unbox_dropped_reads);
-          tail.read_steps_kept(read_later, kept)
-        } else {
-          let inner = bound.drop_unread(read_later);
-          tail.read_steps_kept(inner.state, Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: inner.value), tail: kept))
-        },
-      StRun(ran) => {
-        let inner = ran.drop_unread(read_later);
-        tail.read_steps_kept(inner.state, Cons(head: StRun@compiler/ir/tree(value: inner.value), tail: kept))
-      },
-      StFields(names, vectors, bound) => {
-        let inner = bound.drop_unread(read_later);
-        tail.read_steps_kept(inner.state, Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: inner.value), tail: kept))
-      }
-    }
+    StLet(name, _, bound) => bound.is_pure() and not read_later.contains(name),
+    StRun(_) | StFields(..) => false
   }
 }
 
