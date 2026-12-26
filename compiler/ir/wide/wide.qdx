@@ -240,18 +240,19 @@ fn with_one_size(self: Lanes) -> Option[Lanes] {
   } else { None() }
 }
 
-fn take_steps(self: Lanes, steps: List[Step@compiler/ir/tree]) -> Option[Lanes] {
-  match steps {
-    Nil() => Some(value: self),
-    Cons(head, tail) => match head {
+fn take_steps(self: Lanes, steps: Vec[Step@compiler/ir/tree]) -> Option[Lanes] {
+  let mut lanes = self;
+  for step in steps {
+    match step {
       StLet(name, _, value) => match value.kind {
-        VBlock(inner) => self.take_steps(inner.steps)?.take_steps([StLet(name: name, made: false, value: inner.result)])?.take_steps(tail),
+        VBlock(inner) => { lanes = lanes.take_steps(inner.steps)?.take_steps([StLet@compiler/ir/tree(name: name, made: false, value: inner.result)].to_vec())?; },
         VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
-          | VBuiltin(..) | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => self.take(name, value)?.take_steps(tail)
+          | VBuiltin(..) | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => { lanes = lanes.take(name, value)?; }
       },
-      StRun(_) | StFields(..) => None()
+      StRun(_) | StFields(..) => { None[Lanes]()?; }
     }
   }
+  Some(value: lanes)
 }
 
 fn item_at(self: List[Atom@compiler/ir/tree], index: i64) -> Option[Atom@compiler/ir/tree] {
@@ -275,7 +276,7 @@ fn calls(self: Value@compiler/ir/tree, own: string) -> bool {
 
 fn any_calls(self: Term@compiler/ir/tree, own: string) -> bool { self.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.calls(own)) }
 
-record Round { steps: List[Step@compiler/ir/tree], args: List[Atom@compiler/ir/tree], test: Option[LoopTest] }
+record Round { steps: Vec[Step@compiler/ir/tree], args: List[Atom@compiler/ir/tree], test: Option[LoopTest] }
 
 fn round_of(self: Term@compiler/ir/tree, own: string) -> Option[Round] {
   match self.result.kind {
@@ -333,7 +334,7 @@ fn moves_on(self: Lanes, params: List[string], args: List[Atom@compiler/ir/tree]
 fn does_work(self: WideLoop) -> bool {
   let l = self.lanes;
   let changes = l.totals != [] or not l.written.is_empty();
-  l.steps != [] and l.bits != 0 and match self.test {
+  l.steps.len() > 0 and l.bits != 0 and match self.test {
     Some(test) => not changes and l.tests.contains(test.name),
     None() => changes and l.tests.is_empty()
   }
@@ -356,7 +357,7 @@ fn loop_from(self: IrFunc@compiler/ir/tree, index: Atom@compiler/ir/tree, count:
 }
 
 fn wide_loop_of(self: IrFunc@compiler/ir/tree) -> Option[WideLoop] {
-  match self.body.steps {
+  match self.body.steps.to_list() {
     Nil() => None(),
     Cons(only, more) => if more != [] { None() } else {
       match only {
@@ -397,18 +398,18 @@ fn var(self: Writer, name: string) -> Atom@compiler/ir/tree { Atom@compiler/ir/t
 
 fn number(self: Writer, value: i64) -> Atom@compiler/ir/tree { Atom@compiler/ir/tree(at: self.at, kind: AInt(value: value)) }
 
-fn bind(self: Writer, name: string, kind: ValueKind@compiler/ir/tree) -> Step@compiler/ir/tree { StLet(name: name, made: false, value: Value@compiler/ir/tree(at: self.at, kind: kind)) }
+fn bind(self: Writer, name: string, kind: ValueKind@compiler/ir/tree) -> Step@compiler/ir/tree { StLet@compiler/ir/tree(name: name, made: false, value: Value@compiler/ir/tree(at: self.at, kind: kind)) }
 
 fn bind_vector(self: Writer, name: string, op: SimdOp@compiler/check/builtins, args: List[Atom@compiler/ir/tree]) -> Step@compiler/ir/tree {
   self.bind(name, VBuiltin(which: MSimd(op: op), args: args))
 }
 
 fn call(self: Writer, name: string, args: List[Atom@compiler/ir/tree]) -> Term@compiler/ir/tree {
-  Term@compiler/ir/tree(steps: [], result: Value@compiler/ir/tree(at: self.at, kind: VCall(name: name, type_args: [], args: args)))
+  Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: self.at, kind: VCall(name: name, type_args: [], args: args)))
 }
 
 fn choose(self: Writer, steps: List[Step@compiler/ir/tree], cond: string, then_term: Term@compiler/ir/tree, else_term: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
-  Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: self.at, kind: VIf(cond: self.var(cond), then_term: then_term, else_term: else_term)))
+  Term@compiler/ir/tree(steps: steps.to_vec(), result: Value@compiler/ir/tree(at: self.at, kind: VIf(cond: self.var(cond), then_term: then_term, else_term: else_term)))
 }
 
 fn lane(self: Writer, arg: LaneArg, block: i64) -> Atom@compiler/ir/tree {
@@ -498,7 +499,7 @@ fn go_on(self: Writer) -> Term@compiler/ir/tree {
   let l = self.loop.lanes;
   let again = self.f.params.map(|p| self.param_now(p, next_start, false)) ++ [self.var(last_start)] ++ self.shared_vectors() ++ self.total_vectors(|t| t.name);
   let finish = self.call(self.narrow_name(), self.f.params.map(|p| self.param_now(p, next_start, true)));
-  let finished = { let mut updated = finish; updated.steps = self.total_steps(); updated };
+  let finished = { let mut updated = finish; updated.steps = self.total_steps().to_vec(); updated };
   self.choose([self.bind(next_start, VBinary(op: ArithAdd(), kind: IkI64(), left: self.var(l.index), right: self.number(self.items_in_blocks()))),
     self.bind("%more", VCompare(op: CmpLe(), compared: t_i64@compiler/source(), left: self.var(next_start), right: self.var(last_start)))],
     "%more", self.call(self.wide_name(), again), finished)
@@ -509,7 +510,7 @@ const every_byte: i64 = 0xFFFFFFFF
 fn wide_body(self: Writer) -> Term@compiler/ir/tree {
   let steps = self.block_steps();
   match self.loop.test {
-    None() => { let after = self.go_on(); Term@compiler/ir/tree(steps: steps ++ after.steps, result: after.result) },
+    None() => { let after = self.go_on(); Term@compiler/ir/tree(steps: (steps ++ after.steps.to_list()).to_vec(), result: after.result) },
     Some(test) => {
       let mask_goes_on = self.loop.lanes.tests.value_of(test.name).unwrap() == test.loops_when;
       let joined = self.joined(test.name, if mask_goes_on { SoAnd() } else { SoOr() }, 1);
@@ -538,8 +539,8 @@ fn entry_body(self: Writer) -> Term@compiler/ir/tree {
   let l = self.loop.lanes;
   let narrow = self.call(self.narrow_name(), self.f.params.map(|p| self.var(p)));
   let starts = l.totals.fold([], |all, t| all ++ self.numbers_to(0).map(|block| self.bind_vector(t.param.in_block(block), SoSplat(elem: t.kind), [self.number(0)])));
-  let wide = Term@compiler/ir/tree(steps: [self.bind(last_start, VBinary(op: ArithSub(), kind: IkI64(), left: self.var(self.loop.count), right: self.number(self.items_in_blocks())))]
-    ++ l.splats.map(|s| self.bind_vector(s.name, SoSplat(elem: s.kind), [s.value])) ++ starts,
+  let wide = Term@compiler/ir/tree(steps: ([self.bind(last_start, VBinary(op: ArithSub(), kind: IkI64(), left: self.var(self.loop.count), right: self.number(self.items_in_blocks())))]
+    ++ l.splats.map(|s| self.bind_vector(s.name, SoSplat(elem: s.kind), [s.value])) ++ starts).to_vec(),
     result: self.call(self.wide_name(), self.f.params.map(|p| self.var(p)) ++ [self.var(last_start)] ++ self.shared_vectors() ++ self.total_vectors(|t| t.param)).result);
   let checked = self.long_enough(l.sized, wide, narrow);
   let roomy = self.choose([self.bind("%room", VBinary(op: ArithSub(), kind: IkI64(), left: self.var(self.loop.count), right: self.var(l.index))),
@@ -598,15 +599,15 @@ test a_sum_gets_a_wide_loop_and_keeps_its_narrow_one {
     StLet@compiler/ir/tree(name: "e", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoAt@compiler/check/builtins(elem: i64_t)), args: [v_a, i_a]))),
     StLet@compiler/ir/tree(name: "ni", made: false, value: Value@compiler/ir/tree(at: at, kind: VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(), left: i_a, right: Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 1))))),
     StLet@compiler/ir/tree(name: "na", made: false, value: Value@compiler/ir/tree(at: at, kind: VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(), left: acc_a, right: elem_a)))
-  ], result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [i64_t], args: [v_a, next_i_a, next_acc_a])));
+  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [i64_t], args: [v_a, next_i_a, next_acc_a])));
   let sum_body = Term@compiler/ir/tree(steps: [
     StLet@compiler/ir/tree(name: "n", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MLen@compiler/check/builtins(), args: [v_a]))),
     StLet@compiler/ir/tree(name: "c", made: false, value: Value@compiler/ir/tree(at: at, kind: VCompare@compiler/ir/tree(op: CmpGe@compiler/check/checked(), compared: i64_t, left: i_a, right: n_a)))
-  ], result: Value@compiler/ir/tree(at: at, kind: VIf@compiler/ir/tree(cond: c_a, then_term: Term@compiler/ir/tree(steps: [], result: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: acc_a))), else_term: else_t)));
+  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VIf@compiler/ir/tree(cond: c_a, then_term: Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: acc_a))), else_term: else_t)));
   let sum_f = IrFunc@compiler/ir/tree(name: "sum".instance_label@compiler/source([i64_t]), params: ["v", "i", "acc"], param_ymm: [false, false, false], ret_ymm: false, ret_places: [], body: sum_body);
   let main_body = Term@compiler/ir/tree(steps: [
     StLet@compiler/ir/tree(name: "v", made: false, value: Value@compiler/ir/tree(at: at, kind: VBuiltin@compiler/ir/tree(which: MVec@compiler/check/builtins(op: VoEmpty@compiler/check/builtins()), args: [])))
-  ], result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [i64_t], args: [v_a, Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0)), Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0))])));
+  ].to_vec(), result: Value@compiler/ir/tree(at: at, kind: VCall@compiler/ir/tree(name: "sum", type_args: [i64_t], args: [v_a, Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0)), Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 0))])));
   let main_f = IrFunc@compiler/ir/tree(name: "main", params: [], param_ymm: [], ret_ymm: false, ret_places: [], body: main_body);
   let empty_shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map());
   let prog = ir_program_of@compiler/ir/tree(empty_shapes, [main_f, sum_f], "main", empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash());

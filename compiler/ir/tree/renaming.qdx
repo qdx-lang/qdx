@@ -74,13 +74,32 @@ impl Renamed for Step {}
 
 impl[T: Renamed] Renamed for List[T] {}
 
+impl[T: Renamed] Renamed for Vec[T] {}
+
 impl Renamed for Atom {
   fn rename(self: Atom, renames: OrderedMap@std/collections/ordered_map[string, string], suffix: string, all: bool) -> Atom { self.rename_atom(renames) }
 }
 
 impl Renamed for Term {
   fn rename(self: Term, renames: OrderedMap@std/collections/ordered_map[string, string], suffix: string, all: bool) -> Term {
-    self.steps.rename_steps(renames, suffix, all, [], self.result)
+    let mut known = renames;
+    let mut steps: Vec[Step] = vec_with_capacity(self.steps.len());
+    for step in self.steps {
+      match step {
+        StLet(name, made, bound) => {
+          let new_name = if made or all { name ++ suffix } else { name };
+          steps = steps.push(StLet(name: new_name, made: made, value: bound.rename(known, suffix, all)));
+          known = known.with_entry(name, new_name);
+        },
+        StRun(ran) => { steps = steps.push(StRun(value: ran.rename(known, suffix, all))); },
+        StFields(names, vectors, bound) => {
+          let value = bound.rename(known, suffix, all);
+          steps = steps.push(StFields(names: if all { names.add_suffix(suffix) } else { names }, vectors: vectors, value: value));
+          if all { known = names.rename_with(suffix, known); }
+        }
+      }
+    }
+    Term(steps: steps, result: self.result.rename(known, suffix, all))
   }
 }
 
@@ -91,71 +110,47 @@ impl Renamed for IrArm {
   }
 }
 
-fn rename_steps(self: List[Step], renames: OrderedMap@std/collections/ordered_map[string, string], suffix: string, all: bool, done: List[Step],
-  result: Value) -> Term {
-  match self {
-    Nil() => Term(steps: done.reverse(), result: result.rename(renames, suffix, all)),
-    Cons(head, tail) => match head {
+pub fn splice_steps(self: Vec[Step], suffix: string, before: Vec[Step]) -> (Vec[Step], OrderedMap@std/collections/ordered_map[string, string]) {
+  let mut renames: OrderedMap@std/collections/ordered_map[string, string] = empty_ordered_map@std/collections/ordered_map();
+  let mut steps = before;
+  for step in self {
+    match step {
       StLet(name, made, bound) => {
-        let new_value = bound.rename(renames, suffix, all);
-        let new_name = if made or all { name ++ suffix } else { name };
-        tail.rename_steps(renames.with_entry(name, new_name), suffix, all,
-          Cons(head: StLet(name: new_name, made: made, value: new_value), tail: done), result)
+        let new_name = name ++ suffix;
+        steps = steps.push(StLet(name: new_name, made: made, value: bound.rename(renames, suffix, false)));
+        renames = renames.with_entry(name, new_name);
       },
-      StRun(ran) => tail.rename_steps(renames, suffix, all,
-        Cons(head: StRun(value: ran.rename(renames, suffix, all)), tail: done), result),
+      StRun(ran) => { steps = steps.push(StRun(value: ran.rename(renames, suffix, false))); },
       StFields(names, vectors, bound) => {
-        let new_value = bound.rename(renames, suffix, all);
-        if all {
-          tail.rename_steps(names.rename_with(suffix, renames), suffix, all,
-            Cons(head: StFields(names: names.add_suffix(suffix), vectors: vectors, value: new_value), tail: done), result)
-        } else {
-          tail.rename_steps(renames, suffix, all, Cons(head: StFields(names: names, vectors: vectors, value: new_value), tail: done), result)
-        }
+        steps = steps.push(StFields(names: names.add_suffix(suffix), vectors: vectors, value: bound.rename(renames, suffix, false)));
+        renames = names.rename_with(suffix, renames);
       }
     }
   }
+  (steps, renames)
 }
 
-pub fn splice_steps(self: List[Step], renames: OrderedMap@std/collections/ordered_map[string, string], suffix: string, done: List[Step])
-  -> (List[Step], OrderedMap@std/collections/ordered_map[string, string]) {
-  match self {
-    Nil() => (done, renames),
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) => {
-        let new_name = name ++ suffix;
-        tail.splice_steps(renames.with_entry(name, new_name), suffix,
-          Cons(head: StLet(name: new_name, made: made, value: bound.rename(renames, suffix, false)), tail: done))
-      },
-      StRun(ran) => tail.splice_steps(renames, suffix,
-        Cons(head: StRun(value: ran.rename(renames, suffix, false)), tail: done)),
-      StFields(names, vectors, bound) => tail.splice_steps(names.rename_with(suffix, renames), suffix,
-        Cons(head: StFields(names: names.add_suffix(suffix), vectors: vectors, value: bound.rename(renames, suffix, false)), tail: done))
-    }
-  }
-}
-
-pub fn splice_let(self: Term, name: string, made: bool, suffix: string, done: List[Step]) -> List[Step] {
-  let (spliced, renames) = self.steps.splice_steps(empty_ordered_map@std/collections/ordered_map(), suffix, done);
-  Cons(head: StLet(name: name, made: made, value: self.result.rename(renames, suffix, false)), tail: spliced)
+pub fn splice_let(self: Term, name: string, made: bool, suffix: string, before: Vec[Step]) -> Vec[Step] {
+  let (spliced, renames) = self.steps.splice_steps(suffix, before);
+  spliced.push(StLet(name: name, made: made, value: self.result.rename(renames, suffix, false)))
 }
 
 pub fn splice_result(self: Term, body: Term, suffix: string) -> Term {
-  let (spliced, renames) = body.steps.splice_steps(empty_ordered_map@std/collections/ordered_map(), suffix, self.steps.reverse());
-  Term(steps: spliced.reverse(), result: body.result.rename(renames, suffix, false))
+  let (spliced, renames) = body.steps.splice_steps(suffix, self.steps);
+  Term(steps: spliced, result: body.result.rename(renames, suffix, false))
 }
 
-fn param_bound(self: List[string], args: List[Atom], suffix: string, done: List[Step],
+fn param_bound(self: List[string], args: List[Atom], suffix: string, done: Vec[Step],
   renames: OrderedMap@std/collections/ordered_map[string, string], param: string, arg: Atom, bound: List[string]) -> GotBindings {
   self.param_bindings(args, suffix,
-    Cons(head: StLet(name: param ++ suffix, made: false, value: Value(at: arg.at, kind: VAtom(a: arg))), tail: done),
+    done.push(StLet(name: param ++ suffix, made: false, value: Value(at: arg.at, kind: VAtom(a: arg)))),
     renames.with_entry(param, param ++ suffix), bound)
 }
 
-pub fn param_bindings(self: List[string], args: List[Atom], suffix: string, done: List[Step],
+pub fn param_bindings(self: List[string], args: List[Atom], suffix: string, done: Vec[Step],
   renames: OrderedMap@std/collections/ordered_map[string, string], bound: List[string]) -> GotBindings {
   match self {
-    Nil() => GotBindings(steps: done.reverse(), renames: renames),
+    Nil() => GotBindings(steps: done, renames: renames),
     Cons(head, tail) => match args {
       Nil() => panic("a call reached inlining with too few arguments"),
       Cons(arg, later) => match arg.kind {
@@ -169,4 +164,4 @@ pub fn param_bindings(self: List[string], args: List[Atom], suffix: string, done
   }
 }
 
-pub record GotBindings { steps: List[Step], renames: OrderedMap@std/collections/ordered_map[string, string] }
+pub record GotBindings { steps: Vec[Step], renames: OrderedMap@std/collections/ordered_map[string, string] }

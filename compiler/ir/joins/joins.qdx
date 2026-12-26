@@ -80,75 +80,86 @@ impl JoinsSpliced for IrArm@compiler/ir/tree {}
 
 impl[T: JoinsSpliced] JoinsSpliced for List[T] {}
 
+impl[T: JoinsSpliced] JoinsSpliced for Vec[T] {}
+
 impl JoinsSpliced for Term@compiler/ir/tree {
   fn splice_joins(self: Term@compiler/ir/tree, pieces: OrderedMap@std/collections/ordered_map[string, bool])
     -> Term@compiler/ir/tree using (joins_next) {
-    let inner = self.steps.splice_join_steps(pieces, [], self.result).ending_in_its_last_join();
+    let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+    for step in self.steps {
+      let now = step.splice_joins(pieces);
+      match now.joined_block(pieces) {
+        Some(found) => { steps = found.body.splice_let(found.name, found.made, fresh_join_suffix(), steps); },
+        None() => { steps = steps.push(now); }
+      }
+    }
+    let inner = Term@compiler/ir/tree(steps: steps, result: self.result.splice_joins(pieces)).ending_in_its_last_join();
     let whole = match inner.result.block_body() {
       Some(body) => if body.result.joins_bytes() { inner.splice_result(body, fresh_join_suffix()) } else { inner },
       None() => inner
     };
-    whole.steps.rename_hidden_joins([], whole.result)
+    whole.rename_hidden_joins()
   }
 }
 
-fn binds(self: List[Step@compiler/ir/tree], name: string) -> bool {
-  self.any(|head| match head {
+fn binds_after(self: Vec[Step@compiler/ir/tree], start: i64, name: string) -> bool {
+  let mut at = start;
+  while at < self.len() and not self.at(at).binds(name) { at = at + 1; }
+  at < self.len()
+}
+
+fn binds(self: Step@compiler/ir/tree, name: string) -> bool {
+  match self {
     StLet(bound, _, _) => bound == name,
     StFields(names, _, _) => names.contains(name),
     StRun(_) => false
-  })
+  }
 }
 
-fn rename_hidden_joins(self: List[Step@compiler/ir/tree], done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree)
-  -> Term@compiler/ir/tree using (joins_next) {
-  match self {
-    Nil() => Term@compiler/ir/tree(steps: done.reverse(), result: result),
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) =>
-        if bound.joins_bytes() and tail.binds(name) {
+fn rename_hidden_joins(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree using (joins_next) {
+  let mut now = self;
+  let mut at = 0;
+  while at < now.steps.len() {
+    match now.steps.at(at) {
+      StLet(name, made, bound) => {
+        if bound.joins_bytes() and now.steps.binds_after(at + 1, name) {
           let fresh = name ++ fresh_join_suffix();
           let renames: OrderedMap@std/collections/ordered_map[string, string] = empty_ordered_map@std/collections/ordered_map();
-          let later = Term@compiler/ir/tree(steps: tail, result: result).rename@compiler/ir/tree(renames.with_entry(name, fresh), "", false);
-          later.steps.rename_hidden_joins(Cons(head: StLet@compiler/ir/tree(name: fresh, made: made, value: bound), tail: done), later.result)
-        } else { tail.rename_hidden_joins(Cons(head: head, tail: done), result) },
-      StRun(_) | StFields(..) => tail.rename_hidden_joins(Cons(head: head, tail: done), result)
+          let later = Term@compiler/ir/tree(steps: now.steps.slice(at + 1, now.steps.len()), result: now.result).rename@compiler/ir/tree(renames.with_entry(name, fresh), "", false);
+          let earlier = now.steps.truncate(at).push(StLet@compiler/ir/tree(name: fresh, made: made, value: bound));
+          now = Term@compiler/ir/tree(steps: earlier ++ later.steps, result: later.result);
+        }
+      },
+      StRun(_) | StFields(..) => {}
     }
+    at = at + 1;
   }
+  now
 }
 
 fn ending_in_its_last_join(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
   match self.result.copy_atom() {
     None() => self,
-    Some(read) => match self.steps.reverse() {
-      Nil() => self,
-      Cons(last, before) => match last {
+    Some(read) => match self.steps.last() {
+      None() => self,
+      Some(last) => match last {
         StLet(name, _, bound) =>
-          if name == read and bound.joins_bytes() { Term@compiler/ir/tree(steps: before.reverse(), result: bound) } else { self },
+          if name == read and bound.joins_bytes() { Term@compiler/ir/tree(steps: self.steps.without_last(), result: bound) } else { self },
         StRun(_) | StFields(..) => self
       }
     }
   }
 }
 
-fn splice_join_steps(self: List[Step@compiler/ir/tree], pieces: OrderedMap@std/collections/ordered_map[string, bool],
-  done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Term@compiler/ir/tree {
+record JoinedBlock { name: string, made: bool, body: Term@compiler/ir/tree }
+
+fn joined_block(self: Step@compiler/ir/tree, pieces: OrderedMap@std/collections/ordered_map[string, bool]) -> Option[JoinedBlock] {
   match self {
-    Nil() => Term@compiler/ir/tree(steps: done.reverse(), result: result.splice_joins(pieces)),
-    Cons(head, tail) => {
-      let now = head.splice_joins(pieces);
-      let kept = Cons(head: now, tail: done);
-      let next = match now {
-        StLet(name, made, bound) => match bound.block_body() {
-          Some(body) =>
-            if body.result.joins_bytes() and pieces.is_set@compiler/ir/tree(name) { body.splice_let(name, made, fresh_join_suffix(), done) }
-            else { kept },
-          None() => kept
-        },
-        StRun(_) | StFields(..) => kept
-      };
-      tail.splice_join_steps(pieces, next, result)
-    }
+    StLet(name, made, bound) => match bound.block_body() {
+      Some(body) => if body.result.joins_bytes() and pieces.is_set@compiler/ir/tree(name) { Some(value: JoinedBlock(name: name, made: made, body: body)) } else { None() },
+      None() => None()
+    },
+    StRun(_) | StFields(..) => None()
   }
 }
 
@@ -159,44 +170,33 @@ fn holds_still(self: Atom@compiler/ir/tree, facts: JoinFacts) -> bool {
   }
 }
 
-fn joined_later(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree, name: string) -> bool {
+fn joined_later(self: Vec[Step@compiler/ir/tree], start: i64, result: Value@compiler/ir/tree, name: string) -> bool {
   let joins: fn(Value@compiler/ir/tree) -> bool = |v| v.joins_bytes() and v.mentions@compiler/ir/tree(name);
-  match self {
-    Nil() => joins(result),
-    Cons(head, tail) => match head {
-      StLet(_, _, bound) | StFields(_, _, bound) => joins(bound) or tail.joined_later(result, name),
-      StRun(ran) => joins(ran) or tail.joined_later(result, name)
-    }
-  }
+  let mut at = start;
+  while at < self.len() and not joins(self.at(at).value_in()) { at = at + 1; }
+  at < self.len() or joins(result)
 }
 
-fn waits_for_its_join(self: Value@compiler/ir/tree, name: string, later: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree,
+fn waits_for_its_join(self: Value@compiler/ir/tree, name: string, steps: Vec[Step@compiler/ir/tree], start: i64, result: Value@compiler/ir/tree,
   facts: JoinFacts) -> bool {
   match self.join_pieces() {
     None() => false,
     Some(pieces) => pieces.0.holds_still(facts) and pieces.1.holds_still(facts) and facts.once.is_set@compiler/ir/tree(name)
-      and facts.reads.value_of(name) == Some(value: 1) and later.joined_later(result, name)
+      and facts.reads.value_of(name) == Some(value: 1) and steps.joined_later(start, result, name)
   }
 }
 
 fn with_joins_waiting(self: Term@compiler/ir/tree, facts: JoinFacts) -> Term@compiler/ir/tree {
-  self.steps.join_steps_waiting(facts, [], self.result)
-}
-
-fn join_steps_waiting(self: List[Step@compiler/ir/tree], facts: JoinFacts, done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree)
-  -> Term@compiler/ir/tree {
-  match self {
-    Nil() => Term@compiler/ir/tree(steps: done.reverse(), result: result.map_parts[Term@compiler/ir/tree](|t| t.with_joins_waiting(facts))),
-    Cons(head, tail) => {
-      let now = head.map_parts[Term@compiler/ir/tree](|t| t.with_joins_waiting(facts));
-      let marked = match now {
-        StLet(name, made, bound) =>
-          StLet@compiler/ir/tree(name: name, made: made or bound.waits_for_its_join(name, tail, result, facts), value: bound),
-        StRun(_) | StFields(..) => now
-      };
-      tail.join_steps_waiting(facts, Cons(head: marked, tail: done), result)
-    }
+  let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+  for i in 0..self.steps.len() {
+    let now = self.steps.at(i).map_parts[Term@compiler/ir/tree](|t| t.with_joins_waiting(facts));
+    steps = steps.push(match now {
+      StLet(name, made, bound) =>
+        StLet@compiler/ir/tree(name: name, made: made or bound.waits_for_its_join(name, self.steps, i + 1, self.result, facts), value: bound),
+      StRun(_) | StFields(..) => now
+    });
   }
+  Term@compiler/ir/tree(steps: steps, result: self.result.map_parts[Term@compiler/ir/tree](|t| t.with_joins_waiting(facts)))
 }
 
 fn fuse_joins(self: IrFunc@compiler/ir/tree) -> IrFunc@compiler/ir/tree {

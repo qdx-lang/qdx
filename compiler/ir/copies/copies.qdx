@@ -54,6 +54,8 @@ impl BindingCounts for Term@compiler/ir/tree {}
 
 impl[T: BindingCounts] BindingCounts for List[T] {}
 
+impl[T: BindingCounts] BindingCounts for Vec[T] {}
+
 impl BindingCounts for Step@compiler/ir/tree {
   fn binding_counts(self: Step@compiler/ir/tree, counts: OrderedMap@std/collections/ordered_map[string, SourceCount])
     -> OrderedMap@std/collections/ordered_map[string, SourceCount] {
@@ -82,28 +84,6 @@ fn sources_bound_once(self: IrFunc@compiler/ir/tree) -> OrderedMap@std/collectio
     .kept_sources(empty_ordered_map@std/collections/ordered_map())
 }
 
-fn copy_steps(self: List[Step@compiler/ir/tree], c: Copying, done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Term@compiler/ir/tree {
-  match self {
-    Nil() => Term@compiler/ir/tree(steps: done.reverse(), result: result.copy(c)),
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) => {
-        let copied_from = match bound.copy_atom() {
-          Some(read) => c.source_of(read),
-          None() => None()
-        };
-        match copied_from {
-          Some(source) => tail.copy_steps(Copying(renames: c.renames.with_entry(name, source), once: c.once), done, result),
-          None() => tail.copy_steps(c.shadow([name]),
-            Cons(head: StLet@compiler/ir/tree(name: name, made: made and not c.once.is_set@compiler/ir/tree(name), value: bound.copy(c)), tail: done), result)
-        }
-      },
-      StRun(ran) => tail.copy_steps(c, Cons(head: StRun@compiler/ir/tree(value: ran.copy(c)), tail: done), result),
-      StFields(names, vectors, bound) => tail.copy_steps(c.shadow(names),
-        Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.copy(c)), tail: done), result)
-    }
-  }
-}
-
 trait Copied {
   fn copy(self, c: Copying) -> self {
     $(map_holding[Atom@compiler/ir/tree](code { self }, fn[F: Copied]|part| code { $part.copy(c) }))
@@ -118,12 +98,40 @@ impl Copied for PlacedAtom@compiler/ir/tree {}
 
 impl[T: Copied] Copied for List[T] {}
 
+impl[T: Copied] Copied for Vec[T] {}
+
 impl Copied for Atom@compiler/ir/tree {
   fn copy(self: Atom@compiler/ir/tree, c: Copying) -> Atom@compiler/ir/tree { self.rename_atom(c.renames) }
 }
 
 impl Copied for Term@compiler/ir/tree {
-  fn copy(self: Term@compiler/ir/tree, c: Copying) -> Term@compiler/ir/tree { self.steps.copy_steps(c, [], self.result) }
+  fn copy(self: Term@compiler/ir/tree, c: Copying) -> Term@compiler/ir/tree {
+    let mut now = c;
+    let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+    for step in self.steps {
+      match step {
+        StLet(name, made, bound) => {
+          let copied_from = match bound.copy_atom() {
+            Some(read) => now.source_of(read),
+            None() => None()
+          };
+          match copied_from {
+            Some(source) => { now = Copying(renames: now.renames.with_entry(name, source), once: now.once); },
+            None() => {
+              steps = steps.push(StLet@compiler/ir/tree(name: name, made: made and not now.once.is_set@compiler/ir/tree(name), value: bound.copy(now)));
+              now = now.shadow([name]);
+            }
+          }
+        },
+        StRun(ran) => { steps = steps.push(StRun@compiler/ir/tree(value: ran.copy(now))); },
+        StFields(names, vectors, bound) => {
+          steps = steps.push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.copy(now)));
+          now = now.shadow(names);
+        }
+      }
+    }
+    Term@compiler/ir/tree(steps: steps, result: self.result.copy(now))
+  }
 }
 
 impl Copied for IrArm@compiler/ir/tree {

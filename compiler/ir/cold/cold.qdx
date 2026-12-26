@@ -25,26 +25,24 @@ fn invert(self: CompareOp@compiler/check/checked) -> CompareOp@compiler/check/ch
   }
 }
 
-fn compare_made(self: List[Step@compiler/ir/tree], name: string) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => match head {
-      StLet(bound_name, made, bound) => if bound_name == name {
-        made and match bound.kind {
-          VCompare(..) => true,
-          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..)
-            | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VBlock(_)
-            | VGet(..) | VRegion(..) | VSwitch(..) => false
-        }
-      } else { tail.compare_made(name) },
-      StRun(_) | StFields(..) => tail.compare_made(name)
+fn compare_made(self: Vec[Step@compiler/ir/tree], name: string) -> bool {
+  match self.first_where(|step| match step { StLet(bound_name, _, _) => bound_name == name, StRun(_) | StFields(..) => false }) {
+    None() => false,
+    Some(step) => match step {
+      StLet(_, made, bound) => made and match bound.kind {
+        VCompare(..) => true,
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..)
+          | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VBlock(_)
+          | VGet(..) | VRegion(..) | VSwitch(..) => false
+      },
+      StRun(_) | StFields(..) => false
     }
   }
 }
 
 record Arranged { value: Value@compiler/ir/tree, flipped: List[string] }
 
-fn arrange_value(self: Value@compiler/ir/tree, stops: OrderedMap@std/collections/ordered_map[string, bool], before: List[Step@compiler/ir/tree]) -> Arranged {
+fn arrange_value(self: Value@compiler/ir/tree, stops: OrderedMap@std/collections/ordered_map[string, bool], before: Vec[Step@compiler/ir/tree]) -> Arranged {
   let at = self.at;
   match self.kind {
     VIf(cond, then_term, else_term) => {
@@ -77,54 +75,36 @@ fn arrange_value(self: Value@compiler/ir/tree, stops: OrderedMap@std/collections
   }
 }
 
-record ArrangedSteps { steps: List[Step@compiler/ir/tree], flipped: List[string] }
-
-fn arrange_steps(self: List[Step@compiler/ir/tree], stops: OrderedMap@std/collections/ordered_map[string, bool], all: List[Step@compiler/ir/tree], done: ArrangedSteps) -> ArrangedSteps {
-  match self {
-    Nil() => ArrangedSteps(steps: done.steps.reverse(), flipped: done.flipped),
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) => {
-        let a = bound.arrange_value(stops, all);
-        tail.arrange_steps(stops, all, ArrangedSteps(steps: Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: a.value),
-          tail: done.steps), flipped: a.flipped ++ done.flipped))
-      },
-      StRun(ran) => {
-        let a = ran.arrange_value(stops, all);
-        tail.arrange_steps(stops, all, ArrangedSteps(steps: Cons(head: StRun@compiler/ir/tree(value: a.value), tail: done.steps),
-          flipped: a.flipped ++ done.flipped))
-      },
-      StFields(names, vectors, bound) => {
-        let a = bound.arrange_value(stops, all);
-        tail.arrange_steps(stops, all, ArrangedSteps(steps: Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: a.value), tail: done.steps),
-          flipped: a.flipped ++ done.flipped))
+fn invert_compares(self: Vec[Step@compiler/ir/tree], names: List[string]) -> Vec[Step@compiler/ir/tree] {
+  self.map(|step| match step {
+    StLet(name, made, bound) => if names.contains(name) {
+      match bound.kind {
+        VCompare(op, compared, left, right) => StLet@compiler/ir/tree(name: name, made: made,
+          value: Value@compiler/ir/tree(at: bound.at, kind: VCompare@compiler/ir/tree(op: op.invert(), compared: compared, left: left, right: right))),
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..)
+          | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VBlock(_)
+          | VGet(..) | VRegion(..) | VSwitch(..) => step
       }
-    }
-  }
-}
-
-fn invert_compares(self: List[Step@compiler/ir/tree], names: List[string]) -> List[Step@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: match head {
-      StLet(name, made, bound) => if names.contains(name) {
-        match bound.kind {
-          VCompare(op, compared, left, right) => StLet@compiler/ir/tree(name: name, made: made,
-            value: Value@compiler/ir/tree(at: bound.at, kind: VCompare@compiler/ir/tree(op: op.invert(), compared: compared, left: left, right: right))),
-          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..)
-            | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VBlock(_)
-            | VGet(..) | VRegion(..) | VSwitch(..) => head
-        }
-      } else { head },
-      StRun(_) | StFields(..) => head
-    }, tail: tail.invert_compares(names))
-  }
+    } else { step },
+    StRun(_) | StFields(..) => step
+  })
 }
 
 fn arrange_term(self: Term@compiler/ir/tree, stops: OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
-  let s = self.steps.arrange_steps(stops, self.steps, ArrangedSteps(steps: [], flipped: []));
+  let mut flipped: List[string] = [];
+  let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+  for step in self.steps {
+    let a = step.value_in().arrange_value(stops, self.steps);
+    steps = steps.push(match step {
+      StLet(name, made, _) => StLet@compiler/ir/tree(name: name, made: made, value: a.value),
+      StRun(_) => StRun@compiler/ir/tree(value: a.value),
+      StFields(names, vectors, _) => StFields@compiler/ir/tree(names: names, vectors: vectors, value: a.value)
+    });
+    flipped = a.flipped ++ flipped;
+  }
   let r = self.result.arrange_value(stops, self.steps);
-  let flipped = s.flipped ++ r.flipped;
-  Term@compiler/ir/tree(steps: if flipped == [] { s.steps } else { s.steps.invert_compares(flipped) }, result: r.value)
+  let all = flipped ++ r.flipped;
+  Term@compiler/ir/tree(steps: if all == [] { steps } else { steps.invert_compares(all) }, result: r.value)
 }
 
 fn arrange_funcs(self: List[IrFunc@compiler/ir/tree], stops: OrderedMap@std/collections/ordered_map[string, bool]) -> List[IrFunc@compiler/ir/tree] {

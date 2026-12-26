@@ -139,6 +139,8 @@ impl KnownPut for IrArm@compiler/ir/tree {}
 
 impl[T: KnownPut] KnownPut for List[T] {}
 
+impl[T: KnownPut] KnownPut for Vec[T] {}
+
 impl KnownPut for Atom@compiler/ir/tree {
   fn put_in(self: Atom@compiler/ir/tree, k: KnownNumbers) -> Atom@compiler/ir/tree {
     match self.kind {
@@ -164,7 +166,32 @@ impl KnownPut for Value@compiler/ir/tree {
 }
 
 impl KnownPut for Term@compiler/ir/tree {
-  fn put_in(self: Term@compiler/ir/tree, k: KnownNumbers) -> Term@compiler/ir/tree { self.steps.put_in_steps(k, [], self.result) }
+  fn put_in(self: Term@compiler/ir/tree, k: KnownNumbers) -> Term@compiler/ir/tree {
+    let mut known = k;
+    let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+    for step in self.steps {
+      match step {
+        StLet(name, made, bound) => {
+          let v = bound.put_in(known);
+          match if known.once.is_set@compiler/ir/tree(name) { known.number_made(v) } else { None() } {
+            Some(number) => { known.numbers = known.numbers.with_entry(name, number); },
+            None() => {
+              steps = steps.push(StLet@compiler/ir/tree(name: name, made: made, value: v));
+              known = known.find_float(name, v);
+            }
+          }
+        },
+        StRun(ran) => { steps = steps.push(StRun@compiler/ir/tree(value: ran.put_in(known))); },
+        StFields(names, vectors, bound) => { steps = steps.push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.put_in(known))); }
+      }
+    }
+    let last = known;
+    let whole = Term@compiler/ir/tree(steps: steps, result: self.result.put_in(last));
+    if not whole.steps.any(|s| s.binds_float_of(last)) { whole } else {
+      let read = whole.names_read_in(empty_ordered_map@std/collections/ordered_map());
+      let mut updated = whole; updated.steps = whole.steps.filter(|s| not s.is_unread_float(last, read)); updated
+    }
+  }
 }
 
 fn binds_float_of(self: Step@compiler/ir/tree, k: KnownNumbers) -> bool {
@@ -178,30 +205,6 @@ fn is_unread_float(self: Step@compiler/ir/tree, k: KnownNumbers, read: OrderedMa
   match self {
     StLet(name, _, _) => k.floats.value_of(name) != None() and not read.contains(name),
     StRun(_) | StFields(..) => false
-  }
-}
-
-fn put_in_steps(self: List[Step@compiler/ir/tree], k: KnownNumbers, done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree)
-  -> Term@compiler/ir/tree {
-  match self {
-    Nil() => {
-      let whole = Term@compiler/ir/tree(steps: done.reverse(), result: result.put_in(k));
-      if not whole.steps.any(|s| s.binds_float_of(k)) { whole } else {
-        let read = whole.names_read_in(empty_ordered_map@std/collections/ordered_map());
-        let mut updated = whole; updated.steps = whole.steps.filter(|s| not s.is_unread_float(k, read)); updated
-      }
-    },
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) => {
-        let v = bound.put_in(k);
-        match if k.once.is_set@compiler/ir/tree(name) { k.number_made(v) } else { None() } {
-          Some(number) => tail.put_in_steps({ let mut updated = k; updated.numbers = k.numbers.with_entry(name, number); updated }, done, result),
-          None() => tail.put_in_steps(k.find_float(name, v), Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: v), tail: done), result)
-        }
-      },
-      StRun(ran) => tail.put_in_steps(k, Cons(head: StRun@compiler/ir/tree(value: ran.put_in(k)), tail: done), result),
-      StFields(names, vectors, bound) => tail.put_in_steps(k, Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.put_in(k)), tail: done), result)
-    }
   }
 }
 

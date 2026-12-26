@@ -66,49 +66,47 @@ fn operands_take_part(self: Sharing, work: ValueKind@compiler/ir/tree, renames: 
   }
 }
 
-fn shares_in_steps(self: List[Step@compiler/ir/tree], s: Sharing, renames: OrderedMap@std/collections/ordered_map[string, string], result: Value@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, string] {
-  match self {
-    Nil() => result.fold_parts[Term@compiler/ir/tree](renames, |found_renames, t| t.shares(s, found_renames)),
-    Cons(head, tail) => match head {
-      StLet(name, _, bound) => {
-        let inner = bound.fold_parts[Term@compiler/ir/tree](renames, |found_renames, t| t.shares(s, found_renames));
-        match bound.kind.work_key(inner) {
-          Some(key) =>
-            if not s.takes_part(name) or not s.operands_take_part(bound.kind, inner) { tail.shares_in_steps(s, inner, result) }
-            else {
-              match s.seen.value_of(key) {
-                Some(earlier) => tail.shares_in_steps(s, inner.with_entry(name, earlier), result),
-                None() => tail.shares_in_steps({ let mut updated = s; updated.seen = s.seen.with_entry(key, name); updated }, inner, result)
-              }
-            },
-          None() => tail.shares_in_steps(s, inner, result)
-        }
+fn shares(self: Term@compiler/ir/tree, s: Sharing, renames: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {
+  let mut sharing = s;
+  let mut known = renames;
+  for step in self.steps {
+    let bound = step.value_in();
+    known = bound.shares_inside(sharing, known);
+    match step {
+      StLet(name, _, _) => match bound.kind.work_key(known) {
+        Some(key) => {
+          if sharing.takes_part(name) and sharing.operands_take_part(bound.kind, known) {
+            match sharing.seen.value_of(key) {
+              Some(earlier) => { known = known.with_entry(name, earlier); },
+              None() => { sharing.seen = sharing.seen.with_entry(key, name); }
+            }
+          }
+        },
+        None() => {}
       },
-      StRun(ran) => tail.shares_in_steps(s, ran.fold_parts[Term@compiler/ir/tree](renames, |found_renames, t| t.shares(s, found_renames)), result),
-      StFields(_, _, bound) => tail.shares_in_steps(s, bound.fold_parts[Term@compiler/ir/tree](renames, |found_renames, t| t.shares(s, found_renames)), result)
+      StRun(_) | StFields(..) => {}
     }
   }
+  self.result.shares_inside(sharing, known)
 }
 
-fn shares(self: Term@compiler/ir/tree, s: Sharing, renames: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {
-  self.steps.shares_in_steps(s, renames, self.result)
+fn shares_inside(self: Value@compiler/ir/tree, s: Sharing, renames: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {
+  self.fold_parts[Term@compiler/ir/tree](renames, |known, t| t.shares(s, known))
 }
 
 record Renaming { renames: OrderedMap@std/collections/ordered_map[string, string], targets: OrderedMap@std/collections/ordered_map[string, bool] }
 
-fn kept_steps(self: List[Step@compiler/ir/tree], r: Renaming) -> List[Step@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) =>
-        if r.renames.contains(name) { tail.kept_steps(r) }
-        else {
-          Cons(head: StLet@compiler/ir/tree(name: name, made: made and not r.targets.is_set@compiler/ir/tree(name), value: bound.rename_shared(r)),
-            tail: tail.kept_steps(r))
-        },
-      StRun(_) | StFields(..) => Cons(head: head.rename_shared(r), tail: tail.kept_steps(r))
+fn kept_steps(self: Vec[Step@compiler/ir/tree], r: Renaming) -> Vec[Step@compiler/ir/tree] {
+  let mut kept: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.len());
+  for step in self {
+    match step {
+      StLet(name, made, bound) => {
+        if not r.renames.contains(name) { kept = kept.push(StLet@compiler/ir/tree(name: name, made: made and not r.targets.is_set@compiler/ir/tree(name), value: bound.rename_shared(r))); }
+      },
+      StRun(_) | StFields(..) => { kept = kept.push(step.rename_shared(r)); }
     }
   }
+  kept
 }
 
 trait SharedRenamed {
@@ -128,6 +126,8 @@ impl SharedRenamed for Step@compiler/ir/tree {}
 impl SharedRenamed for IrArm@compiler/ir/tree {}
 
 impl[T: SharedRenamed] SharedRenamed for List[T] {}
+
+impl[T: SharedRenamed] SharedRenamed for Vec[T] {}
 
 impl SharedRenamed for Atom@compiler/ir/tree {
   fn rename_shared(self: Atom@compiler/ir/tree, r: Renaming) -> Atom@compiler/ir/tree { self.rename_atom(r.renames) }
@@ -163,9 +163,9 @@ test share_common_values_binds_a_repeated_value_once {
   let repeated = [StLet@compiler/ir/tree(name: "a", made: true, value: less), StLet@compiler/ir/tree(name: "b", made: true, value: less)];
   let rebound = Cons(head: StLet@compiler/ir/tree(name: "n", made: false, value: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: one))), tail: repeated);
   let func: fn(string, List[Step@compiler/ir/tree]) -> IrFunc@compiler/ir/tree = |name, steps|
-    IrFunc@compiler/ir/tree(name: name, params: ["n"], param_ymm: [false], ret_ymm: false, ret_places: [], body: Term@compiler/ir/tree(steps: steps, result: sum));
+    IrFunc@compiler/ir/tree(name: name, params: ["n"], param_ymm: [false], ret_ymm: false, ret_places: [], body: Term@compiler/ir/tree(steps: steps.to_vec(), result: sum));
   let empty_shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map());
   let prog = ir_program_of@compiler/ir/tree(empty_shapes, [func("once", repeated), func("rebound", rebound)], "once", empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash());
-  let once = { let mut updated = func("once", []); updated.body = Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: "a", made: false, value: less)], result: twice_sum); updated };
+  let once = { let mut updated = func("once", []); updated.body = Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: "a", made: false, value: less)].to_vec(), result: twice_sum); updated };
   prog.share_common_values().program_funcs() == [once, func("rebound", rebound)]
 }

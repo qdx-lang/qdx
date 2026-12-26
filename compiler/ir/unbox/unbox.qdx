@@ -85,36 +85,36 @@ impl Flattened for IrArm@compiler/ir/tree {}
 
 impl[T: Flattened] Flattened for List[T] {}
 
+impl[T: Flattened] Flattened for Vec[T] {}
+
 impl Flattened for Term@compiler/ir/tree {
   fn flatten(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree using (unbox_next) {
-    self.steps.flatten_steps([], self.result).splice_record_block()
-  }
-}
-
-fn flatten_steps(self: List[Step@compiler/ir/tree], done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Term@compiler/ir/tree {
-  match self {
-    Nil() => Term@compiler/ir/tree(steps: done.reverse(), result: result.flatten()),
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) => {
-        let v = bound.flatten();
-        match v.read_at_join(name, tail, result) {
-          Some(read) => Term@compiler/ir/tree(steps: done.reverse(), result: read),
-          None() => match v.block_body() {
-            Some(body) => if body.makes_record() {
-              tail.flatten_steps(body.splice_let(name, made, flat_mark ++ fresh_unbox_id().to_text(), done), result)
-            } else {
-              tail.flatten_steps(Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: v), tail: done), result)
-            },
-            None() =>
-              tail.flatten_steps(Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: v), tail: done), result)
+    let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+    let mut given: Option[Value@compiler/ir/tree] = None();
+    for i in 0..self.steps.len() {
+      match self.steps.at(i) {
+        StLet(name, made, bound) => {
+          let v = bound.flatten();
+          given = v.read_at_join(name, i + 1 == self.steps.len(), self.result);
+          if given == None() {
+            match v.block_body() {
+              Some(body) => {
+                steps = if body.makes_record() { body.splice_let(name, made, flat_mark ++ fresh_unbox_id().to_text(), steps) }
+                  else { steps.push(StLet@compiler/ir/tree(name: name, made: made, value: v)) };
+              },
+              None() => { steps = steps.push(StLet@compiler/ir/tree(name: name, made: made, value: v)); }
+            }
           }
-        }
-      },
-      StRun(ran) =>
-        tail.flatten_steps(Cons(head: StRun@compiler/ir/tree(value: ran.flatten()), tail: done), result),
-      StFields(names, vectors, bound) =>
-        tail.flatten_steps(Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.flatten()), tail: done), result)
+        },
+        StRun(ran) => { steps = steps.push(StRun@compiler/ir/tree(value: ran.flatten())); },
+        StFields(names, vectors, bound) => { steps = steps.push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.flatten())); }
+      }
     }
+    let result = match given {
+      Some(read) => read,
+      None() => self.result.flatten()
+    };
+    Term@compiler/ir/tree(steps: steps, result: result).splice_record_block()
   }
 }
 
@@ -125,10 +125,9 @@ fn splice_record_block(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree usi
   }
 }
 
-fn read_at_join(self: Value@compiler/ir/tree, name: string, later: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Option[Value@compiler/ir/tree] {
-  match later {
-    Cons(..) => None(),
-    Nil() => match result.kind {
+fn read_at_join(self: Value@compiler/ir/tree, name: string, is_last: bool, result: Value@compiler/ir/tree) -> Option[Value@compiler/ir/tree] {
+  if not is_last { None() } else {
+    match result.kind {
       VGet(target, index, place) => match target.kind {
         AVar(read) => if place.stored.is_vector() or read != name { None() } else { self.read_in_branches(index) },
         AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
@@ -181,7 +180,7 @@ fn read_in_branches(self: Value@compiler/ir/tree, index: i64) -> Option[Value@co
 fn read_in_branches(self: Term@compiler/ir/tree, index: i64) -> Option[Term@compiler/ir/tree] {
   match self.result.record_fields() {
     Some(fields) => match fields.at_slot(index) {
-      Some(field) => Some(value: Term@compiler/ir/tree(steps: self.steps.kept_in_order(fields),
+      Some(field) => Some(value: Term@compiler/ir/tree(steps: self.steps.to_list().kept_in_order(fields).to_vec(),
         result: Value@compiler/ir/tree(at: self.result.at, kind: VAtom@compiler/ir/tree(a: field)))),
       None() => None()
     },
@@ -293,6 +292,8 @@ impl UnboxSites for ValueKind@compiler/ir/tree {}
 
 impl[T: UnboxSites] UnboxSites for List[T] {}
 
+impl[T: UnboxSites] UnboxSites for Vec[T] {}
+
 impl UnboxSites for IrArm@compiler/ir/tree {
   fn unbox_sites(self: IrArm@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
     self.body.unbox_sites(env.without_names_known(self.bound_names()), s)
@@ -313,7 +314,7 @@ impl UnboxSites for Value@compiler/ir/tree {
 }
 
 impl UnboxSites for Term@compiler/ir/tree {
-  fn unbox_sites(self: Term@compiler/ir/tree, env: List[Known], s: Scan) -> Scan { self.steps.steps_sites(env, s, self.result) }
+  fn unbox_sites(self: Term@compiler/ir/tree, env: List[Known], s: Scan) -> Scan { self.steps.to_list().steps_sites(env, s, self.result) }
 }
 
 fn steps_sites(self: List[Step@compiler/ir/tree], env: List[Known], s: Scan, result: Value@compiler/ir/tree) -> Scan {
@@ -624,8 +625,8 @@ fn rewritten_steps(self: Rewriting, steps: List[Step@compiler/ir/tree], env: Lis
 
 fn rewritten_term(self: Rewriting, t: Term@compiler/ir/tree, env: List[Known]) -> Term@compiler/ir/tree {
   with mut unbox_done = [] {
-    let r = self.rewritten_steps(t.steps, env, t.result);
-    Term@compiler/ir/tree(steps: unbox_done.reverse(), result: r)
+    let r = self.rewritten_steps(t.steps.to_list(), env, t.result);
+    Term@compiler/ir/tree(steps: unbox_done.reverse().to_vec(), result: r)
   }
 }
 
@@ -669,6 +670,8 @@ impl UnreadDropped for IrArm@compiler/ir/tree {}
 
 impl[T: UnreadDropped] UnreadDropped for List[T] {}
 
+impl[T: UnreadDropped] UnreadDropped for Vec[T] {}
+
 impl UnreadDropped for Atom@compiler/ir/tree {
   fn drop_unread(self: Atom@compiler/ir/tree, read_later: OrderedMap@std/collections/ordered_map[string, bool])
     -> Part[Atom@compiler/ir/tree, OrderedMap@std/collections/ordered_map[string, bool]] using (unbox_dropped_reads) {
@@ -680,8 +683,8 @@ impl UnreadDropped for Term@compiler/ir/tree {
   fn drop_unread(self: Term@compiler/ir/tree, read_later: OrderedMap@std/collections/ordered_map[string, bool])
     -> Part[Term@compiler/ir/tree, OrderedMap@std/collections/ordered_map[string, bool]] using (unbox_dropped_reads) {
     let result = self.result.drop_unread(read_later);
-    let steps = self.steps.reverse().read_steps_kept(result.state, []);
-    Part(value: Term@compiler/ir/tree(steps: steps.value, result: result.value), state: steps.state)
+    let steps = self.steps.to_list().reverse().read_steps_kept(result.state, []);
+    Part(value: Term@compiler/ir/tree(steps: steps.value.to_vec(), result: result.value), state: steps.state)
   }
 }
 
