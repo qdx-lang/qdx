@@ -1,6 +1,6 @@
 # Stored closures that work for every type (`G1`)
 
-Status: approved, 24 December 2026. `trait C` as a parameter is built and documented in `docs/content/language/generics.md` and `docs/content/language/functions.md`, and `std/reflect` is built on it. What is left is how such a closure is stored once `O1` is built. Today a stored one is a union with a `match`.
+Status: approved, 24 December 2026. `trait C` as a parameter is built and documented in `docs/content/reference/language/generics.md` and `docs/content/reference/language/functions.md`, and `std/reflect` is built on it. What is left is how such a closure is stored once `O1` is built. Today a stored one is a union with a `match`.
 
 ## Storing such a closure
 

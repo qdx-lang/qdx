@@ -1,6 +1,6 @@
 ---
 title: Chosen numbers
-weight: 6
+weight: 8
 ---
 
 Most numbers in the source are facts: instruction encodings, system call numbers, the layout of an ELF file or a kernel structure, the constants of SHA-256 and BLAKE3. A few are choices, where another value would also work and the code does not say why this one. Each such number is listed here with the reason for its value, or with "no reason recorded" when there is none yet, and with what would make it worth changing. A number derived from something else is listed when the derivation is not obvious from its name. A new chosen number adds a row.

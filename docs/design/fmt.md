@@ -53,7 +53,7 @@ qdx fmt --check [<path>...]   # exit 0 if formatted, exit 1 listing unformatted 
 qdx fmt --stdin               # read source from stdin, write formatted source to stdout (editors)
 ```
 
-Exit status follows `docs/content/tools/commands.md`: `0` on success, `1` on syntax error or `--check` mismatch, `2` on invalid command-line usage.
+Exit status follows `docs/content/reference/commands.md`: `0` on success, `1` on syntax error or `--check` mismatch, `2` on invalid command-line usage.
 
 ## Phased Implementation Plan
 

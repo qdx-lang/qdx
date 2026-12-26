@@ -1,6 +1,6 @@
 # Libraries from GitHub (`M2`)
 
-Status: open, revised 26 December 2026. The module system and libraries from local paths (`M1`) are built and documented in `docs/content/language/modules.md` and `docs/content/tools/commands.md`. What remains is libraries fetched from GitHub. `manifest.md` changes where a project names them.
+Status: open, revised 26 December 2026. The module system and libraries from local paths (`M1`) are built and documented in `docs/content/reference/language/modules.md` and `docs/content/reference/commands.md`. What remains is libraries fetched from GitHub. `manifest.md` changes where a project names them.
 
 ## The source
 

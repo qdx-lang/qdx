@@ -1,6 +1,6 @@
 ---
 title: Bootstrapping
-weight: 3
+weight: 2
 ---
 
 The compiler is written in qdx, so compiling it needs a compiler. The repository carries one, already built, as `bootstrap/qdx`. It is the only file in the repository that is not source.

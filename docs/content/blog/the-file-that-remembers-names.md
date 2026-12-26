@@ -85,7 +85,7 @@ Each byte says how many are left until the next record. Even the emptiness gives
 
 For many years the format had no public description. There was a library from Microsoft to read it, and people worked out the rest by staring at files. Then Microsoft put its source online, to help other compilers, with a sentence we like. It says that source code is the ultimate documentation. The LLVM project turned a lot of it into real pages.
 
-That is why qdx can [write such a file]({{< relref "/tools/commands" >}}) itself, on any machine it runs on. It greets you, it has the dates, and it counts in twelves.
+That is why qdx can [write such a file]({{< relref "/reference/commands" >}}) itself, on any machine it runs on. It greets you, it has the dates, and it counts in twelves.
 
 You could call all this clutter. We think it is closer to the rings of a tree. Each odd number was a good reason once, and somebody still depends on it. The [program itself]({{< relref "/blog/inside-an-executable" >}}) has rings of its own.
 

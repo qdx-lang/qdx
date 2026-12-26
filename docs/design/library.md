@@ -1,6 +1,6 @@
 # `Vec` in place of the linked list (`S1`)
 
-Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the hash `Map` are built and documented in `docs/content/library/` and `docs/content/internals/`. What `compiler/` builds for itself is a `Vec`, and the walks through its other lists use `fold`, `map`, `filter`, `any` and `all`. What is left is below. The collections themselves are in `collections.md`.
+Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the hash `Map` are built and documented in `docs/content/reference/library/` and `docs/content/internals/`. What `compiler/` builds for itself is a `Vec`, and the walks through its other lists use `fold`, `map`, `filter`, `any` and `all`. What is left is below. The collections themselves are in `collections.md`.
 
 ## The two types
 

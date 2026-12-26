@@ -1,6 +1,6 @@
 # Performance
 
-Status: active roadmap (revised 11 December 2026). Completed passes are documented in `docs/content/internals/generated-code.md`, benchmark commands in `docs/content/tools/commands.md`, and current numbers in `docs/bench/`.
+Status: active roadmap (revised 11 December 2026). Completed passes are documented in `docs/content/internals/generated-code.md`, benchmark commands in `docs/content/reference/commands.md`, and current numbers in `docs/bench/`.
 
 ## Requirements
 

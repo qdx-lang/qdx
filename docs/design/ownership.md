@@ -20,7 +20,7 @@ Runtime speed is the goal. Where a choice trades the speed of the program agains
 - **Complete from the start.** The rules for memory are hard to change once `std` is written on them, so they are settled before it is.
 - **Strict first.** Where a rule is in doubt the stricter one is taken. Allowing more later breaks no program, and forbidding something later does.
 - **While a value is changing, only one can see it.** There is no `Cell` and no `RefCell`, and graphs use indexes into a `Vec`.
-- **A region never changes what a program computes.** Removing one changes only its speed and peak memory, as `docs/content/language/regions.md` says today.
+- **A region never changes what a program computes.** Removing one changes only its speed and peak memory, as `docs/content/reference/language/regions.md` says today.
 - **No hidden heap use.** A value of a fixed size is not on the heap, whatever its size. What can vary in size is, which means `string`, `bytes`, `Vec` and `Map`. `box`, `rc` and `arc` are on the heap because the writer asked. Text written in the source is part of the program and needs no heap.
 - **No GC, no per-object headers, no hidden copies.** Every value is freed deterministically, layouts stay header-free, and a copy that allocates is always written.
 
@@ -153,7 +153,7 @@ Sub-ranges are borrowed without copying:
 - **`&'a string` and `&'a bytes`** are two-word borrowed slices `(ptr, len)` pointing into static data or an owned heap buffer. Text keeps one type (`string` / `&string`, never a separate `str`), `s.slice(start, end)` on `&'a string` and `b.slice(start, end)` on `&'a bytes` return a borrowed slice with no allocation (checking UTF-8 boundaries for `string`), and every `std` reader (`parse`, `hash`, `encoding/binary`, `json`, `f32x8_le_at`) takes `&string` or `&bytes` so it works on both whole values and sub-slices. Turning a borrowed slice into an owned value uses `.clone()`.
 - **`&'a [T]` and `&'a mut [T]`** are two-word borrowed slices `(ptr, len)` of contiguous elements in a `Vec[T]`. `&'a Vec[T]` borrows as `&'a [T]` and `&'a mut Vec[T]` as `&'a mut [T]`, with `slice(start, end)` for sub-ranges and `split_at_mut(mid)` returning `(&'a mut [T], &'a mut [T])` so two disjoint parts of one `Vec` can be mutated side by side. `&'a [T]` is `copy` (two words); `&'a mut [T]` follows the exclusivity rules of `&mut`.
 
-`&mut` parameters and field assignment (`p.x = v`, `p.a.b = v`) on any `let mut`, `ambient mut` or `&mut` parameter are built, as `docs/content/language/functions.md` and `docs/content/language/records.md` describe. What remains for `O1` is returning a `&mut`, its lifetimes and exclusivity across statements.
+`&mut` parameters and field assignment (`p.x = v`, `p.a.b = v`) on any `let mut`, `ambient mut` or `&mut` parameter are built, as `docs/content/reference/language/functions.md` and `docs/content/reference/language/records.md` describe. What remains for `O1` is returning a `&mut`, its lifetimes and exclusivity across statements.
 
 ## Lifetimes
 

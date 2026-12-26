@@ -1,6 +1,6 @@
 # Tests (`T3`, `T4`)
 
-Status: open. Tests, their reports, `qdx test`, cached results, mutation runs and static coverage are built and documented in `docs/content/language/tests.md`, `docs/content/library/testing.md`, `docs/content/tools/commands.md` and `docs/content/internals/`, with the reasons in `docs/content/internals/reasons.md`. What is left is cases for every project, and generated inputs.
+Status: open. Tests, their reports, `qdx test`, cached results, mutation runs and static coverage are built and documented in `docs/content/reference/language/tests.md`, `docs/content/reference/library/testing.md`, `docs/content/reference/commands.md` and `docs/content/internals/`, with the reasons in `docs/content/internals/reasons.md`. What is left is cases for every project, and generated inputs.
 
 ## Unit tests and cases (`T4`)
 

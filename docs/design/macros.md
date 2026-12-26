@@ -1,6 +1,6 @@
 # Macros, what is left (`K2`)
 
-Status: 26 December 2026. Macros are built and documented in `docs/content/language/macros.md` and `docs/content/internals/compiler.md`, with the reasons in `docs/content/internals/reasons.md`. Left are the modes that come with ownership, and reading code, which waits until something needs it.
+Status: 26 December 2026. Macros are built and documented in `docs/content/reference/language/macros.md` and `docs/content/internals/compiler.md`, with the reasons in `docs/content/internals/reasons.md`. Left are the modes that come with ownership, and reading code, which waits until something needs it.
 
 ## With ownership
 

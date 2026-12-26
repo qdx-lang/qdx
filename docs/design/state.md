@@ -1,6 +1,6 @@
 # Constants, statics and ambients (`C4`)
 
-Status: decided 24 December 2026. `const` and plain `static` with `#[keep]` are built and documented in `docs/content/language/functions.md`. `static mut` and what replaces ambients are not.
+Status: decided 24 December 2026. `const` and plain `static` with `#[keep]` are built and documented in `docs/content/reference/language/functions.md`. `static mut` and what replaces ambients are not.
 
 ## `static mut`
 

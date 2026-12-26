@@ -1,6 +1,6 @@
 # Reflection over declarations (`R2`)
 
-Status: deferred, since no planned work needs it. Traits, `impl`, constraints, default bodies, macros that go through fields, shape functions and notes are built and documented in `docs/content/language/generics.md` and `docs/content/language/macros.md`, and `CommandLine` in `std/cli`, built on notes and macros, in `docs/content/library/io.md`. What is left is seeing declarations, not only the fields of values. Like notes and refusals, it is a general primitive, so every library gets it and the compiler learns nothing about tests or command lines.
+Status: deferred, since no planned work needs it. Traits, `impl`, constraints, default bodies, macros that go through fields, shape functions and notes are built and documented in `docs/content/reference/language/generics.md` and `docs/content/reference/language/macros.md`, and `CommandLine` in `std/cli`, built on notes and macros, in `docs/content/reference/library/io.md`. What is left is seeing declarations, not only the fields of values. Like notes and refusals, it is a general primitive, so every library gets it and the compiler learns nothing about tests or command lines.
 
 ## Requirements
 

@@ -1,6 +1,6 @@
 # Fuzzing, what is left (`T5`)
 
-Status: 26 December 2026. The engine `std/test/fuzz` is built and documented in `docs/content/library/testing.md`, and the compiler's fuzzer in `docs/content/project/building.md`. The rest is a draft. It is also the base of `T3` in `testing.md`.
+Status: 26 December 2026. The engine `std/test/fuzz` is built and documented in `docs/content/reference/library/testing.md`, and the compiler's fuzzer in `docs/content/internals/building.md`. The rest is a draft. It is also the base of `T3` in `testing.md`.
 
 ## Where fuzzers live
 

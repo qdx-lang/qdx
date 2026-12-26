@@ -1,9 +1,9 @@
 ---
 title: Mathematical functions
-weight: 7
+weight: 6
 ---
 
-How `std/math` calculates, how numbers become text and back, and how both were checked. [Floats]({{< relref "/library/bytes#floats" >}}) lists the functions, and [the reasons]({{< relref "/internals/reasons" >}}) say why each gives the nearest float.
+How `std/math` calculates, how numbers become text and back, and how both were checked. [Floats]({{< relref "/reference/library/numbers#floats" >}}) lists the functions, and [the reasons]({{< relref "/internals/reasons" >}}) say why each gives the nearest float.
 
 ## The method
 

@@ -1,6 +1,6 @@
 # Project Manifest, Module Roots and Reproducible Builds
 
-Status: step 1 of the order of work is built, 14 December 2026, and documented in `docs/content/library/json.md`. The rest is a draft. It removes the duality between workspace directories and `build/libs/`, introduces a mandatory `qdx.json` manifest with a `src/` source root, and closes the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself.
+Status: step 1 of the order of work is built, 14 December 2026, and documented in `docs/content/reference/library/json.md`. The rest is a draft. It removes the duality between workspace directories and `build/libs/`, introduces a mandatory `qdx.json` manifest with a `src/` source root, and closes the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself.
 
 ## Requirements
 

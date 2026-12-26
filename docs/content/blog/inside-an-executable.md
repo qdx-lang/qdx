@@ -128,6 +128,6 @@ So for qdx, supporting Windows can't mean only that the code runs. A program sho
 
 In many languages the Windows part is a job for a second tool, called a resource compiler, and a third one, the linker, puts its result in the file. That is history and not a law. The format is a table, and a compiler that writes the file itself can write that table too.
 
-That is how we like to build qdx. The compiler writes the whole file, from the first letter to the last icon. So a program can [declare its icon]({{< relref "/language/programs" >}}) in its own source, like any other constant, and a broken icon file is a mistake the compiler can point at, even on a Linux machine.
+That is how we like to build qdx. The compiler writes the whole file, from the first letter to the last icon. So a program can [declare its icon]({{< relref "/reference/language/programs" >}}) in its own source, like any other constant, and a broken icon file is a mistake the compiler can point at, even on a Linux machine.
 
 It also keeps us honest. When you write every byte yourself, you have to know why it is there. Some are there because of a page, some because of an old disk, and two of them because of a man called Mark.
