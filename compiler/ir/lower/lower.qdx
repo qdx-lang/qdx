@@ -263,27 +263,20 @@ fn list_cases(self: Shapes@compiler/check/checked, of: Ty@compiler/source) -> Un
 }
 
 fn lower_cases(self: List[CaseMatch@compiler/check/checked], shapes: Shapes@compiler/check/checked,
-  declared: UnionCases) -> List[IrCase@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let block = shapes.case_block(declared.cases, declared.numbered, head.case_index);
-      Cons(head: IrCase@compiler/ir/tree(case_index: block.number, form: block.form, binders: head.binders,
-        places: block.layout.places()), tail: tail.lower_cases(shapes, declared))
-    }
+  declared: UnionCases) -> Vec[IrCase@compiler/ir/tree] {
+  let mut cases: Vec[IrCase@compiler/ir/tree] = empty_vec();
+  for c in self {
+    let block = shapes.case_block(declared.cases, declared.numbered, c.case_index);
+    cases = cases.push(IrCase@compiler/ir/tree(case_index: block.number, form: block.form, binders: c.binders, places: block.layout.places()));
   }
+  cases
 }
 
 fn lower_arms(self: List[Arm@compiler/check/checked], env: LowerEnv, declared: UnionCases,
-  wrap_ok: Option[TryShape@compiler/check/checked]) -> List[IrArm@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let body = head.body.lower_expr_term(env, wrap_ok);
-      Cons(head: IrArm@compiler/ir/tree(cases: head.cases.lower_cases(env.shapes, declared), body: body),
-        tail: tail.lower_arms(env, declared, wrap_ok))
-    }
-  }
+  wrap_ok: Option[TryShape@compiler/check/checked]) -> Vec[IrArm@compiler/ir/tree] {
+  let mut arms: Vec[IrArm@compiler/ir/tree] = empty_vec();
+  for arm in self { arms = arms.push(IrArm@compiler/ir/tree(cases: arm.cases.lower_cases(env.shapes, declared), body: arm.body.lower_expr_term(env, wrap_ok))); }
+  arms
 }
 
 fn number_offset(self: FieldPlace@compiler/check/checked) -> Option[i64] {
@@ -295,7 +288,7 @@ fn number_offset(self: FieldPlace@compiler/check/checked) -> Option[i64] {
   }
 }
 
-fn switch_on(self: Term@compiler/ir/tree, name: string) -> Option[List[IrArm@compiler/ir/tree]] {
+fn switch_on(self: Term@compiler/ir/tree, name: string) -> Option[Vec[IrArm@compiler/ir/tree]] {
   if self.steps.len() > 0 { None() } else {
     match self.result.kind {
       VSwitch(scrutinee, arms) => if scrutinee.kind == AVar@compiler/ir/tree(name: name) { Some(value: arms) } else { None() },
@@ -316,30 +309,23 @@ fn move_into(self: IrArm@compiler/ir/tree, offset: i64, binder: string, place: F
   }
 }
 
-fn flatten(self: List[IrArm@compiler/ir/tree]) -> List[IrArm@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let rest = tail.flatten();
-      let inner = match head.cases {
-        Cons(only, others) => match only.binders {
-          Cons(binder, more) => match only.places {
-            Cons(place, _) => if others != [] or more != [] { None() } else {
-              match place.number_offset() {
-                Some(offset) => head.body.switch_on(binder).map(|arms| arms.map(|arm| arm.move_into(offset, binder, place))),
-                None() => None()
-              }
-            },
-            Nil() => None()
-          },
-          Nil() => None()
+fn flatten(self: Vec[IrArm@compiler/ir/tree]) -> Vec[IrArm@compiler/ir/tree] {
+  let mut flat: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(self.len());
+  for arm in self { flat = match arm.arms_inside() { Some(inner) => flat ++ inner, None() => flat.push(arm) }; }
+  flat
+}
+
+fn arms_inside(self: IrArm@compiler/ir/tree) -> Option[Vec[IrArm@compiler/ir/tree]] {
+  if self.cases.len() != 1 { None() } else {
+    match self.cases.at(0).binders {
+      Cons(binder, more) => match self.cases.at(0).places {
+        Cons(place, _) => if more != [] { None() } else {
+          let offset = place.number_offset()?;
+          self.body.switch_on(binder).map(|arms| arms.map(|arm| arm.move_into(offset, binder, place)))
         },
         Nil() => None()
-      };
-      match inner {
-        Some(arms) => arms ++ rest,
-        None() => Cons(head: head, tail: rest)
-      }
+      },
+      Nil() => None()
     }
   }
 }
@@ -674,7 +660,7 @@ fn finish_after(self: Shapes@compiler/check/checked, done: Vec[Step@compiler/ir/
         });
         let cases = [CaseMatch@compiler/check/checked(case_index: went_on, binders: [ok_name]),
           CaseMatch@compiler/check/checked(case_index: left_with_answer, binders: [answer])].lower_cases(self, self.list_cases(left_type));
-        Term@compiler/ir/tree(steps: done, result: Value@compiler/ir/tree(at: at, kind: VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: cases.arms_of([went, left]))))
+        Term@compiler/ir/tree(steps: done, result: Value@compiler/ir/tree(at: at, kind: VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: cases.arms_of([went, left].to_vec()))))
       },
       RsTry(at, scrutinee, ok_name, shape, kept) => {
         let returned = match wrap_ok {
@@ -692,20 +678,16 @@ fn finish_after(self: Shapes@compiler/check/checked, done: Vec[Step@compiler/ir/
         let cases = [CaseMatch@compiler/check/checked(case_index: shape.ok_index, binders: [ok_name]),
           CaseMatch@compiler/check/checked(case_index: shape.err_index, binders: err_binders)].lower_cases(self, self.list_cases(shape.operand_type));
         Term@compiler/ir/tree(steps: done, result: Value@compiler/ir/tree(at: at, kind: VSwitch@compiler/ir/tree(scrutinee: scrutinee,
-          arms: cases.arms_of([ok_res, err_res]))))
+          arms: cases.arms_of([ok_res, err_res].to_vec()))))
       }
     }
   }
 }
 
-fn arms_of(self: List[IrCase@compiler/ir/tree], bodies: List[Term@compiler/ir/tree]) -> List[IrArm@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match bodies {
-      Nil() => panic("an arm of '?' has no body"),
-      Cons(body, later) => Cons(head: IrArm@compiler/ir/tree(cases: [head], body: body), tail: tail.arms_of(later))
-    }
-  }
+fn arms_of(self: Vec[IrCase@compiler/ir/tree], bodies: Vec[Term@compiler/ir/tree]) -> Vec[IrArm@compiler/ir/tree] {
+  let mut arms: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(self.len());
+  for i in 0..self.len() { arms = arms.push(IrArm@compiler/ir/tree(cases: [self.at(i)].to_vec(), body: bodies.at(i))); }
+  arms
 }
 
 fn lower_expr_term(self: Expr@compiler/check/checked, env: LowerEnv,

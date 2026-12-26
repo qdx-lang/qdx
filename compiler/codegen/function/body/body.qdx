@@ -5,8 +5,8 @@ union IntoTarget {
 }
 
 fn emit_arms(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64, tail: bool, from: Subject@compiler/codegen/function/body/fields,
-  arms: List[IrArm@compiler/ir/tree], into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
-  let all = arms.fold([], |cases, arm| arm.cases ++ cases);
+  arms: Vec[IrArm@compiler/ir/tree], into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
+  let all = arms.every_case@compiler/codegen/function/operators();
   let word = from.case_word_of(all);
   if arms.needs_no_choice() { self.arms_chosen(env, depth, tail, from, word, arms, into) }
   else if arms.takes_table@compiler/codegen/function/operators(word.numbers, word.may_mask) {
@@ -19,16 +19,16 @@ fn emit_arms(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/c
 }
 
 fn arms_laid(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64, tail: bool,
-  from: Subject@compiler/codegen/function/body/fields, arms: List[IrArm@compiler/ir/tree], into: IntoTarget) -> LaidCases@compiler/codegen/function/body/fields {
-  match arms {
-    Nil() => LaidCases@compiler/codegen/function/body/fields(code: CEmpty(), entries: []),
-    Cons(head, later) => {
-      let rest = self.arms_laid(env, depth, tail, from, later, into);
-      let own = self.arm_laid(env, depth, tail, from, head, into, later == [], rest.code.size());
-      LaidCases@compiler/codegen/function/body/fields(code: own.code.seq(rest.code),
-        entries: own.entries ++ rest.entries.shift@compiler/codegen/function/body/fields(own.code.size()))
-    }
+  from: Subject@compiler/codegen/function/body/fields, arms: Vec[IrArm@compiler/ir/tree], into: IntoTarget) -> LaidCases@compiler/codegen/function/body/fields {
+  let mut rest = LaidCases@compiler/codegen/function/body/fields(code: CEmpty(), entries: empty_vec());
+  let mut at = arms.len() - 1;
+  while at >= 0 {
+    let own = self.arm_laid(env, depth, tail, from, arms.at(at), into, at + 1 == arms.len(), rest.code.size());
+    rest = LaidCases@compiler/codegen/function/body/fields(code: own.code.seq(rest.code),
+      entries: own.entries ++ rest.entries.shift@compiler/codegen/function/body/fields(own.code.size()));
+    at = at - 1;
   }
+  rest
 }
 
 fn arm_laid(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64, tail: bool,
@@ -36,11 +36,7 @@ fn arm_laid(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/co
   -> LaidCases@compiler/codegen/function/body/fields {
   let after = if last { CEmpty@compiler/x86() } else { self.past@compiler/codegen/function/body/fields(tail, rest_size) };
   if arm.cases.same_layout@compiler/codegen/function/body/fields() {
-    let body = match arm.cases {
-      Nil() => self.emit_common_arm(env, depth, tail, from, [], [], arm.body, into),
-      Cons(c, _) => self.emit_common_arm(env, depth, tail, from, c.binders, c.places, arm.body, into)
-    };
-    LaidCases@compiler/codegen/function/body/fields(code: body.seq(after),
+    LaidCases@compiler/codegen/function/body/fields(code: self.emit_common_arm(env, depth, tail, from, arm, into).seq(after),
       entries: arm.cases.map(|c| TableEntryAt@compiler/codegen/function/body/fields(numbers: c.numbers_in@compiler/codegen/function/operators(), at: 0)))
   } else {
     let canonical = arm.bound_names();
@@ -51,62 +47,46 @@ fn arm_laid(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/co
   }
 }
 
-fn needs_no_choice(self: List[IrArm@compiler/ir/tree]) -> bool {
-  match self {
-    Nil() => true,
-    Cons(head, later) => match later {
-      Nil() => head.cases.same_layout@compiler/codegen/function/body/fields(),
-      Cons(..) => false
-    }
-  }
+fn needs_no_choice(self: Vec[IrArm@compiler/ir/tree]) -> bool {
+  self.is_empty() or (self.len() == 1 and self.at(0).cases.same_layout@compiler/codegen/function/body/fields())
 }
 
 fn arms_chosen(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64, tail: bool, from: Subject@compiler/codegen/function/body/fields,
-  word: CaseWord@compiler/codegen/function/body/fields, arms: List[IrArm@compiler/ir/tree], into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
-  match arms {
-    Nil() => CEmpty(),
-    Cons(head, later) => if head.cases.same_layout@compiler/codegen/function/body/fields() {
-      let arm_body = match head.cases {
-        Nil() => self.emit_common_arm(env, depth, tail, from, [], [], head.body, into),
-        Cons(c, _) => self.emit_common_arm(env, depth, tail, from, c.binders, c.places, head.body, into)
-      };
-      match later {
-        Nil() => arm_body,
-        Cons(..) => {
-          let later_code = self.arms_chosen(env, depth, tail, from, word, later, into);
-          let arm_code = arm_body.seq(self.past@compiler/codegen/function/body/fields(tail, later_code.size()));
-          word.arm_chosen(head.cases, arm_code.size()).seq3(arm_code, later_code)
-        }
+  word: CaseWord@compiler/codegen/function/body/fields, arms: Vec[IrArm@compiler/ir/tree], into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
+  let mut later: Code@compiler/x86[Destination@compiler/destination] = CEmpty();
+  let mut at = arms.len() - 1;
+  while at >= 0 {
+    let arm = arms.at(at);
+    let is_last = at + 1 == arms.len();
+    let past: Code@compiler/x86[Destination@compiler/destination] = if is_last { CEmpty() } else { self.past@compiler/codegen/function/body/fields(tail, later.size()) };
+    later = if arm.cases.same_layout@compiler/codegen/function/body/fields() {
+      let arm_body = self.emit_common_arm(env, depth, tail, from, arm, into);
+      if is_last { arm_body } else {
+        let arm_code = arm_body.seq(past);
+        word.arm_chosen(arm.cases, arm_code.size()).seq3(arm_code, later)
       }
     } else {
-      let canonical = head.bound_names();
+      let canonical = arm.bound_names();
       let targets = self.arm_targets@compiler/codegen/function/body/fields(canonical, env, depth, empty_ordered_map@std/collections/ordered_map(), 0);
-      let body_code = self.emit_term_to(targets.env, depth + targets.pushed, tail, head.body, into);
-      match later {
-        Nil() => {
-          let chain = self.general_stubs@compiler/codegen/function/body/fields(word, head.cases, canonical, from, targets.slots, body_code.size(), true);
-          chain.code.seq(body_code)
-        },
-        Cons(..) => {
-          let later_code = self.arms_chosen(env, depth, tail, from, word, later, into);
-          let shared_body = body_code.seq(self.past@compiler/codegen/function/body/fields(tail, later_code.size()));
-          let chain = self.general_stubs@compiler/codegen/function/body/fields(word, head.cases, canonical, from, targets.slots, shared_body.size(), false);
-          chain.code.seq3(shared_body, later_code)
-        }
-      }
-    }
+      let shared_body = self.emit_term_to(targets.env, depth + targets.pushed, tail, arm.body, into).seq(past);
+      self.general_stubs@compiler/codegen/function/body/fields(word, arm.cases, canonical, from, targets.slots, shared_body.size(), is_last).code.seq3(shared_body, later)
+    };
+    at = at - 1;
   }
+  later
 }
 
 fn emit_common_arm(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64, tail: bool, from: Subject@compiler/codegen/function/body/fields,
-  binders: List[string], places: List[FieldPlace@compiler/check/checked], body: Term@compiler/ir/tree, into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
+  arm: IrArm@compiler/ir/tree, into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
+  let binders: List[string] = if arm.cases.is_empty() { [] } else { arm.cases.at(0).binders };
+  let places: List[FieldPlace@compiler/check/checked] = if arm.cases.is_empty() { [] } else { arm.cases.at(0).places };
   let kept = self.fields_bound@compiler/codegen/function/body/fields(binders, places, from, depth, BoundFields@compiler/codegen/function/body/fields(code: CEmpty(), env: env, pushed: 0), false);
   let bound = self.fields_bound@compiler/codegen/function/body/fields(binders, places, from, depth, kept, true);
-  bound.code.seq(self.emit_term_to(bound.env, depth + bound.pushed, tail, body, into))
+  bound.code.seq(self.emit_term_to(bound.env, depth + bound.pushed, tail, arm.body, into))
 }
 
 fn switch(self: FnInfo@compiler/codegen/function/state, env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], depth: i64, tail: bool, scrutinee: Atom@compiler/ir/tree,
-  arms: List[IrArm@compiler/ir/tree], into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
+  arms: Vec[IrArm@compiler/ir/tree], into: IntoTarget) -> Code@compiler/x86[Destination@compiler/destination] {
   match env.subject_of@compiler/codegen/function/body/fields(scrutinee) {
     Some(from) => self.emit_arms(env, depth, tail, from, arms, into),
     None() => env.load_rax@compiler/places(scrutinee).seq(store_slot@compiler/codegen/function/calls(depth, register_rax@compiler/x86))
