@@ -245,6 +245,41 @@ In an `impl` for `Function`, a macro can also take a [function value]({{< relref
 - **The number of a case** in the program is known only when the program is finished, so `c.number()` gives it as code. It is the number that `case_index` gives. For any other type it is `c.index`.
 - **The last case has no number and cannot be made**, since it stands for many functions. `function_at` gives one of them by its number.
 
+## The items of a `Vec`
+
+A `Vec` has no fields, so `by_case` refuses it. `by_items[T](some, other)` calls `some` with the items when `T` is a `Vec`, and `other` otherwise.
+
+```qdx
+trait Total { fn total(self) -> i64 { $(total_code(code { self })) } }
+
+const fn total_code[T](value: Code[T]) -> Code[i64] {
+  by_items[T](fn[E: Total]|items| {
+    let vec = items.as_vec(value);
+    code { $vec.fold(0, |sum, item| sum + item.total()) }
+  }, || by_case(value, |c, held| c.fold(code { 0 }, fn[F: Total]|sum, f| {
+    let part = held.get(f);
+    code { $sum + $part.total() }
+  })))
+}
+
+impl Total for i64 { fn total(self: i64) -> i64 { self } }
+
+record Order { shipping: i64, prices: Vec[i64] }
+
+impl[T: Total] Total for Vec[T] {}
+
+impl Total for Order {}
+
+fn main() -> i64 {
+  print("{}", Order(shipping: 5, prices: [10, 20].to_vec()).total());
+  0
+}
+```
+
+```output
+35
+```
+
 ## Opaque types
 
 A macro sees the fields of an [opaque type]({{< relref "/language/modules#opaque-types" >}}) only when it is written in the directory of the type. Elsewhere it sees the value that `compared as` or `ordered as` gives, and it cannot make one.

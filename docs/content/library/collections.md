@@ -142,6 +142,10 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `by_view[T](seen: fn[V: C](View[T, V]) -> R, plain: fn() -> R)` | `R` | What `seen` gives for the view of `T` when `T` is an [opaque type]({{< relref "/language/macros#opaque-types" >}}) of another directory, and what `plain` gives otherwise. |
 | `view.look(value: Code[T])` | `Code[V]` | The code of the value that stands for `value`. |
 | `view.gives_order()` | `bool` | Whether the type is `ordered as` its view. |
+| `by_items[T](some: fn[E: C](Items[T, E]) -> R, other: fn() -> R)` | `R` | What `some` gives for the items when `T` is a `Vec[E]`, and what `other` gives otherwise. |
+| `items.as_vec(value: Code[T])` | `Code[Vec[E]]` | The code of `value`, known to be a `Vec[E]`. |
+| `items.whole(value: Code[Vec[E]])` | `Code[T]` | The code of a `Vec[E]`, known to be a `T`. |
+| `items.as_items[X]()` | `Option[Items[T, X]]` | The items when their type is `X`, and `None()` when it is not. |
 | `c.fold(start: S, step: fn[F: C](S, Field[T, F]) -> S)` | `S` | What `step` gives for the last field, where each call gets what the one before gave, and the first gets `start`. |
 | `c.map(step: fn[F: C](Field[T, F]) -> R)` | `List[R]` | What `step` gives for each field. |
 | `c.left()` | `FieldsLeft[T]` | All the fields of the case `c`, with none opened. |
@@ -159,7 +163,7 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 
 ## Parts of a value
 
-In `std/reflect/`. These work on any record, union or tuple and find the values of one type inside it. They go through lists, records and unions, and stop at the first `X` they meet on each way in, so the function they are given decides whether to go on inside it. An [`others` arm]({{< relref "/language/records#the-remaining-cases" >}}) calls them for the cases a walk over a tree does not write out.
+In `std/reflect/`. These work on any record, union, tuple or `Vec` and find the values of one type inside it. They go through lists, `Vec`s, records and unions, and stop at the first `X` they meet on each way in, so the function they are given decides whether to go on inside it. An [`others` arm]({{< relref "/language/records#the-remaining-cases" >}}) calls them for the cases a walk over a tree does not write out.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -218,7 +222,7 @@ fn main() -> i64 {
 ["b", "a"]
 ```
 
-They cost what a walk written by hand costs. An [opaque type]({{< relref "/language/modules#opaque-types" >}}) is read through its view, and `map_parts` cannot make one.
+They go through the items of a `Vec` too, in order. They cost what a walk written by hand costs. An [opaque type]({{< relref "/language/modules#opaque-types" >}}) is read through its view, and `map_parts` cannot make one.
 
 ## Maps
 
