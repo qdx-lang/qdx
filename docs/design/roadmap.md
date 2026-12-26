@@ -26,7 +26,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `D1` | Partial | Stacks for the branches of `join` and for tasks, 64 MB each (general tail calls and the main stack built) | `stack.md` | none | `P11`, `C3` |
 | `P11` | Open | `join(f, g)` over workers, with the automatic trait `Send`, and the same result as one thread for a function without permissions (draft) | `parallelism.md` | `O1`, `C2`, `D1` | Parallel `tasks -- check`, 10+ GiB/s BLAKE3, the workers of `C3` |
 | `L3` | Partial | Loops, as `for` over a `Vec`, a list or a range and `while`, with `break` and `continue`, known to the checker and turned into a function that calls itself before the IR (built, with a trial on `grep` and one directory of the compiler) | `loops.md` | none | List walks that move to `Vec` once, a use for `let mut`, and repetition without a helper function for each loop |
-| `A1` | Proposal | Fixed-size value arrays (`[T; N]`) with const generics and static uniqueness in-place updates | `arrays.md` | none | Flat O(1) inline buffers without heap indirection |
+| `A1` | Open | Fixed-size value arrays (`[T; N]`), which `[1, 2, 3]` makes, with const generics and static uniqueness in-place updates | `arrays.md` | step 3 of `O1` | Flat O(1) inline buffers without heap indirection |
 | `C1` | Partial | Phase 4: deterministic `ambient collect`/`reduce` with `P11` `join` (Phases 1 to 3 `ambient`, `ambient mut`, `with`, `using`, `io` built) | `ambient.md` | `P11` | Parallel deterministic accumulation without locks |
 | `C2` | Open | Permissions written as `#[uses(fs.read)]`, typed `extern` blocks for Linux, Windows and x86, and names that belong to libraries, in place of `io` | `capabilities.md` | `O1`, `M3` | A function's use of the outside visible above it, `qdx add` showing what a library calls |
 | `C4` | Partial | `static mut`, whose use a permission shows (plain `static` with `#[keep]` is built), and parameters and `&mut` in place of `ambient`, `with` and `using` | `state.md` | `C2` for `static mut`, `C2` and `O1` for ambients | State that a signature always shows |
@@ -44,8 +44,8 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 1. **Loops (`L3`).** `while`, then `for`, by the rules in `loops.md`. The engine and the compiler's fuzzer of `T5` come between the two, so that `for` is tested with random programs from its first day. Before `Vec` everywhere, since 77% of the places that take a list apart are walks a `for` replaces, and they are then rewritten once.
 2. **Small helpers in `std`.** What `qdx-ir`, `time`, `grep` and `engine` each wrote for themselves. Built on 26 December 2026 are `strip_prefix`, `strip_suffix` and `repeat`, `min`, `max`, `abs` and `clamp` for whole numbers, `args`, whether a stream is a terminal, and a plain `bool` name or field between the `and`s of a `test`. `index_of`, `vec_repeat` and `to_bytes` for `Vec` opened step 3 on the same day. `Set[T]` comes after step 4, since what it is made of depends on ownership.
-3. **`Vec` everywhere (`S1`, `library.md` Track 2).** The code a directory at a time, except the parser, which keeps `LinkedList` until `&[T]` is built. Before the representation of `O1`, since a record would hold the first item of every linked list in it.
-4. **Ownership and memory (`O1`).** The representation first, which puts records side by side in memory, then the allocator, written modes and lifetimes, `&[T]` with the pattern `[first, ..rest]` and the parser's move to it, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `Rc[T]`/`Arc[T]`. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`.
+3. **`Vec` everywhere (`S1`, `library.md` Track 2).** The code a directory at a time, except the parser, which keeps `LinkedList` until `&[T]` is built. Before the representation of `O1`, since a record would hold the first item of every linked list in it. What `[1, 2, 3]` makes does not change here. It goes from `List` to a fixed array with `A1`.
+4. **Ownership and memory (`O1`).** The representation first, which puts records side by side in memory, then the allocator, written modes and lifetimes, `&[T]` with the pattern `[first, ..rest]` and the parser's move to it, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `Rc[T]`/`Arc[T]`. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Fixed arrays (`A1`), owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`.
 5. **Records inside a `Vec` (`S3`),** now part of step 3 of `O1`. What remains after it is large records, if measuring supports them.
 6. **The project manifest (`M3`).** `string` and `char` are built, and the library and the compiler use them, and `std/encoding/json` is built on them. Next is `qdx.json`, `src/`, workspaces and the pinned compiler, with `cases/` and `qdx test --cases` (`T4`) in the same step.
 7. **Permissions and `extern` (`C2`).** After the manifest, which holds the words and the directories, and after `O1`, whose borrows an `extern` passes. Before remote packages, so that `qdx add` shows what a library calls from the start.
@@ -62,13 +62,13 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 18. **Property testing & DST (`T3`).** Seeded property tests with shrinking and deterministic simulation testing for `std` and user programs.
 19. **Parallelism & concurrency (`D1` -> `P11` -> `C3`).** Stacks for branches, workers and `join`. Then tasks, groups and `channel`, on the same workers.
 20. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
-21. **Proposals & deferred (`A1`, `N2`, `I2`, `R2`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and so do `f16` and `bf16` vectors.
+21. **Proposals & deferred (`N2`, `I2`, `R2`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and so do `f16` and `bf16` vectors.
 
 ## Open proposals
 
 ### Fixed-size value arrays (`A1`)
 
-Tracked in `arrays.md`. Builds on the multi-word value layout (`compiler/check/checked/layout.qdx`) and static uniqueness (`compiler/ir/unique`), and motivates const generics `[T; N]`.
+Tracked in `arrays.md`. `[1, 2, 3]` makes one, which was decided on 26 December 2026, and what is open is how large arrays are stored. Builds on the multi-word value layout (`compiler/check/checked/layout.qdx`) and static uniqueness (`compiler/ir/unique`), and motivates const generics `[T; N]`.
 
 ### A number held as two `f64` (`N2`)
 
