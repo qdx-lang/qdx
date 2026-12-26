@@ -529,52 +529,48 @@ fn eval_mutants(checked: Program@compiler/check/checked, base_hashes: FunctionHa
   targets: List[string], tests: List[CheckedTest@compiler/check/checked], specs: List[MutantSpec], base: string,
   rcache: ResultsCache@compiler/test/cache, mcache: ResultsCache@compiler/test/cache, no_cache: bool,
   so_far: MutantTally) -> MutantTally {
-  match specs {
-    Nil() => so_far,
-    Cons(head, tail) => {
-      let ev = region {
-        let mutated = { let mut updated = checked; updated.funcs = checked.funcs.apply_mutant_to_funcs(targets, head); updated };
-        let finished = mutated.hash_finished@compiler/check/hash();
-        let hashes = mutated.with_changes@compiler/check/hash(base_finished, finished).hash_functions@compiler/check/hash();
-        let cc = check_mutant_caches(tests, finished, rcache, mcache, no_cache);
-        if cc.killed {
-          MutantEval(status: MsKilled(), passed_keys: [], killed_keys: [])
-        } else if tce_image_hash(mutated, all_test_fns, subject_keep, base_hashes) == base_tce_hash {
-          MutantEval(status: MsEquivalent(), passed_keys: [], killed_keys: [])
-        } else {
-          match cc.to_run {
-            Nil() => MutantEval(status: MsSurvived(), passed_keys: [], killed_keys: []),
-            Cons(..) => {
-              let keep_fns = cc.to_run.pending_fn_names_set@compiler/test/run(empty_map());
-              let pruned = { let mut updated = mutated; updated.funcs = mutated.funcs.prune_test_funcs@compiler/test/run(all_test_fns, keep_fns); updated };
-              let tests_image = image_from@compiler/test/run(pruned, hashes, host_target@compiler/target(), "");
-              let res = run_mutant_tests(tests_image, base, cc.to_run, []);
-              tests_image.close();
-              res
-            }
+  specs.fold(so_far, |so_far, item| {
+    let ev = region {
+      let mutated = { let mut updated = checked; updated.funcs = checked.funcs.apply_mutant_to_funcs(targets, item); updated };
+      let finished = mutated.hash_finished@compiler/check/hash();
+      let hashes = mutated.with_changes@compiler/check/hash(base_finished, finished).hash_functions@compiler/check/hash();
+      let cc = check_mutant_caches(tests, finished, rcache, mcache, no_cache);
+      if cc.killed {
+        MutantEval(status: MsKilled(), passed_keys: [], killed_keys: [])
+      } else if tce_image_hash(mutated, all_test_fns, subject_keep, base_hashes) == base_tce_hash {
+        MutantEval(status: MsEquivalent(), passed_keys: [], killed_keys: [])
+      } else {
+        match cc.to_run {
+          Nil() => MutantEval(status: MsSurvived(), passed_keys: [], killed_keys: []),
+          Cons(..) => {
+            let keep_fns = cc.to_run.pending_fn_names_set@compiler/test/run(empty_map());
+            let pruned = { let mut updated = mutated; updated.funcs = mutated.funcs.prune_test_funcs@compiler/test/run(all_test_fns, keep_fns); updated };
+            let tests_image = image_from@compiler/test/run(pruned, hashes, host_target@compiler/target(), "");
+            let res = run_mutant_tests(tests_image, base, cc.to_run, []);
+            tests_image.close();
+            res
           }
         }
-      };
-      let next = match ev.status {
-        MsEquivalent() => so_far,
-        MsKilled() => MutantTally(
-          killed: so_far.killed + 1,
-          survived: so_far.survived,
+      }
+    };
+    let next = match ev.status {
+      MsEquivalent() => so_far,
+      MsKilled() => MutantTally(
+        killed: so_far.killed + 1,
+        survived: so_far.survived,
+        passed_keys: ev.passed_keys ++ so_far.passed_keys,
+        killed_keys: ev.killed_keys ++ so_far.killed_keys),
+      MsSurvived() => {
+        print("SURVIVED {} {}", item.position, item.description);
+        MutantTally(
+          killed: so_far.killed,
+          survived: so_far.survived + 1,
           passed_keys: ev.passed_keys ++ so_far.passed_keys,
-          killed_keys: ev.killed_keys ++ so_far.killed_keys),
-        MsSurvived() => {
-          print("SURVIVED {} {}", head.position, head.description);
-          MutantTally(
-            killed: so_far.killed,
-            survived: so_far.survived + 1,
-            passed_keys: ev.passed_keys ++ so_far.passed_keys,
-            killed_keys: ev.killed_keys ++ so_far.killed_keys)
-        }
-      };
-      eval_mutants(checked, base_hashes, base_finished, all_test_fns, subject_keep, base_tce_hash,
-        targets, tests, tail, base, rcache, mcache, no_cache, next)
-    }
-  }
+          killed_keys: ev.killed_keys ++ so_far.killed_keys)
+      }
+    };
+    next
+  })
 }
 
 fn functions_tested(self: List[CheckedTest@compiler/check/checked], seen: List[List[string]]) -> List[List[string]] {
@@ -593,23 +589,20 @@ fn parts_of(self: Vec[Func@compiler/check/checked], targets: List[string]) -> Li
 fn eval_mutants_for_subjects(checked: Program@compiler/check/checked, base_hashes: FunctionHashes@compiler/check/hash,
   base_finished: OrderedMap@std/collections/ordered_map[string, bytes], all_test_fns: Map[string, bool], tested: List[List[string]], base: string, rcache: ResultsCache@compiler/test/cache,
   mcache: ResultsCache@compiler/test/cache, no_cache: bool, so_far: MutantTally) -> MutantTally {
-  match tested {
-    Nil() => so_far,
-    Cons(targets, tail) => {
-      let tests = checked.tests.filter(|t| t.checks == targets);
-      let subject_keep = tests.test_fn_names_set@compiler/test/run(empty_map());
-      let base_tce_hash = tce_image_hash(checked, all_test_fns, subject_keep, base_hashes);
-      let next = checked.funcs.parts_of(targets).fold(so_far, |tally, names| match checked.funcs.find_target_func(names) {
-        None() => tally,
-        Some(target) => {
-          let specs = target.body.collect_in([], CollectedMutants(next_site: 0, items: [])).items.reverse();
-          eval_mutants(checked, base_hashes, base_finished, all_test_fns, subject_keep, base_tce_hash,
-            names, tests, specs, base, rcache, mcache, no_cache, tally)
-        }
-      });
-      eval_mutants_for_subjects(checked, base_hashes, base_finished, all_test_fns, tail, base, rcache, mcache, no_cache, next)
-    }
-  }
+  tested.fold(so_far, |so_far, row| {
+    let tests = checked.tests.filter(|t| t.checks == row);
+    let subject_keep = tests.test_fn_names_set@compiler/test/run(empty_map());
+    let base_tce_hash = tce_image_hash(checked, all_test_fns, subject_keep, base_hashes);
+    let next = checked.funcs.parts_of(row).fold(so_far, |tally, names| match checked.funcs.find_target_func(names) {
+      None() => tally,
+      Some(target) => {
+        let specs = target.body.collect_in([], CollectedMutants(next_site: 0, items: [])).items.reverse();
+        eval_mutants(checked, base_hashes, base_finished, all_test_fns, subject_keep, base_tce_hash,
+          names, tests, specs, base, rcache, mcache, no_cache, tally)
+      }
+    });
+    next
+  })
 }
 
 pub fn run_mutants_command(program: string, fn_name: string, no_cache: bool) -> i64 using (bundled_root@compiler/workspace, io) {
@@ -716,11 +709,7 @@ fn ran_mutants_directory(runner: Image@std/os/exec, directory: string, no_cache:
 
 fn ran_mutants_directories(runner: Image@std/os/exec, directories: List[string], no_cache: bool,
   so_far: WorkspaceMutantTally) -> WorkspaceMutantTally {
-  match directories {
-    Nil() => so_far,
-    Cons(head, tail) => ran_mutants_directories(runner, tail, no_cache,
-      ran_mutants_directory(runner, head, no_cache, so_far))
-  }
+  directories.fold(so_far, |so_far, name| ran_mutants_directory(runner, name, no_cache, so_far))
 }
 
 pub fn run_mutants_workspace(no_cache: bool) -> i64 using (io) {
