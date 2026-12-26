@@ -109,11 +109,8 @@ fn merge_ambients(self: List[string], items: List[string], active: Map[string, b
   }
 }
 
-fn with_active_binds(self: Map[string, bool], bindings: List[AmbientBind@compiler/check/checked]) -> Map[string, bool] {
-  match bindings {
-    Nil() => self,
-    Cons(head, tail) => self.with_entry(head.name, true).with_active_binds(tail)
-  }
+fn with_active_binds(self: Map[string, bool], bindings: Vec[AmbientBind@compiler/check/checked]) -> Map[string, bool] {
+  bindings.fold(self, |active, b| active.with_entry(b.name, true))
 }
 
 fn has_set(self: Expr@compiler/check/checked) -> bool {
@@ -427,11 +424,8 @@ fn mut_keys(self: Expr@compiler/check/checked, info: AmbInfo, acc: List[string])
   }
 }
 
-fn bind_raw_names(bindings: List[AmbientBind@compiler/check/checked]) -> List[string] {
-  match bindings {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head.name, tail: bind_raw_names(tail))
-  }
+fn bind_raw_names(bindings: Vec[AmbientBind@compiler/check/checked]) -> List[string] {
+  bindings.map(|b| b.name).to_list()
 }
 
 fn amb_keys_of(ambs: List[string], acc: List[string]) -> List[string] {
@@ -480,7 +474,7 @@ pub record AmbRwStmts { stmts: Vec[Stmt@compiler/check/checked], env: Map[string
 
 pub record AmbRwPlaced { stmts: Vec[Stmt@compiler/check/checked], fields: Vec[Placed@compiler/check/checked], env: Map[string, string], next: i64 }
 
-pub record AmbRwCaptures { stmts: Vec[Stmt@compiler/check/checked], caps: List[Captured@compiler/check/checked], env: Map[string, string], next: i64 }
+pub record AmbRwCaptures { stmts: Vec[Stmt@compiler/check/checked], caps: Vec[Captured@compiler/check/checked], env: Map[string, string], next: i64 }
 
 pub record AmbRwArmOne { arm: Arm@compiler/check/checked, env: Map[string, string] }
 
@@ -495,18 +489,9 @@ fn with_extra_amb_args(self: AmbRwExprs, ambs: List[string], at: Pos@compiler/so
     args.push(Expr@compiler/check/checked(at: at, kind: KVar(name: self.env.value_of(amb_key(name)).unwrap_or(amb_param_prefix ++ name)))))
 }
 
-fn extra_amb_captures(self: AmbLowerCtx, ambs: List[string], at: Pos@compiler/source, env: Map[string, string])
-  -> List[Captured@compiler/check/checked] {
-  match ambs {
-    Nil() => [],
-    Cons(head, tail) => {
-      let var_name = env.value_of(amb_key(head)).unwrap_or(amb_param_prefix ++ head);
-      let t = self.types.ambient_type(head);
-      Cons(head: Captured@compiler/check/checked(name: amb_param_prefix ++ head, type: t,
-        value: Expr@compiler/check/checked(at: at, kind: KVar(name: var_name))),
-        tail: self.extra_amb_captures(tail, at, env))
-    }
-  }
+fn with_extra_amb_captures(self: AmbRwCaptures, ambs: List[string], at: Pos@compiler/source, types: Map[string, Ty@compiler/source]) -> Vec[Captured@compiler/check/checked] {
+  ambs.fold(self.caps, |caps, name| caps.push(Captured@compiler/check/checked(name: amb_param_prefix ++ name, type: types.ambient_type(name),
+    value: Expr@compiler/check/checked(at: at, kind: KVar(name: self.env.value_of(amb_key(name)).unwrap_or(amb_param_prefix ++ name))))))
 }
 
 fn key_type_of(self: AmbLowerCtx, key: string) -> Ty@compiler/source {
@@ -676,14 +661,11 @@ fn restore_shadows(keys: List[string], outer: Map[string, string], inner: Map[st
   }
 }
 
-fn bind_amb_keys(bindings: List[AmbientBind@compiler/check/checked]) -> List[string] {
-  match bindings {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: amb_key(head.name), tail: bind_amb_keys(tail))
-  }
+fn bind_amb_keys(bindings: Vec[AmbientBind@compiler/check/checked]) -> List[string] {
+  bindings.map(|b| amb_key(b.name)).to_list()
 }
 
-fn lower_amb_binds(self: AmbLowerCtx, binds: List[AmbientBind@compiler/check/checked],
+fn lower_amb_binds(self: AmbLowerCtx, binds: Vec[AmbientBind@compiler/check/checked],
   outer_env: Map[string, string], inner_env: Map[string, string], next: i64) -> AmbRwBinds {
   let mut bound = AmbRwBinds(stmts: empty_vec(), outer_env: outer_env, inner_env: inner_env, next: next);
   for b in binds {
@@ -808,11 +790,9 @@ fn lower_amb_expr(self: AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[st
     },
     KFn(name, type_args, fn_type, captures) => {
       let c = self.lower_amb_captures(captures, env, next);
-      let extra = self.extra_amb_captures(
-        runtime_ambs(self.info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), self.types),
-        e.at, c.env);
+      let rs = runtime_ambs(self.info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), self.types);
       AmbRwExpr(stmts: c.stmts, expr: Expr@compiler/check/checked(at: e.at,
-        kind: KFn(name: name, type_args: type_args, fn_type: fn_type, captures: c.caps ++ extra)),
+        kind: KFn(name: name, type_args: type_args, fn_type: fn_type, captures: c.with_extra_amb_captures(rs, e.at, self.types))),
         env: c.env, next: c.next)
     },
     KNeg(kind, operand) => {
@@ -977,12 +957,12 @@ fn lower_amb_places(self: AmbLowerCtx, fs: Vec[Placed@compiler/check/checked], e
   AmbRwPlaced(stmts: values.stmts, fields: fields, env: values.env, next: values.next)
 }
 
-fn lower_amb_captures(self: AmbLowerCtx, cs: List[Captured@compiler/check/checked], env: Map[string, string], next: i64)
+fn lower_amb_captures(self: AmbLowerCtx, cs: Vec[Captured@compiler/check/checked], env: Map[string, string], next: i64)
   -> AmbRwCaptures {
-  let values = self.lower_amb_exprs(cs.map(|c| c.value).to_vec(), env, next);
-  let mut caps: Vec[Captured@compiler/check/checked] = vec_with_capacity(values.exprs.len());
+  let values = self.lower_amb_exprs(cs.map(|c| c.value), env, next);
+  let mut caps: Vec[Captured@compiler/check/checked] = vec_with_capacity(cs.len());
   for c in cs { caps = caps.push({ let mut updated = c; updated.value = values.exprs.at(caps.len()); updated }); }
-  AmbRwCaptures(stmts: values.stmts, caps: caps.to_list(), env: values.env, next: values.next)
+  AmbRwCaptures(stmts: values.stmts, caps: caps, env: values.env, next: values.next)
 }
 
 fn lower_amb_arms_raw(self: AmbLowerCtx, arms: Vec[Arm@compiler/check/checked], made: Ty@compiler/source,
