@@ -56,7 +56,7 @@ Today a bucket holds the number of an entry, and the entry has to be read to see
 - **The table is at most 7/8 full** instead of 3/4, since looking further costs little.
 - **A map of up to 8 entries has no table.** It compares its entries one after another. Many maps are this small (`maps.md`), and Go does the same up to 8.
 - **Taking an entry out marks its bucket empty** when the group it lies in still has an empty one, as in Go, since no search goes on past such a group. Only a full group needs the mark for a removed entry, which every later search has to step over.
-- **Text keys** are where the order costs most, 26.0 ns against 16.5 ns in Go at 100,000 entries. Part of that is our hash function, so one built on wide multiplication or the AES instructions is measured in the same step.
+- **Text keys** are where the order costs most, 26.0 ns against 16.5 ns in Go at 100,000 entries. Part of that is our hash function. One that multiplies to 128 bits and folds the halves together takes its place in the same step, which finds a text key a quarter to a third faster (`algorithms.md`).
 - **Growing moves the whole table at once.** Go splits a large map into tables of 1,024 entries so that no single insert takes long. That costs every lookup a step, and no program here needs it.
 
 `dict` in Python keeps its entries in order as our `Map` does, and holds their numbers in 1, 2, 4 or 8 bytes by the size of the table. Tried here with 1, 2 and 4, that made a lookup of a number 0.4 to 1.0 ns slower, since the width has to be chosen each time. It is not taken.
@@ -94,7 +94,7 @@ Taking the first item of a `Vec` copies all the others. 40,000 steps of a queue 
 
 ### `BinaryHeap` gives the smallest first
 
-Rust gives the largest, Go and Python the smallest. What a heap is used for mostly wants the smallest, such as the next moment in a schedule or the nearest place in a search. Its functions say so in their names, `smallest` and `without_smallest`, so nobody has to remember which it is. It is one `Vec`, and `Order` decides.
+Rust gives the largest, Go and Python the smallest. What a heap is used for mostly wants the smallest, such as the next moment in a schedule or the nearest place in a search. Its functions say so in their names, `smallest` and `without_smallest`, so nobody has to remember which it is. It is one `Vec` in which each item has four children, which takes about half the time of two in a large heap (`algorithms.md`), and `Order` decides.
 
 ### `LinkedList` stays small
 
@@ -198,7 +198,7 @@ Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5,
 | `chunks` (also in Go), `windows`, `split_at`, `split_first`, `as_slice`, `starts_with` | They give parts without a copy, so they come with the `&[T]` of `O1`. |
 | `capacity`, `reserve`, `shrink_to_fit` and four more like them | Making room at the start is enough, and `O1` settles how memory is given back. |
 | `as_ptr`, `set_len`, `get_unchecked`, `from_raw_parts` | They can break memory. `std` has its own functions for that. |
-| `sort_unstable`, `select_nth_unstable` | They are faster because equal items may change places. `sort` is about half as fast as in Rust at 1,000 random numbers (`docs/bench/vec.md`), and making it faster serves every program. |
+| `sort_unstable`, `select_nth_unstable` | They are faster because equal items may change places. `sort` is about half as fast as in Rust at 1,000 random numbers (`docs/bench/vec.md`), and making it faster serves every program (`algorithms.md`). |
 | `drain`, `splice`, `split_off`, `swap_remove`, `extract_if`, `rotate_left` | Each is a `slice` and an `append`, or a `partition`. |
 | `peekable`, `scan`, `take_while`, `step_by`, `cycle`, `chain` | They are steps of a lazy iterator. A `for` with `break` says the same. |
 | In Python, `Counter`, `defaultdict`, `nsmallest`, `heapreplace`, `merge`, a `deque` with `maxlen` | Counting is `update(key, 0, \|n\| n + 1)`, and a missing key is the start of `update`. The others are rare and made of the functions above. |
@@ -223,10 +223,10 @@ These belong to the language and not to a function, since a function would have 
 
 Each step has unit tests, a comparison with a simple model on random operations, and a run of `docs/bench/maps`.
 
-1. **The new functions of `Vec`,** and `pop` and `VecPop` go.
+1. **The new functions of `Vec`,** with the sort of `algorithms.md`, and `pop` and `VecPop` go.
 2. **The new functions of `Map`,** then **`Set` and `OrderedSet`** on top of the maps, and `Map[K, bool]` or `OrderedMap[K, bool]` in `compiler/` and `std/` moves to them.
 3. **`VecDeque`.**
-4. **`Map` in groups,** measured on the compiler's own build too. Its entries stay in one `Vec`, so `O1` changes nothing in how it finds them.
+4. **`Map` in groups,** with the hash of `algorithms.md`, measured on the compiler's own build too. Its entries stay in one `Vec`, so `O1` changes nothing in how it finds them.
 5. **`BinaryHeap`.**
 6. **`OrderedMap` as a shared B-tree,** with the functions it lacks, after `Rc[T]` of `O1`. `OrderedSet` gets `without` and its functions in order with it.
 7. **The compiler's scope tables** are measured on it, which decides about the hash trie.
