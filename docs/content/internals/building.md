@@ -28,6 +28,12 @@ bootstrap/qdx run tasks -- seed
 
 Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "/internals/bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
+After a change to the optimiser or the code generator, run [the compiler's fuzzer](#the-compilers-fuzzer) too. It writes new programs each time and can run beside `check`:
+
+```sh
+bootstrap/qdx run tasks -- fuzz
+```
+
 Benchmarks live in `bench/`, each a program in a directory of its own, and are run directly with [`qdx bench`]({{< relref "/reference/commands#run-benchmarks" >}}):
 
 ```sh
@@ -41,6 +47,7 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 | `tasks/main.qdx` | The choice of task and the count of checks. |
 | `tasks/bootstrap/` | The three compiler builds, the byte-for-byte check and the reseed. |
 | `tasks/suite/` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
+| `tasks/fuzz/` | The runs of the compiler's fuzzer. |
 | `tasks/docs/` | The checks of the code blocks on these pages and of the names in the library pages. |
 | `tasks/floors/` | The check that every page states the processor level and each OS floor `compiler/target` records, that the reasons page states each floor, and that `std/os/syscall/linux` keeps the compiler's Linux floor. |
 

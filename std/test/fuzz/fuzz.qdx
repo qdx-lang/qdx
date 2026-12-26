@@ -16,11 +16,14 @@ const short_run_ms: i64 = 1_000
 
 const parts_at_once: i64 = 16
 
+const tries_in_run: i64 = 10
+
 const status_untrue: i64 = 3
 
 #[derive(Equal, Show, Report)]
 union Ending { Held(), Untrue(), Stopped(status: i64), TooLong() }
 
+#[derive(Equal)]
 record Failure { try_index: i64, ending: Ending }
 
 fn ending_of(self: WaitOutcome@std/os/exec) -> Ending {
@@ -151,21 +154,32 @@ fn failure_within(name: string, seed: i64, from: i64, count: i64, limit_ms: i64,
   match first_ending(parts, together, limit_ms, |ended| ended != Held()) {
     None() => None(),
     Some(found) => {
-      let start = from + found.0 * size;
-      if size > 1 {
-        let left = count - found.0 * size;
-        failure_within(name, seed, start, if size < left { size } else { left }, found.1.limit_to_narrow(), together)
-      } else {
+      let before = found.0 * size;
+      let start = from + before;
+      let taken = tries_taken(size, count - before);
+      let narrowed = if size > 1 { failure_within(name, seed, start, taken, found.1.limit_to_narrow(), together) } else {
         let confirmed = if found.1 == TooLong() { run_self(part_run(name, seed, start, 1).arguments, "", Null@std/os/exec(), longest_run_ms) } else { found.1 };
         if confirmed == Held() { None() } else { Some(value: Failure(try_index: start, ending: confirmed)) }
-      }
+      };
+      let left = count - before - taken;
+      if narrowed == None() and left > 0 { failure_within(name, seed, start + taken, left, limit_ms, together) } else { narrowed }
     }
   }
 }
 
+fn tries_taken(most: i64, left: i64) -> i64 { if most < left { most } else { left } }
+test tries_taken_never_goes_past_the_last_try { tries_taken(10, 60) == 10 and tries_taken(10, 4) == 4 }
+
 fn first_failure(name: string, seed: i64, count: i64, together: i64) -> Option[Failure] using (io) {
-  let ended = run_self(part_run(name, seed, 0, count).arguments, "", Null@std/os/exec(), longest_run_ms);
-  if ended == Held() { None() } else { failure_within(name, seed, 0, count, ended.limit_to_narrow(), together) }
+  let mut failure = None();
+  let mut from = 0;
+  while failure == None() and from < count {
+    let taken = tries_taken(tries_in_run, count - from);
+    let ended = run_self(part_run(name, seed, from, taken).arguments, "", Null@std/os/exec(), longest_run_ms);
+    if ended != Held() { failure = failure_within(name, seed, from, taken, ended.limit_to_narrow(), together); }
+    from = from + taken;
+  }
+  failure
 }
 
 fn hold_in_part[T](seed: i64, from: i64, count: i64, make: fn(&mut Random) -> T, holds: fn(T) -> bool) -> bool {

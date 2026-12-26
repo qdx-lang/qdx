@@ -2,6 +2,7 @@ union PooledMeta {
   PooledStage3(),
   PooledCase(item: RunningCase@tasks/suite),
   PooledDoc(item: DocJob@tasks/docs),
+  PooledTests(),
   PooledFuzz()
 }
 
@@ -16,8 +17,9 @@ fn run_pooled_checks(self: Tally@tasks/report, plan: BootstrapPlan@tasks/bootstr
   let after_bad = cases.bad.fold(self, |acc, pair| acc.tally_up(report_failure@tasks/report(pair.0, pair.1)));
   let case_jobs = cases.jobs.map(|j| CommandJob@tasks/report(meta: PooledCase(item: j.meta), cmd: j.cmd));
   let doc_jobs = collect_doc_jobs@tasks/docs(compiler_path).map(|j| CommandJob@tasks/report(meta: PooledDoc(item: j.meta), cmd: j.cmd));
-  let fuzz_job = CommandJob@tasks/report(meta: PooledFuzz(), cmd: fuzz_command@tasks/suite(compiler));
-  let results = run_commands@tasks/report(Cons(head: fuzz_job, tail: stage3_jobs) ++ case_jobs ++ doc_jobs, available_cpus@std/os());
+  let long_jobs = [CommandJob@tasks/report(meta: PooledTests(), cmd: tests_command@tasks/suite(compiler_path)),
+    CommandJob@tasks/report(meta: PooledFuzz(), cmd: short_run_command@tasks/fuzz(compiler))];
+  let results = run_commands@tasks/report(long_jobs ++ stage3_jobs ++ case_jobs ++ doc_jobs, available_cpus@std/os());
   compiler.close();
   results.fold(after_bad, |acc, res| {
     match res.meta {
@@ -26,7 +28,8 @@ fn run_pooled_checks(self: Tally@tasks/report, plan: BootstrapPlan@tasks/bootstr
         acc.tally_up(report_case_result@tasks/suite(CommandResult@tasks/report(meta: item, status: res.status))),
       PooledDoc(item) =>
         acc.tally_up(evaluate_doc_result@tasks/docs(CommandResult@tasks/report(meta: item, status: res.status))),
-      PooledFuzz() => acc.tally_up(report_fuzz_result@tasks/suite(res.status))
+      PooledTests() => acc.tally_up(report_tests_result@tasks/suite(res.status)),
+      PooledFuzz() => acc.tally_up(report_short_run@tasks/fuzz(res.status))
     }
   })
 }
@@ -35,7 +38,6 @@ fn run_tests(plan: BootstrapPlan@tasks/bootstrap) -> Tally@tasks/report using (i
   make_directory@std/os("build/tests");
   Tally@tasks/report(passed: 0, failed: 0)
     .run_pooled_checks(plan)
-    .check_tests_of_code@tasks/suite()
     .check_scores_example@tasks/suite()
     .check_programs_build@tasks/suite(["tasks"])
     .check_names_are_documented@tasks/docs()
@@ -56,12 +58,18 @@ union TaskCommand {
   #[about = "Rebuild the compiler three times, verify self-reproduction, and run all tests and doc examples."]
   Check(),
   #[about = "Run check and replace bootstrap/qdx with the freshly built compiler."]
-  Seed()
+  Seed(),
+  #[about = "Run the compiler's fuzzer on new programs. It can run beside check."]
+  Fuzz(
+    #[help = "The first seed. [default: new ones for each run]"]
+    from: Option[i64]
+  )
 }
 
 fn main() -> i64 {
   match parse_command@std/cli[TaskCommand]("tasks") {
     Check() => run_check(),
-    Seed() => if run_check() != 0 { status_failure } else { seed@tasks/bootstrap() }
+    Seed() => if run_check() != 0 { status_failure } else { seed@tasks/bootstrap() },
+    Fuzz(from) => run_fuzz@tasks/fuzz(from)
   }
 }

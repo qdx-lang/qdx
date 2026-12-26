@@ -1,0 +1,66 @@
+const short_run_output: string = "build/tests/fuzz_compiler"
+
+const short_run_tries: string = "40"
+
+const seeds_directory: string = "build/fuzz/seeds"
+
+const fuzzer: string = "build/fuzz/fuzzer"
+
+const seeds_in_run: i64 = 64
+
+const tries_of_seed: string = "60"
+
+const most_seeds_at_once: i64 = 12
+
+pub fn short_run_command(compiler: Image@std/os/exec) -> Command@std/os/exec {
+  let mut command = image_command@std/os/exec(compiler, ["run", "fuzz/compiler", "--", "--tries", short_run_tries]);
+  command.directory = Some(value: ".");
+  command.stdin = Null@std/os/exec();
+  command.stdout = Null@std/os/exec();
+  command.stderr = File@std/os/exec(path: short_run_output);
+  command
+}
+
+pub fn report_short_run(status: ExitStatus@std/os/exec) -> bool using (io) {
+  report_outcome@tasks/report("fuzz/compiler", tests_of_code_error@tasks/suite(status.code(), "", short_run_output.read_output()))
+}
+
+fn read_output(self: string) -> string using (io) { read_file@std/os(self).unwrap().readable@compiler/report() }
+
+fn first_seed(from: Option[i64], process: i64) -> i64 { from.unwrap_or(process * seeds_in_run) }
+test first_seed_gives_each_process_seeds_of_its_own {
+  first_seed(None(), 8) - first_seed(None(), 7) == seeds_in_run and first_seed(Some(value: 500), 7) == 500
+}
+
+fn seed_output(self: i64) -> string { seeds_directory ++ "/" ++ self.to_text() }
+
+fn seed_job(self: i64) -> CommandJob@tasks/report[i64] {
+  let mut command = command_of@std/os/exec(fuzzer, ["--seed", self.to_text(), "--tries", tries_of_seed]);
+  command.stdin = Null@std/os/exec();
+  command.stdout = Null@std/os/exec();
+  command.stderr = File@std/os/exec(path: self.seed_output());
+  CommandJob@tasks/report(meta: self, cmd: command)
+}
+
+fn build_fuzzer() -> bool using (io) {
+  let mut command = command_of@std/os/exec(committed_compiler@tasks/bootstrap, ["build", "fuzz/compiler", "-o", fuzzer]);
+  command.stderr = File@std/os/exec(path: fuzzer ++ ".err");
+  let status = command.spawn().unwrap().wait().unwrap().code();
+  if status == 0 { true } else { report_failure@tasks/report("fuzz/compiler", "did not compile: " ++ (fuzzer ++ ".err").read_output()) }
+}
+
+pub fn run_fuzz(from: Option[i64]) -> i64 using (io) {
+  make_directories@std/os(seeds_directory).unwrap();
+  if not build_fuzzer() { status_failure } else {
+    let first = first_seed(from, own_id@std/os());
+    let mut jobs = empty_vec();
+    for seed in first..first + seeds_in_run { jobs = jobs.push(seed.seed_job()); }
+    print("fuzzing with seeds {} to {}", first, first + seeds_in_run - 1);
+    let results = run_commands@tasks/report(jobs.to_list(), available_cpus@std/os().min(most_seeds_at_once));
+    let tally = results.fold(Tally@tasks/report(passed: 0, failed: 0), |tally, done|
+      tally.tally_up(report_outcome@tasks/report("seed " ++ done.meta.to_text(),
+        tests_of_code_error@tasks/suite(done.status.code(), "", done.meta.seed_output().read_output()))));
+    print_part("{}", tally.summary_line());
+    tally.exit_status_of()
+  }
+}
