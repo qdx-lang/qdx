@@ -96,38 +96,38 @@ pub fn narrow_name(self: Narrowing, name: string) -> Narrowing {
   updated
 }
 
-pub fn narrow_steps(self: List[Step@compiler/ir/tree], n: Narrowing) -> Narrowing {
-  match self {
-    Nil() => n,
-    Cons(head, tail) => tail.narrow_steps(match head {
-      StLet(name, made, bound) => {
-        let asked = n.demand_by(bound);
-        match bound.kind {
-          VBinary(op, kind, left, right) =>
-            if made and asked.demanded.contains(name) and kind.int_bits() == wide_width and op.keeps_low_half() {
-              asked.narrow_name(name).demanding(left).demanding(right)
-            } else { asked },
-          VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..)
-            | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-            | VMake(..) | VBlock(_) | VGet(..)
-            | VRegion(..) | VSwitch(..) => asked
-        }
-      },
-      StRun(ran) => n.demand_by(ran),
-      StFields(_, _, bound) => n.demand_by(bound)
-    })
+fn narrow_step(self: Narrowing, step: Step@compiler/ir/tree) -> Narrowing {
+  let asked = self.demand_by(step.value_in());
+  match step {
+    StLet(name, made, bound) => match bound.kind {
+      VBinary(op, kind, left, right) =>
+        if made and asked.demanded.contains(name) and kind.int_bits() == wide_width and op.keeps_low_half() {
+          asked.narrow_name(name).demanding(left).demanding(right)
+        } else { asked },
+      VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..)
+        | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+        | VMake(..) | VBlock(_) | VGet(..)
+        | VRegion(..) | VSwitch(..) => asked
+    },
+    StRun(_) | StFields(..) => asked
   }
 }
 
-pub fn narrow_names(self: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Narrowing {
-  self.reverse().narrow_steps(Narrowing(demanded: empty_ordered_map@std/collections/ordered_map(), narrow: empty_ordered_map@std/collections/ordered_map(), masked_reads: empty_ordered_map@std/collections/ordered_map(),
-    fed: empty_ordered_map@std/collections/ordered_map()).demand_by(result))
+fn narrow_names(self: Term@compiler/ir/tree) -> Narrowing {
+  let mut asked = Narrowing(demanded: empty_ordered_map@std/collections/ordered_map(), narrow: empty_ordered_map@std/collections/ordered_map(), masked_reads: empty_ordered_map@std/collections/ordered_map(),
+    fed: empty_ordered_map@std/collections/ordered_map()).demand_by(self.result);
+  let mut at = self.steps.len() - 1;
+  while at >= 0 {
+    asked = asked.narrow_step(self.steps.at(at));
+    at = at - 1;
+  }
+  asked
 }
 
 pub fn note_term(self: Term@compiler/ir/tree) -> Pending {
-  let steps_noted = self.steps.to_list().note_steps(no_pending(), self.result);
-  let noted = { let mut updated = steps_noted; updated.conditions = self.result.short_condition(self.steps.to_list().short_conditions(steps_noted.conditions)); updated };
-  if noted.masked.is_empty() { noted } else { noted.with_narrow(self.steps.to_list().narrow_names(self.result)) }
+  let mut noted = self.note_steps();
+  noted.conditions = self.result.short_condition(self.steps.short_conditions(noted.conditions));
+  if noted.masked.is_empty() { noted } else { noted.with_narrow(self.narrow_names()) }
 }
 
 pub fn short_condition(self: Value@compiler/ir/tree, conditions: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
@@ -139,14 +139,11 @@ pub fn short_condition(self: Value@compiler/ir/tree, conditions: OrderedMap@std/
   }
 }
 
-pub fn short_conditions(self: List[Step@compiler/ir/tree], conditions: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  match self {
-    Nil() => conditions,
-    Cons(head, tail) => tail.short_conditions(match head {
-      StLet(_, _, bound) => bound.short_condition(conditions),
-      StRun(_) | StFields(..) => conditions
-    })
-  }
+fn short_conditions(self: Vec[Step@compiler/ir/tree], conditions: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  self.fold(conditions, |found, step| match step {
+    StLet(_, _, bound) => bound.short_condition(found),
+    StRun(_) | StFields(..) => found
+  })
 }
 
 pub record Chain { p: Pending, cond: Atom@compiler/ir/tree }
@@ -155,12 +152,9 @@ pub fn branch_chain(self: Term@compiler/ir/tree) -> Option[Chain] {
   let named = self.find_result();
   match named.result.kind {
     VAtom(a) => {
-      let noted = named.steps.to_list().note_steps(no_pending(), named.result);
-      let conditions = named.steps.to_list().short_conditions(noted.conditions.with_atom_name(a));
-      match ({ let mut updated = noted; updated.conditions = conditions; updated }).defer_all(named.steps.to_list()) {
-        Some(p) => Some(value: Chain(p: p, cond: a)),
-        None() => None()
-      }
+      let mut noted = named.note_steps();
+      noted.conditions = named.steps.short_conditions(noted.conditions.with_atom_name(a));
+      Some(value: Chain(p: noted.defer_all(named.steps)?, cond: a))
     },
     VNeg(..) | VNot(_) | VCast(..) | VBinary(..) | VShort(..) | VCompare(..)
       | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
@@ -172,7 +166,7 @@ pub fn find_result(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
   let at = self.result.at;
   match self.result.kind {
     VCompare(..) | VShort(..) => Term@compiler/ir/tree(
-      steps: (self.steps.to_list() ++ [StLet@compiler/ir/tree(name: branch_mark, made: true, value: self.result)]).to_vec(),
+      steps: self.steps.push(StLet@compiler/ir/tree(name: branch_mark, made: true, value: self.result)),
       result: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: branch_mark))))),
     VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VBinary(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
       | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => self
@@ -181,33 +175,34 @@ pub fn find_result(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
 
 pub const branch_mark: string = "%branch"
 
-pub fn defer_all(self: Pending, steps: List[Step@compiler/ir/tree]) -> Option[Pending] {
-  match steps {
-    Nil() => Some(value: self),
-    Cons(head, tail) => match head {
-      StLet(name, made, bound) => match bound.kind {
-        VCompare(..) | VShort(..) => match self.defer(name, made, bound) {
-          Some(waiting) => waiting.defer_all(tail),
-          None() => None()
-        },
-        VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VBinary(..) | VIf(..) | VCall(..) | VCallIndirect(..)
-          | VBuiltin(..) | VMake(..) | VBlock(_) | VGet(..)
-          | VRegion(..) | VSwitch(..) => None()
-      },
-      StRun(_) | StFields(..) => None()
-    }
+fn defer_all(self: Pending, steps: Vec[Step@compiler/ir/tree]) -> Option[Pending] {
+  let mut waiting = self;
+  for step in steps { waiting = waiting.defer_step(step)?; }
+  Some(value: waiting)
+}
+
+fn defer_step(self: Pending, step: Step@compiler/ir/tree) -> Option[Pending] {
+  match step {
+    StLet(name, made, bound) => match bound.kind {
+      VCompare(..) | VShort(..) => self.defer(name, made, bound),
+      VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VBinary(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+        | VBuiltin(..) | VMake(..) | VBlock(_) | VGet(..)
+        | VRegion(..) | VSwitch(..) => None()
+    },
+    StRun(_) | StFields(..) => None()
   }
 }
 
-pub fn note_steps(self: List[Step@compiler/ir/tree], p: Pending, result: Value@compiler/ir/tree) -> Pending {
-  match self {
-    Nil() => p.note_value(result),
-    Cons(head, tail) => match head {
-      StLet(name, _, bound) => tail.note_steps(p.note_value(bound).note_inverted(name, bound), result),
-      StFields(_, _, bound) => tail.note_steps(p.note_value(bound), result),
-      StRun(ran) => tail.note_steps(p.note_value(ran), result)
+fn note_steps(self: Term@compiler/ir/tree) -> Pending {
+  let mut noted = no_pending();
+  for step in self.steps {
+    noted = noted.note_value(step.value_in());
+    match step {
+      StLet(name, _, bound) => { noted = noted.note_inverted(name, bound); },
+      StRun(_) | StFields(..) => {}
     }
   }
+  noted.note_value(self.result)
 }
 
 pub fn defer(self: Pending, name: string, made: bool, v: Value@compiler/ir/tree) -> Option[Pending] {
