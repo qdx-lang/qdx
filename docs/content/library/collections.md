@@ -22,7 +22,7 @@ In `std/collections/list/`. Declares the type `List[T]`, with its cases `Nil` an
 | `items.first_where(holds: fn(T) -> bool)` | `Option[T]` | `Some` with the first item for which `holds` is true, or `None()`. | Grows with the length. |
 | `items.join(separator)` | `string` or `bytes` | The items of a `List[string]` or a `List[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | One allocation, and one copy of each item. |
 | `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any item type `T` with [equality]({{< relref "/language/generics#type-parameters" >}}). | Grows with the length. |
-| `text.lines()` | `List[string]` | The string `text` split at each line end. A line end at the very end adds no empty item. | |
+| `text.lines()` | `Vec[string]` | The string `text` split at each line end. A line end at the very end adds no empty item. | |
 
 ```qdx
 fn main() -> i64 {

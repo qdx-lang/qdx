@@ -244,6 +244,6 @@ Checking the rest of the library for the same "specialized/slow type owning a ba
 
 7. **As fast as Rust's `Vec`.** Built on 25 December 2026, and compared in `docs/bench/vec.md`. Records are the exception, which wait for step 3 of `O1`.
 8. **Loops** (`loops.md`), so that a walk is rewritten once.
-9. **Moving the code,** a directory at a time, each step measured as Track 1 was. The parser stays on `LinkedList`. Begun on 26 December 2026 with `std/crypto/blake3`. `std/bytes`, `std/fmt` and `std/encoding/json` followed, with a `join` that allocates once.
+9. **Moving the code,** a directory at a time, each step measured as Track 1 was. The parser stays on `LinkedList`. Begun on 26 December 2026 with `std/crypto/blake3`. `std/bytes`, `std/fmt` and `std/encoding/json` followed, with a `join` that allocates once. `split`, `lines` and `file_names` then gave a `Vec`. `entries` of both maps is next, with about 115 callers in `compiler/`, and after it the steps of the program tree.
    - `std/crypto/sha256` keeps its list of round constants for now. The optimiser writes out all 64 rounds when a list of known numbers is passed to a function that calls itself, and it does not do so for a `Vec` or a `for`, which makes hashing take 2.3 times the instructions. Unrolling a walk over a known `Vec` belongs to the LIR, and has to be there before `[1, 2, 3]` makes a `Vec`.
 10. **The end.** `[1, 2, 3]` makes a `Vec` everywhere, the chain moves to `std/collections/linked_list`, and `List` is gone.

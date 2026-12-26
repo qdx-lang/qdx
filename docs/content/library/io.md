@@ -121,7 +121,7 @@ pub union IoError {
 | `make_directory@std/os(path: string)` | `Result[(), IoError@std/os]` | Creates a directory, giving `AlreadyExists` if it exists. |
 | `make_directories@std/os(path: string)` | `Result[(), IoError@std/os]` | Creates a directory and every directory above it that is missing. Directories that already exist are left as they are, so making the same path twice succeeds. |
 | `remove_tree@std/os(path: string)` | `Result[(), IoError@std/os]` | Removes a file, or a directory with everything inside it, whatever the names there are. A path that does not exist is already removed, so it succeeds. |
-| `file_names@std/os(directory: string)` | `Result[List[string], IoError@std/os]` | The names in a directory, sorted, without `.` and `..`. A name that is not valid UTF-8 gives `NameNotText` with its bytes, so none is skipped. `names_in@std/os/sys/fs` reaches such names. |
+| `file_names@std/os(directory: string)` | `Result[Vec[string], IoError@std/os]` | The names in a directory, sorted, without `.` and `..`. A name that is not valid UTF-8 gives `NameNotText` with its bytes, so none is skipped. `names_in@std/os/sys/fs` reaches such names. |
 | `name.name_as_text@std/os()` | `Result[string, IoError@std/os]` | The `bytes` of a name the OS gave, as a `string`, or `NameNotText` with those bytes. |
 | `stat_file@std/os(path: string)` | `Result[FileStat@std/os, IoError@std/os]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
 | `rename_file@std/os(from: string, to: string)` | `Result[(), IoError@std/os]` | Atomically renames `from` to `to`, replacing `to` if it exists. |

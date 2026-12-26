@@ -24,8 +24,8 @@ In `std/text/string/`, for the type [`string`]({{< relref "/language/types#text"
 | `s.repeat(count: i64)` | `string` | `s` written `count` times. Stops if `count` is negative. | One allocation, filled by doubling. |
 | `s.contains(part: string)` | `bool` | Whether `part` appears anywhere in `s`. | As `index_of`. |
 | `s.index_of(part: string, from: i64)` | `Option[i64]` | The first position of `part` at or after `from`, or `None()`. | Up to the length of `s` times the length of `part`. |
-| `s.split(separator: string)` | `List[string]` | The pieces of `s` between separators, one more than there are separators. Stops if `separator` is empty. | As `index_of`, and a copy of each piece. |
-| `s.lines()` | `List[string]` | `s` split at each line end. A line end at the very end adds no empty item. | A copy of each line. |
+| `s.split(separator: string)` | `Vec[string]` | The pieces of `s` between separators, one more than there are separators. Stops if `separator` is empty. | As `index_of`, and a copy of each piece. |
+| `s.lines()` | `Vec[string]` | `s` split at each line end. A line end at the very end adds no empty item. | A copy of each line. |
 | `s.trim()` | `string` | `s` without ASCII white space at its ends, which is the space and the five characters from `\t` to `\x0d`. | Copies the rest. |
 | `s.replace(old: string, new: string)` | `string` | `s` with every `old` changed to `new`, from left to right. Stops if `old` is empty. | As `split`, and a copy. |
 | `s.ascii_lower()`, `s.ascii_upper()` | `string` | `s` with the case of its ASCII letters changed. Every other character stays as it is. | Copies `s`. |
@@ -54,9 +54,9 @@ fn main() -> i64 {
 ```
 
 ```output
-split: ["name=Zoë", "  age=31"]
+split: Vec["name=Zoë", "  age=31"]
 contains: true
-lines: ["one", "two"]
+lines: Vec["one", "two"]
 index_of: Some(value: 17)
 replaced: name: Zoë;  age: 31
 strip_prefix: Some(value: "Zoë;  age=31")
