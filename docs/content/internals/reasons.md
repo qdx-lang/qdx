@@ -3,7 +3,7 @@ title: Reasons for the rules
 weight: 5
 ---
 
-**While a value is changing, only one can see it.** A program must give the same result every time for the same inputs, and must be able to keep an old state while computing a new one. Both are simple because a change through `let mut`, `ambient mut` or `&mut` is seen only under that name, and every other name keeps the value it had. The `raw_` functions are the exception, and they exist so that the library and the engine can be written in qdx and not in another language.
+**While a value is changing, only one can see it.** A program must give the same result every time for the same inputs, and must be able to keep an old state while computing a new one. Both are simple because a change through `let mut`, `ambient mut` or `&mut` is seen only under that name, and every other name keeps the value it had. The `raw_` functions are the exception, and they exist so that the library can be written in qdx and not in another language.
 
 **Every name inside a function is its own.** A step that moves code, such as putting a function in place of its call, once had to notice by itself when a name hid another. Four bugs found in one day came from a step that did not, and each gave a wrong answer without a word. Names are now numbered once, right after checking, and a check that runs between steps in the fuzzer holds every later step to it. Chez Scheme reaches the same by making each variable an object. The hash of a function leaves names out, so numbering them changes nothing a program can see.
 
