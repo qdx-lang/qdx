@@ -127,6 +127,61 @@ impl<Q: Key> Table<Q> for Grouped<Q> {
   fn walk(&self) -> i64 { self.slots.iter().filter(|e| e.alive).map(|e| e.value).sum() }
 }
 
+// The numbers of entries in 1, 2 or 4 bytes each, by the size of the table, as `dict` in Python has them.
+#[derive(Clone)] enum Numbers { One(Vec<u8>), Two(Vec<u16>), Four(Vec<u32>) }
+trait Counts: Clone { fn sized(cap: usize) -> Self; fn len(&self) -> usize; fn at(&self, i: usize) -> usize; fn set(&mut self, i: usize, n: usize); }
+impl Counts for Vec<u32> {
+  fn sized(cap: usize) -> Self { vec![0; cap] }
+  #[inline(always)] fn len(&self) -> usize { Vec::len(self) }
+  #[inline(always)] fn at(&self, i: usize) -> usize { self[i] as usize }
+  #[inline(always)] fn set(&mut self, i: usize, n: usize) { self[i] = n as u32 }
+}
+impl Counts for Numbers {
+  fn sized(cap: usize) -> Numbers { if cap <= 256 { Numbers::One(vec![0; cap]) } else if cap <= 65536 { Numbers::Two(vec![0; cap]) } else { Numbers::Four(vec![0; cap]) } }
+  #[inline(always)] fn len(&self) -> usize { match self { Numbers::One(v) => v.len(), Numbers::Two(v) => v.len(), Numbers::Four(v) => v.len() } }
+  #[inline(always)] fn at(&self, i: usize) -> usize { match self { Numbers::One(v) => v[i] as usize, Numbers::Two(v) => v[i] as usize, Numbers::Four(v) => v[i] as usize } }
+  #[inline(always)] fn set(&mut self, i: usize, n: usize) { match self { Numbers::One(v) => v[i] = n as u8, Numbers::Two(v) => v[i] = n as u16, Numbers::Four(v) => v[i] = n as u32 } }
+}
+
+// Grouped, with the numbers held as N. When APART, a lookup reads only the keys and values, and the hashes lie in a table of their own for growing.
+#[derive(Clone)] struct Split<Q, N, const APART: bool> { entries: Vec<Entry<Q>>, pairs: Vec<(Q, i64)>, hashes: Vec<u64>, gone: Vec<bool>, marks: Vec<u8>, numbers: N, count: usize }
+impl<Q: Key, N: Counts, const APART: bool> Split<Q, N, APART> {
+  #[inline(always)] fn key(&self, i: usize) -> &Q { if APART { &self.pairs[i].0 } else { &self.entries[i].key } }
+  #[inline(always)] fn used(&self) -> usize { if APART { self.pairs.len() } else { self.entries.len() } }
+  #[inline(always)] fn spot(&self, h: u64, k: &Q) -> Option<usize> {
+    let cap = self.numbers.len(); if cap == 0 { return None } let mask = cap - 1; let mut p = h as usize & mask;
+    unsafe { let want = _mm256_set1_epi8((h >> 57) as i8); let none = _mm256_set1_epi8(EMPTY as i8);
+      loop {
+        let g = _mm256_loadu_si256(self.marks.as_ptr().add(p) as *const __m256i);
+        let mut hits = _mm256_movemask_epi8(_mm256_cmpeq_epi8(g, want)) as u32;
+        while hits != 0 { let q = (p + hits.trailing_zeros() as usize) & mask; let i = self.numbers.at(q); if *self.key(i) == *k { return Some(q) } hits &= hits - 1 }
+        if _mm256_movemask_epi8(_mm256_cmpeq_epi8(g, none)) != 0 { return None }
+        p = (p + WIDE) & mask
+      } }
+  }
+  fn free(&self, h: u64) -> usize { let mask = self.numbers.len() - 1; let mut p = h as usize & mask; while self.marks[p] < 0x80 { p = (p + 1) & mask } p }
+  fn mark(&mut self, p: usize, m: u8) { let cap = self.numbers.len(); self.marks[p] = m; let mut q = p + cap; while q < cap + WIDE { self.marks[q] = m; q += cap } }
+  fn rebuild(&mut self, cap: usize) {
+    if APART { if self.count != self.pairs.len() { let g = &self.gone; let mut i = 0; self.pairs.retain(|_| { i += 1; !g[i - 1] }); i = 0; self.hashes.retain(|_| { i += 1; !g[i - 1] }); self.gone.clear() } } else { self.entries.retain(|e| e.alive) }
+    self.numbers = N::sized(cap); self.marks = vec![EMPTY; cap + WIDE];
+    for i in 0..self.used() { let h = if APART { self.hashes[i] } else { self.entries[i].hash }; let p = self.free(h); self.mark(p, (h >> 57) as u8); self.numbers.set(p, i) }
+  }
+}
+impl<Q: Key, N: Counts, const APART: bool> Table<Q> for Split<Q, N, APART> {
+  fn new() -> Self { Split { entries: vec![], pairs: vec![], hashes: vec![], gone: vec![], marks: vec![], numbers: N::sized(0), count: 0 } }
+  fn put(&mut self, k: Q, v: i64) {
+    let h = k.h(); if let Some(p) = self.spot(h, &k) { let i = self.numbers.at(p); if APART { self.pairs[i].1 = v } else { self.entries[i].value = v } return }
+    let cap = self.numbers.len();
+    if cap == 0 { self.rebuild(8) } else if self.used() + 1 > cap * 7 / 8 { self.rebuild(if (self.count + 1) * 2 > cap * 7 / 8 { cap * 2 } else { cap }) }
+    let p = self.free(h); self.mark(p, (h >> 57) as u8); let i = self.used(); self.numbers.set(p, i);
+    if APART { self.pairs.push((k, v)); self.hashes.push(h); if !self.gone.is_empty() { self.gone.push(false) } } else { self.entries.push(Entry { hash: h, key: k, value: v, alive: true }) }
+    self.count += 1;
+  }
+  fn find(&self, k: &Q) -> Option<i64> { self.spot(k.h(), k).map(|p| { let i = self.numbers.at(p); if APART { self.pairs[i].1 } else { self.entries[i].value } }) }
+  fn drop_key(&mut self, k: &Q) { if let Some(p) = self.spot(k.h(), k) { let i = self.numbers.at(p); if APART { if self.gone.is_empty() { self.gone = vec![false; self.pairs.len()] } self.gone[i] = true } else { self.entries[i].alive = false } self.mark(p, GONE); self.count -= 1 } }
+  fn walk(&self) -> i64 { if !APART { self.entries.iter().filter(|e| e.alive).map(|e| e.value).sum() } else if self.gone.is_empty() { self.pairs.iter().map(|e| e.1).sum() } else { self.pairs.iter().zip(&self.gone).filter(|e| !e.1).map(|e| e.0.1).sum() } }
+}
+
 // The tree of std/collections/ordered_map. Every change copies the nodes on its way.
 #[derive(Clone)] struct Tree<Q>(Option<Rc<Knot<Q>>>);
 struct Knot<Q> { key: Q, value: i64, height: i64, left: Tree<Q>, right: Tree<Q> }
@@ -213,6 +268,8 @@ fn by_kind<Q: Key>(kind: &str, op: &str, k: i64, keys: Vec<Q>, asked: Vec<Q>, ab
     "shared btree" => run::<Q, Shared<Q>>(op, k, keys, asked, absent),
     "plain" => run::<Q, Plain<Q>>(op, k, keys, asked, absent),
     "tagged" => run::<Q, Tagged<Q>>(op, k, keys, asked, absent),
+    "narrow" => run::<Q, Split<Q, Numbers, false>>(op, k, keys, asked, absent),
+    "apart" => run::<Q, Split<Q, Vec<u32>, true>>(op, k, keys, asked, absent),
     "grouped" => run::<Q, Grouped<Q>>(op, k, keys, asked, absent),
     _ => panic!("unknown"),
   }

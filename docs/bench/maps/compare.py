@@ -16,6 +16,8 @@ kinds = [
     ("our `Map` in Rust", "rust", "plain"),
     ("tagged", "rust", "tagged"),
     ("grouped", "rust", "grouped"),
+    ("grouped, narrow", "rust", "narrow"),
+    ("grouped, apart", "rust", "apart"),
     ("qdx `OrderedMap`", "qdx", "ordered"),
     ("our `OrderedMap` in Rust", "rust", "tree"),
     ("`BTreeMap`", "rust", "btree"),

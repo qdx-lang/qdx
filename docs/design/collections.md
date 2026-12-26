@@ -1,6 +1,6 @@
 # Collections
 
-Status: decided on 26 December 2026, after measuring against Rust, Go and Chez Scheme. `Vec`, `Map`, `OrderedMap` and the linked list are built. What each of the others holds, and what changes inside the built ones, is below. `maps.md` keeps the measurements of the compiler's own tables, and `arrays.md` has fixed arrays.
+Status: decided on 26 December 2026, after measuring against Rust, Go and Chez Scheme and reading the sources of these and of Python. `Vec`, `Map`, `OrderedMap` and the linked list are built. What each of the others holds, and what changes inside the built ones, is below. `maps.md` keeps the measurements of the compiler's own tables, and `arrays.md` has fixed arrays.
 
 ## Goal
 
@@ -50,12 +50,16 @@ Today a bucket holds the number of an entry, and the entry has to be read to see
 
 - **`marks: Vec[u8]`** holds 7 bits of the hash for each bucket, or that it is empty or removed. A `u8x32` compares 32 of them at once, so an entry is read almost only when it is the right one. The first 32 marks are repeated at the end, so that a group may start anywhere.
 - **`numbers: Vec[u32]`** holds the number of the entry. With the marks a bucket takes 5 bytes instead of 8, and a map holds at most 4,294,967,295 entries.
-- **`slots`** stays what it is, the entries in the order they were added.
+- **`entries: Vec[(K, V)]`** holds the keys and values in the order they were added.
+- **`hashes: Vec[u64]`** holds the whole hash of each entry, which only growing needs. It is made together with the marks, so a map of up to 8 entries has none. Today it lies in the entry, where every lookup and every walk reads past it. Moving it out made walking about twice as fast, a lookup in a large map up to 13% faster and a copy 20 to 27% cheaper, and building at most 8% slower at 1,000 entries and more (`docs/bench/map.md`).
+- **Which entries are gone** is a table made when the first one is taken out, so a map that only grows never asks.
 - **The table is at most 7/8 full** instead of 3/4, since looking further costs little.
 - **A map of up to 8 entries has no table.** It compares its entries one after another. Many maps are this small (`maps.md`), and Go does the same up to 8.
 - **Taking an entry out marks its bucket empty** when the group it lies in still has an empty one, as in Go, since no search goes on past such a group. Only a full group needs the mark for a removed entry, which every later search has to step over.
 - **Text keys** are where the order costs most, 26.0 ns against 16.5 ns in Go at 100,000 entries. Part of that is our hash function, so one built on wide multiplication or the AES instructions is measured in the same step.
 - **Growing moves the whole table at once.** Go splits a large map into tables of 1,024 entries so that no single insert takes long. That costs every lookup a step, and no program here needs it.
+
+`dict` in Python keeps its entries in order as our `Map` does, and holds their numbers in 1, 2, 4 or 8 bytes by the size of the table. Tried here with 1, 2 and 4, that made a lookup of a number 0.4 to 1.0 ns slower, since the width has to be chosen each time. It is not taken.
 
 A bucket that holds 32 bits of the hash beside the number was measured too. It is simpler and needs no vectors, and it was hardly faster than today at 10,000 entries (6.5 ns), because its table takes 8 bytes for each bucket and leaves the cache as early.
 
@@ -83,13 +87,14 @@ A bucket that holds 32 bits of the hash beside the number was measured too. It i
 
 Taking the first item of a `Vec` copies all the others. 40,000 steps of a queue of 1,000 numbers took 785 MB on 26 December 2026.
 
+- **A ring and not blocks in a chain.** Python has blocks of 64 items linked both ways, so that nothing ever moves, and reading item `i` walks the blocks. In a ring every item is found at once, and it moves its items only when it doubles.
 - **One `Vec` whose size is a power of two,** where the queue starts, and how long it is. Item `i` is at `(start + i) & (size - 1)`, so the end goes on at the front.
 - **Every end is quick.** Adding and taking at both ends takes the same time however long the queue is, but for the moments in which it doubles.
 - **It is not `Vec` itself,** since `Vec` promises one block in order, which a `&[T]` and vectors depend on.
 
 ### `BinaryHeap` gives the smallest first
 
-Rust gives the largest and Go the smallest. What a heap is used for mostly wants the smallest, such as the next moment in a schedule or the nearest place in a search. Its functions say so in their names, `smallest` and `without_smallest`, so nobody has to remember which it is. It is one `Vec`, and `Order` decides.
+Rust gives the largest, Go and Python the smallest. What a heap is used for mostly wants the smallest, such as the next moment in a schedule or the nearest place in a search. Its functions say so in their names, `smallest` and `without_smallest`, so nobody has to remember which it is. It is one `Vec`, and `Order` decides.
 
 ### `LinkedList` stays small
 
@@ -97,7 +102,7 @@ It is for programs that keep many lists with the same end, which a `Vec` would c
 
 ## What each type offers
 
-Checked on 26 December 2026 function by function against the source of Rust 1.99.1, Go 1.27.5 and Chez Scheme 10.4.1, and against what `compiler/`, `std/`, `tasks/`, `qdx-ir`, `grep`, `time` and `engine` write by hand. "New" is what is missing today. `O1` changes how a change is written, for all types at once.
+Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5, Chez Scheme 10.4.1 and Python 3.12.3, and against what `compiler/`, `std/`, `tasks/`, `qdx-ir`, `grep`, `time` and `engine` write by hand. "New" is what is missing today. `O1` changes how a change is written, for all types at once.
 
 ### Rules
 
@@ -120,12 +125,18 @@ Checked on 26 December 2026 function by function against the source of Rust 1.99
 
 - **`filter_map` and `flat_map`** are written by hand as a `fold` that pushes in about 70 places, though not each of them would fit. `.filter(..).map(..)` makes a `Vec` in between in about 30 more.
 - **`vec_from(count, make)`** calls `make` with 0, 1 and so on up to `count`. About 35 places write it as a loop that pushes.
-- **`zip_with(other, join)`** goes through two at once and makes one item of each pair, as `vector-map` of Scheme does with two vectors. The `zip` of Rust needs a lazy iterator to be worth having, since it would make a `Vec` of pairs only to be walked. `loops.md` counted about 200 places that go through two lists at once. Two of different lengths stop the program, where Rust leaves out the rest without a word.
+- **`zip_with(other, join)`** goes through two at once and makes one item of each pair, as `vector-map` of Scheme does with two vectors. The `zip` of Rust needs a lazy iterator to be worth having, since it would make a `Vec` of pairs only to be walked. `loops.md` counted about 200 places that go through two lists at once. Two of different lengths stop the program. Rust leaves out the rest without a word, and Python does too unless it is asked with `strict=True`, which was added because leaving them out hid mistakes.
 - **`to_map`** takes pairs, `Vec[(K, V)]`. A map is filled by a `fold` in about 70 places. A later pair with the same key wins, as with `with_entry`.
 - **`group_by(key)`** gives `Map[K, Vec[T]]`, with the groups in the order their first item came.
 - **`unique`** keeps the first of equal items and the order. The `dedup` of Rust drops only neighbours, which surprises people.
 - **`search_sorted(item)`** gives `Ok(at)` or `Err(at)` with the place the item would go. Of equal items it is the first, as in Go. Rust gives any of them.
 - **`min_by` and `max_by`** take a key, as `sort_by` does. Of equal items the first one wins in both, as in Go. In Rust the last one wins in `max_by_key`.
+
+### Largest first
+
+`sort_by`, `BinaryHeap`, `OrderedMap` and `OrderedSet` all go by `Order`, smallest first. A key that is a number can be negated, and a text cannot. `sort_by(..).reverse()` also turns equal items around.
+
+`Reverse[T]` holds a value and orders it the other way round, as in Rust. `names.sort_by(|n| Reverse(value: n))` sorts from the last to the first and keeps equal items in order, and a heap of `Reverse` gives the largest first. One small type in `std/ops` does it for all four, so none of them needs a second function or a flag, as `reverse=True` in Python is.
 
 ### `VecDeque[T]`
 
@@ -190,15 +201,16 @@ Checked on 26 December 2026 function by function against the source of Rust 1.99
 | `sort_unstable`, `select_nth_unstable` | They are faster because equal items may change places. `sort` is about half as fast as in Rust at 1,000 random numbers (`docs/bench/vec.md`), and making it faster serves every program. |
 | `drain`, `splice`, `split_off`, `swap_remove`, `extract_if`, `rotate_left` | Each is a `slice` and an `append`, or a `partition`. |
 | `peekable`, `scan`, `take_while`, `step_by`, `cycle`, `chain` | They are steps of a lazy iterator. A `for` with `break` says the same. |
+| In Python, `Counter`, `defaultdict`, `nsmallest`, `heapreplace`, `merge`, a `deque` with `maxlen` | Counting is `update(key, 0, \|n\| n + 1)`, and a missing key is the start of `update`. The others are rare and made of the functions above. |
 | `symmetric_difference`, `is_superset`, `get_or_insert`, `replace`, `take` of sets | They are rare, and each is one line with the functions above. |
 
 ### Still open
 
 These belong to the language and not to a function, since a function would have to make a `Vec` first (`loops.md`).
 
-- **The number of an item in a `for`.** 52 places keep a counter beside a loop. Go gives it in every loop, as `for i, x := range v`.
+- **The number of an item in a `for`.** 52 places keep a counter beside a loop. Go gives it in every loop, as `for i, x := range v`, and Python has `enumerate`.
 - **Two at once in a `for`,** where `zip_with` does not fit because the body does more than make an item.
-- **A `for` from the end.** Go has `Backward` for it and Rust `rev`. Today it is a `while` that counts down, or a `reverse` that copies.
+- **A `for` from the end.** Go has `Backward` for it, Rust `rev` and Python `reversed`. Today it is a `while` that counts down, or a `reverse` that copies.
 
 ## What was left out
 
@@ -214,7 +226,7 @@ Each step has unit tests, a comparison with a simple model on random operations,
 1. **The new functions of `Vec`,** and `pop` and `VecPop` go.
 2. **The new functions of `Map`,** then **`Set` and `OrderedSet`** on top of the maps, and `Map[K, bool]` or `OrderedMap[K, bool]` in `compiler/` and `std/` moves to them.
 3. **`VecDeque`.**
-4. **`Map` in groups,** measured on the compiler's own build too. Its entries stay where they are, so `O1` changes nothing in it.
+4. **`Map` in groups,** measured on the compiler's own build too. Its entries stay in one `Vec`, so `O1` changes nothing in how it finds them.
 5. **`BinaryHeap`.**
 6. **`OrderedMap` as a shared B-tree,** with the functions it lacks, after `Rc[T]` of `O1`. `OrderedSet` gets `without` and its functions in order with it.
 7. **The compiler's scope tables** are measured on it, which decides about the hash trie.
