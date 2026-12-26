@@ -286,11 +286,11 @@ fn applied(f: fn(i64, i64) -> i64, a: i64, b: i64) -> i64 { f(a, b) }
 
 fn main() -> i64 {
   let offset = 1;
-  applied(|a, b| a + b, 6, 7) + applied(|a, b| a * b + offset, 6, 7)
+  print("{}", applied(|a, b| a + b, 6, 7) + applied(|a, b| a * b + offset, 6, 7))
 }
 ```
 
-```status
+```output
 56
 ```
 
@@ -301,10 +301,10 @@ There are no classes and no methods inside a type. A function whose first parame
 ```qdx
 fn plus(self: i64, n: i64) -> i64 { self + n }
 
-fn main() -> i64 { 40.plus(1).plus(1) }
+fn main() -> i64 { print("{}", 40.plus(1).plus(1)) }
 ```
 
-```status
+```output
 42
 ```
 
@@ -323,10 +323,10 @@ There are no global variables. A fixed value known when the program is compiled 
 ```qdx
 const dice_sides: i64 = 6
 
-fn main() -> i64 { dice_sides * 2 }
+fn main() -> i64 { print("{}", dice_sides * 2) }
 ```
 
-```status
+```output
 12
 ```
 
@@ -335,10 +335,10 @@ fn main() -> i64 { dice_sides * 2 }
 A character literal such as `'a'` takes its type from where it is used, as a number does, so it is a `char` or the number of an ASCII character. There is no `text[i]` and no `.length`. Use `byte_at`, which gives a `u8`, and `len`.
 
 ```qdx
-fn main() -> i64 { i64("abc".byte_at(1) - 'a') + "abc".len() }
+fn main() -> i64 { print("{}", i64("abc".byte_at(1) - 'a') + "abc".len()) }
 ```
 
-```status
+```output
 4
 ```
 

@@ -20,10 +20,10 @@ extern qdx {
   fn raw_args() -> pointer using (io)
 }
 
-fn main() -> i64 { raw_word(raw_args()) - 1 }
+fn main() -> i64 { print("{}", raw_word(raw_args()) - 1) }
 ```
 
-```status
+```output
 0
 ```
 
@@ -46,10 +46,10 @@ fn main() -> i64 {
     let b = fresh();
     (a + b, next)
   };
-  sum + count
+  print("{}", sum + count)
 }
 ```
 
-```status
+```output
 33
 ```

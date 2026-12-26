@@ -36,11 +36,11 @@ fn main() -> i64 {
   let small: u8 = 200;
   let wrapped: u8 = small + 100;
   let fitted: Option[i8] = small.try_into();
-  if wrapped == 44 and i8(small) == -56 and fitted == None() { 0 } else { 1 }
+  print("{}", if wrapped == 44 and i8(small) == -56 and fitted == None() { 0 } else { 1 })
 }
 ```
 
-```status
+```output
 0
 ```
 
@@ -76,11 +76,11 @@ fn average(total: f64, count: i64) -> f64 { total / f64(count) }
 
 fn main() -> i64 {
   let third: f32 = 1.0 / 3.0;
-  if average(10.0, 4) == 2.5 and i64(-2.7) == -2 and f64(third) != 1.0 / 3.0 { 0 } else { 1 }
+  print("{}", if average(10.0, 4) == 2.5 and i64(-2.7) == -2 and f64(third) != 1.0 / 3.0 { 0 } else { 1 })
 }
 ```
 
-```status
+```output
 0
 ```
 
@@ -95,21 +95,21 @@ A float literal has digits on both sides of a dot, an exponent after `e`, or bot
 An integer literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`, with `_` allowed between digits (as in `1_000_000` or `0xff_00`), and its type comes from how it is used, as [integer types]({{< relref "/language/types#integer-types" >}}) describes. A decimal literal must fit its type as it is written, and a `-` written right before it counts, so `-128` fits an `i8`. A hexadecimal literal gives the bits of its type and must fit its width, so `0xFF` is 255 as a `u8` and -1 as an `i8`, and `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`. A literal between double quotes sits on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, `\x41` the byte with that hexadecimal value, written with two hexadecimal digits, and `\u{e9}` the character with that hexadecimal number, written with one to six. It is a `string` or `bytes` by how it is used, and a `string` when nothing decides it.
 
 ```qdx
-fn main() -> i64 { "a\tb\n\\\"\x41".len() }
+fn main() -> i64 { print("{}", "a\tb\n\\\"\x41".len()) }
 ```
 
-```status
+```output
 7
 ```
 
 A literal between single quotes is one character. It is a `char`, unless its use needs a number, where it is the character's number, so `b.byte_at(i) == 'a'` compares two `u8`s. Only an ASCII character can be a number, because the number of any other is not a byte of it. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`, and that `\x` goes up to `\x7f`.
 
 ```qdx
-fn main() -> i64 { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 } else { 0 } }
+fn main() -> i64 { print("{}", 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34) }
 ```
 
-```status
-1
+```output
+true
 ```
 
 ## Text
@@ -125,11 +125,11 @@ fn main() -> i64 {
   let text = greeting;
   let data: bytes = "Zoë";
   let last = 'ë';
-  if text.to_bytes() == data and u32(last) == 235 { data.len() } else { 0 }
+  print("{}", if text.to_bytes() == data and u32(last) == 235 { data.len() } else { 0 })
 }
 ```
 
-```status
+```output
 4
 ```
 
@@ -148,11 +148,11 @@ fn swap[A, B](p: (A, B)) -> (B, A) { (p.1, p.0) }
 
 fn main() -> i64 {
   let (a, b) = swap((10, 32));
-  a + b
+  print("{}", a + b)
 }
 ```
 
-```status
+```output
 42
 ```
 

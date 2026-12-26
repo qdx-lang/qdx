@@ -58,10 +58,10 @@ fn checked(points: i64) -> i64 {
 test negative_points_stop stops "negative score" { checked(-1) }
 test other_points_pass_through { checked(5) == 5 }
 
-fn main() -> i64 { checked(5) }
+fn main() -> i64 { print("{}", checked(5)) }
 ```
 
-```status
+```output
 5
 ```
 

@@ -5,28 +5,74 @@ weight: 2
 
 A few short programs that show what is different about qdx. Each one is compiled and run whenever the project builds, and the output or compiler message under it is what actually came out.
 
+## Every case is handled
+
+A `match` covers every case of a union and has no catch-all arm, so adding a case to a union makes the compiler point at each `match` that does not handle it yet.
+
+```qdx
+union Light { Red(), Amber(), Green() }
+
+fn next(self: Light) -> Light {
+  match self {
+    Red() => Green(),
+    Green() => Amber()
+  }
+}
+~
+~fn main() -> i64 { 0 }
+```
+
+```error
+4:3: error: match on 'Light' is missing: Amber
+```
+
+## One search finds any name
+
+There are no import statements. A name from another directory carries that directory's path after `@`, so people and agents find its definition with one search, and adding a call leaves the top of the file alone.
+
+```qdx
+fn main() -> i64 {
+  if is_file@std/os("notes.txt") {
+    print("the notes are here")
+  } else {
+    print("no notes yet")
+  }
+}
+```
+
+```output
+no notes yet
+```
+
 ## Tests live under the code
 
 A test sits right after the function it checks and is compiled with every build. Moving or deleting the function takes its tests along, and since qdx has no comments, the tests are also its documentation.
 
 ```qdx
-record Roll { a: i64, b: i64 }
-
-fn score(self: Roll) -> i64 {
-  let sum = self.a + self.b;
-  if self.a == self.b { sum * 2 } else { sum }
+union Visitor {
+  Child(),
+  Adult(),
+  Group(size: i64)
 }
-test doubles_count_twice { Roll(a: 6, b: 6).score() == 24 }
-test others_count_once { Roll(a: 2, b: 5).score() == 7 }
+
+fn price(self: Visitor) -> i64 {
+  match self {
+    Child() => 5,
+    Adult() => 10,
+    Group(size) => size * 8
+  }
+}
+test a_group_pays_8_each {
+  Group(size: 4).price() == 32
+}
 
 fn main() -> i64 {
-  let r = Roll(a: 3, b: 3);
-  print("scored {}", r.score())
+  print("{}", Group(size: 4).price())
 }
 ```
 
 ```output
-scored 12
+32
 ```
 
 ## Loops and lists read as you expect
@@ -73,18 +119,22 @@ Err(error: Zero())
 Err(error: Parse(error: InvalidDigit(at: 2)))
 ```
 
-## Names carry their address
+## Derives are ordinary code
 
-There are no import statements. A name from another directory is written with that directory's path after `@`, so a search for the name finds its definition, and adding a call leaves the top of the file alone.
+`#[derive(ToJson)]` writes the function that turns a record into JSON. The derive is a [macro]({{< relref "/language/macros" >}}) written in qdx, so a program can write its own in the same way, and the code it makes is checked like any other.
 
 ```qdx
+#[derive(ToJson@std/encoding/json/derive)]
+record User { name: string, age: i64 }
+
 fn main() -> i64 {
-  print("{}", "abc".sha256@std/crypto/sha256().hex_of())
+  let user = User(name: "ann", age: 31);
+  print("{}", user.to_json@std/encoding/json())
 }
 ```
 
 ```output
-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+{"name":"ann","age":31}
 ```
 
 ## Signatures say what a function reaches
@@ -118,25 +168,4 @@ fn main() -> i64 { greet("qdx") }
 
 ```error
 4:1: error: test 'greet_says_hello' uses the capability 'io', which is not available in tests
-```
-
-## Every case is handled
-
-A `match` covers every case of a union and has no catch-all arm, so adding a case to a union makes the compiler point at each `match` that does not handle it yet.
-
-```qdx
-union Light { Red(), Amber(), Green() }
-
-fn next(self: Light) -> Light {
-  match self {
-    Red() => Green(),
-    Green() => Amber()
-  }
-}
-
-fn main() -> i64 { 0 }
-```
-
-```error
-4:3: error: match on 'Light' is missing: Amber
 ```

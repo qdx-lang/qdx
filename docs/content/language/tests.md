@@ -13,10 +13,10 @@ fn round_score(first_die: i64, second_die: i64) -> i64 {
 test a_double_scores_twice_the_sum { round_score(6, 6) == 24 }
 test any_other_roll_scores_the_sum { round_score(2, 5) == 7 }
 
-fn main() -> i64 { round_score(1, 2) }
+fn main() -> i64 { print("{}", round_score(1, 2)) }
 ```
 
-```status
+```output
 3
 ```
 
@@ -45,10 +45,10 @@ impl Sized for Line {
   test size_of_a_line_is_its_length { Line(length: 4).size() == 4 }
 }
 
-fn main() -> i64 { Line(length: 4).size() }
+fn main() -> i64 { print("{}", Line(length: 4).size()) }
 ```
 
-```status
+```output
 4
 ```
 

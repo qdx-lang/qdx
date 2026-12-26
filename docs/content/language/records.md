@@ -12,10 +12,10 @@ record Point { x: i64, y: i64 }
 
 fn moved_right(self: Point, by: i64) -> Point { Point(x: self.x + by, y: self.y) }
 
-fn main() -> i64 { Point(x: 3, y: 4).moved_right(10).x }
+fn main() -> i64 { print("{}", Point(x: 3, y: 4).moved_right(10).x) }
 ```
 
-```status
+```output
 13
 ```
 
@@ -70,11 +70,11 @@ fn kind_code(self: Shape) -> i64 {
 }
 
 fn main() -> i64 {
-  Rectangle(width: 6, height: 7).area() + Nothing().kind_code() + Square(side: 5).kind_code()
+  print("{}", Rectangle(width: 6, height: 7).area() + Nothing().kind_code() + Square(side: 5).kind_code())
 }
 ```
 
-```status
+```output
 47
 ```
 
@@ -98,11 +98,11 @@ fn leaf(value: i64) -> Tree { Tree(line: 1, kind: Leaf(value: value)) }
 
 fn main() -> i64 {
   let call = Tree(line: 2, kind: Call(name: "f", args: [leaf(1), leaf(2)]));
-  Tree(line: 3, kind: Pair(left: call, right: leaf(4))).total(0)
+  print("{}", Tree(line: 3, kind: Pair(left: call, right: leaf(4))).total(0))
 }
 ```
 
-```status
+```output
 7
 ```
 
@@ -121,11 +121,11 @@ fn total(self: Numbers, sum: i64) -> i64 {
 }
 
 fn main() -> i64 {
-  NumberThen(first: 1, rest: NumberThen(first: 2, rest: NoNumbers())).total(0)
+  print("{}", NumberThen(first: 1, rest: NumberThen(first: 2, rest: NoNumbers())).total(0))
 }
 ```
 
-```status
+```output
 3
 ```
 

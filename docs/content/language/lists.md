@@ -26,11 +26,11 @@ fn total(self: List[i64], sum: i64) -> i64 {
 fn main() -> i64 {
   let first = [10, 20];
   let none: List[i64] = [];
-  (first ++ none ++ [12]).total(0)
+  print("{}", (first ++ none ++ [12]).total(0))
 }
 ```
 
-```status
+```output
 42
 ```
 

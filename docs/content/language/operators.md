@@ -42,23 +42,22 @@ The bit operators work on the bits of their type's width:
 A bit operator has no order with arithmetic or with a different bit operator, so mixing them needs parentheses: `(x >> 4) & 15`, not `x >> 4 & 15`. `&`, `|` and `^` chain with themselves, as in `a | b | c`, and group from the left. Shifts do not chain. Comparisons come after all of them, so `x & 1 == 0` is `(x & 1) == 0`.
 
 ```qdx
-fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
-
 fn main() -> i64 {
-  count((12 & 10) == 8) + count((12 | 10) == 14) + count((12 ^ 10) == 6) + count(~0 == -1)
-    + count(1 << 63 < 0) + count(-7 >> 1 == -4) + count(-1 >>> 60 == 15) + count(0xff == 255)
+  print("{} {} {}", 12 & 10, 12 | 10, 12 ^ 10);
+  print("{} {} {} {}", ~0, 5 << 2, -7 >> 1, -1 >>> 60)
 }
 ```
 
-```status
-8
+```output
+8 14 6
+-1 20 -4 15
 ```
 
 ```qdx
-fn main() -> i64 { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
+fn main() -> i64 { print("{}", 2 + 3 * 4 - 10 / 4 - 7 % 4) }
 ```
 
-```status
+```output
 9
 ```
 
@@ -66,11 +65,11 @@ fn main() -> i64 { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
 fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
 
 fn main() -> i64 {
-  count(1 < 2 and not (2 < 1)) + count(false or 3 >= 3) + count(true != false)
+  print("{}", count(1 < 2 and not (2 < 1)) + count(false or 3 >= 3) + count(true != false))
 }
 ```
 
-```status
+```output
 3
 ```
 
@@ -101,12 +100,12 @@ record Point { x: i64, y: i64 }
 fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
 
 fn main() -> i64 {
-  count(Point(x: 1, y: 9) == Point(x: 1, y: 9)) + count(Point(x: 1, y: 9) < Point(x: 2, y: 0))
-    + count([1, 2] < [1, 3]) + count([1] < [1, 2])
+  print("{}", count(Point(x: 1, y: 9) == Point(x: 1, y: 9)) + count(Point(x: 1, y: 9) < Point(x: 2, y: 0))
+    + count([1, 2] < [1, 3]) + count([1] < [1, 2]))
 }
 ```
 
-```status
+```output
 4
 ```
 
@@ -164,10 +163,10 @@ impl Add[Duration, Instant] for Instant {
 
 fn main() -> i64 {
   let gap = Instant(at: 9) - Instant(at: 4);
-  (Instant(at: 1) + gap).at
+  print("{}", (Instant(at: 1) + gap).at)
 }
 ```
 
-```status
+```output
 6
 ```

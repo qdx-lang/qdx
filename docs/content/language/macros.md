@@ -16,10 +16,10 @@ const fn power_code(base: Code[i64], exponent: i64) -> Code[i64] {
 
 fn cube(n: i64) -> i64 { $(power_code(code { n }, 3)) }
 
-fn main() -> i64 { cube(2) }
+fn main() -> i64 { print("{}", cube(2)) }
 ```
 
-```status
+```output
 8
 ```
 
@@ -102,11 +102,11 @@ record User { age: i64, name: string }
 
 fn main() -> i64 {
   let u = User(age: 31, name: "ann");
-  $(size_code(code { u }))
+  print("{}", $(size_code(code { u })))
 }
 ```
 
-```status
+```output
 11
 ```
 
@@ -137,11 +137,11 @@ record User { age: i64, #[skip] name: string }
 
 fn main() -> i64 {
   let u = User(age: 31, name: "ann");
-  $(size_code(code { u }))
+  print("{}", $(size_code(code { u })))
 }
 ```
 
-```status
+```output
 8
 ```
 

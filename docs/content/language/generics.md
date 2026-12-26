@@ -21,11 +21,11 @@ fn total(self: Seq[i64], sum: i64) -> i64 {
 
 fn main() -> i64 {
   let p = Pair(first: "items", second: More(head: 20, tail: More(head: 22, tail: Done())));
-  p.second.total(0)
+  print("{}", p.second.total(0))
 }
 ```
 
-```status
+```output
 42
 ```
 
@@ -44,11 +44,11 @@ fn count[T](self: Seq[T], so_far: i64) -> i64 {
 }
 
 fn main() -> i64 {
-  More(head: "a", tail: Done()).count(0) + More(head: 7, tail: More(head: 8, tail: Done())).count(0)
+  print("{}", More(head: "a", tail: Done()).count(0) + More(head: 7, tail: More(head: 8, tail: Done())).count(0))
 }
 ```
 
-```status
+```output
 3
 ```
 
@@ -66,11 +66,11 @@ Each copy of the function compares the way its type does, as [comparing values](
 fn smaller[T: Order](a: T, b: T) -> T { if a < b { a } else { b } }
 
 fn main() -> i64 {
-  if smaller("pear", "fig") == "fig" { smaller(7, 5) } else { 0 }
+  print("{}", if smaller("pear", "fig") == "fig" { smaller(7, 5) } else { 0 })
 }
 ```
 
-```status
+```output
 5
 ```
 
@@ -281,10 +281,10 @@ impl Scaled[Pair, i64] for Pair {
 
 fn twice[T: Scaled[i64]](value: T) -> T { value.scale(2).scale(2) }
 
-fn main() -> i64 { twice(Pair(x: 1, y: 2)).scale(Pair(x: 1, y: 1)) }
+fn main() -> i64 { print("{}", twice(Pair(x: 1, y: 2)).scale(Pair(x: 1, y: 1))) }
 ```
 
-```status
+```output
 12
 ```
 
@@ -311,11 +311,11 @@ fn narrowed[T: Whole](value: i64) -> T { T(value) }
 fn main() -> i64 {
   let small: u8 = 200;
   let wrapped: i16 = narrowed(65530);
-  i64(small.doubled()) + i64(wrapped)
+  print("{}", i64(small.doubled()) + i64(wrapped))
 }
 ```
 
-```status
+```output
 138
 ```
 
@@ -371,9 +371,9 @@ const fn count_documented[T]() -> i64 {
   }))
 }
 
-fn main() -> i64 { $(count_documented[Settings]()) + type_notes[Settings]().len() }
+fn main() -> i64 { print("{}", $(count_documented[Settings]()) + type_notes[Settings]().len()) }
 ```
 
-```status
+```output
 2
 ```

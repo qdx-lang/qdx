@@ -183,10 +183,10 @@ fn len_of(items: List[i64], sum: i64) -> i64 {
   match items { Nil() => sum, Cons(_, tail) => len_of(tail, sum + 1) }
 }
 
-fn main() -> i64 { len_of([4, 5, 6], 0) }
+fn main() -> i64 { print("{}", len_of([4, 5, 6], 0)) }
 ```
 
-```status
+```output
 3
 ```
 

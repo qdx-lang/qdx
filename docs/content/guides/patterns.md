@@ -151,10 +151,10 @@ fn highest(self: string, index: i64, best: u8) -> u8 {
   else { self.highest(index + 1, best) }
 }
 
-fn main() -> i64 { i64("\x03\x09\x04".highest(0, 0)) }
+fn main() -> i64 { print("{}", i64("\x03\x09\x04".highest(0, 0))) }
 ```
 
-```status
+```output
 9
 ```
 
@@ -193,12 +193,12 @@ fn failure_of(rule: string, holds: bool) -> i64 {
 }
 
 fn main() -> i64 {
-  failure_of("a double scores twice the sum", round_score(6, 6) == 24)
-    + failure_of("any other roll scores the sum", round_score(2, 5) == 7)
+  print("{}", failure_of("a double scores twice the sum", round_score(6, 6) == 24)
+    + failure_of("any other roll scores the sum", round_score(2, 5) == 7))
 }
 ```
 
-```status
+```output
 0
 ```
 
@@ -214,11 +214,11 @@ fn round_score(first_die: i64, second_die: i64) -> i64 {
 
 fn main() -> i64 {
   expect(round_score(6, 6) == 24);
-  expect(round_score(2, 5) == 7)
+  print("{}", expect(round_score(2, 5) == 7))
 }
 ```
 
-```status
+```output
 0
 ```
 

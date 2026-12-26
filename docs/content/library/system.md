@@ -164,10 +164,10 @@ In `std/os/syscall/`, the calls every OS has, with what only one OS has in `std/
 In `std/arch/` (written `@std/arch`) for target architecture sizes and `std/runtime/` (written `@std/runtime`) for `--count-instructions` counter slots. They hold on every OS qdx targets.
 
 ```qdx
-fn main() -> i64 { word_bits@std/arch }
+fn main() -> i64 { print("{}", word_bits@std/arch) }
 ```
 
-```status
+```output
 64
 ```
 
@@ -246,10 +246,10 @@ target os {
   }
 }
 
-fn main() -> i64 { output_handle() }
+fn main() -> i64 { print("{}", output_handle()) }
 ```
 
-```status
+```output
 1
 ```
 

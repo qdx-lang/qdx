@@ -229,11 +229,11 @@ This program runs itself once more with an argument, and the second run stops wi
 
 ```qdx
 fn main() -> i64 {
-  if arg_count() > 1 { halt(7) } else { command_of@std/os/exec(arg(0), ["again"]).spawn().unwrap().wait().unwrap().code() }
+  print("{}", if arg_count() > 1 { halt(7) } else { command_of@std/os/exec(arg(0), ["again"]).spawn().unwrap().wait().unwrap().code() })
 }
 ```
 
-```status
+```output
 7
 ```
 

@@ -66,12 +66,12 @@ Any `Hash` value feeds into a chosen algorithm the same way:
 fn main() -> i64 {
   let a = [1, 2].hash(sha256_start@std/crypto/sha256()).finish();
   let b = [2, 1].hash(sha256_start@std/crypto/sha256()).finish();
-  if a != b and Some(value: "a").hash(sha256_start@std/crypto/sha256()).finish()
-      == Some(value: "a").hash(sha256_start@std/crypto/sha256()).finish() { 0 } else { 1 }
+  print("{}", if a != b and Some(value: "a").hash(sha256_start@std/crypto/sha256()).finish()
+      == Some(value: "a").hash(sha256_start@std/crypto/sha256()).finish() { 0 } else { 1 })
 }
 ```
 
-```status
+```output
 0
 ```
 
@@ -191,11 +191,11 @@ union Move { Step(dx: i64, dy: i64), Wait() }
 
 fn main() -> i64 {
   let moves = [Step(dx: 1, dy: -1), Wait()];
-  if moves.encode_value().decode_value[List[Move]]() == Ok(value: moves) { 0 } else { 1 }
+  print("{}", if moves.encode_value().decode_value[List[Move]]() == Ok(value: moves) { 0 } else { 1 })
 }
 ```
 
-```status
+```output
 0
 ```
 
@@ -217,10 +217,10 @@ const fn price_code[T](value: Code[T]) -> Code[i64] {
   }))
 }
 
-fn main() -> i64 { (1, 2).price() + (3, (4, 5), 6).price() }
+fn main() -> i64 { print("{}", (1, 2).price() + (3, (4, 5), 6).price()) }
 ```
 
-```status
+```output
 21
 ```
 
@@ -244,12 +244,12 @@ fn double(n: i64) -> i64 { n * 2 }
 fn main() -> i64 {
   let saved = double.encode_value();
   match saved.decode_value[fn(i64) -> i64]() {
-    Ok(f) => f(21),
-    Err(_) => 0
+    Ok(f) => print("{}", f(21)),
+    Err(_) => print("no function")
   }
 }
 ```
 
-```status
+```output
 42
 ```

@@ -8,10 +8,10 @@ A function names each parameter with its type, and its result type after `->`. T
 ```qdx
 fn area(width: i64, height: i64) -> i64 { width * height }
 
-fn main() -> i64 { area(6, 7) }
+fn main() -> i64 { print("{}", area(6, 7)) }
 ```
 
-```status
+```output
 42
 ```
 
@@ -25,14 +25,14 @@ record Point { x: i64, y: i64 }
 fn moved_right(self: Point, by: i64) -> Point { Point(x: self.x + by, y: self.y) }
 
 fn main() -> i64 {
-  Point(x: 1, y: 2)
+  let moved = Point(x: 1, y: 2)
     .moved_right(10)
-    .moved_right(30)
-    .x
+    .moved_right(30);
+  print("{}", moved.x)
 }
 ```
 
-```status
+```output
 41
 ```
 
@@ -155,10 +155,10 @@ A parameter written `const name: type` takes its argument when the program is co
 ```qdx
 fn scaled(const by: i64, n: i64) -> i64 { if by == 1 { n } else { n * by } }
 
-fn main() -> i64 { scaled(6, 7) }
+fn main() -> i64 { print("{}", scaled(6, 7)) }
 ```
 
-```status
+```output
 42
 ```
 
@@ -206,10 +206,10 @@ const word: i64 = 8
 
 const words_per_page: i64 = page / word
 
-fn main() -> i64 { words_per_page - 500 }
+fn main() -> i64 { print("{}", words_per_page - 500) }
 ```
 
-```status
+```output
 12
 ```
 
@@ -224,10 +224,10 @@ const fn total(items: List[i64]) -> i64 { items.fold(0, |sum, n| sum + n) }
 
 const sum: i64 = total(primes)
 
-fn main() -> i64 { ports.value_of("http").unwrap() + sum }
+fn main() -> i64 { print("{}", ports.value_of("http").unwrap() + sum) }
 ```
 
-```status
+```output
 97
 ```
 
@@ -252,10 +252,10 @@ static limit: i64 = 40
 #[keep]
 static build: string = "qdx-build 1.2.0"
 
-fn main() -> i64 { limit + 2 }
+fn main() -> i64 { print("{}", limit + 2) }
 ```
 
-```status
+```output
 42
 ```
 
@@ -277,11 +277,11 @@ fn main() -> i64 {
   let sum = 2 + 3;
   let sum = sum * 2;
   let inner = { let sum = 100; sum + 1 };
-  sum + inner
+  print("{}", sum + inner)
 }
 ```
 
-```status
+```output
 111
 ```
 
@@ -386,10 +386,10 @@ fn digits(self: i64) -> i64 {
   if self < 10 { 1 } else if self < 100 { 2 } else { 3 }
 }
 
-fn main() -> i64 { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
+fn main() -> i64 { print("{}", 5.digits() * 100 + 50.digits() * 10 + 500.digits()) }
 ```
 
-```status
+```output
 123
 ```
 
@@ -402,10 +402,10 @@ fn count_down(remaining: i64) -> i64 {
   if remaining == 0 { 7 } else { count_down(remaining - 1) }
 }
 
-fn main() -> i64 { count_down(10000000) }
+fn main() -> i64 { print("{}", count_down(10000000)) }
 ```
 
-```status
+```output
 7
 ```
 
