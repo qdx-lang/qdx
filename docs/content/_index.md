@@ -8,7 +8,7 @@ qdx is an agent-first programming language for building type-safe and high-perfo
 
 It is a strict, compiled language. Values never change after they are made, every construct has one accepted form, and the compiler turns source files directly into a native Linux or Windows executable with no external toolchain.
 
-The language is at an early stage. [Status]({{< relref "/project/status" >}}) says exactly what exists today and what does not.
+The language is at an early stage. [Start]({{< relref "/learn/start#what-qdx-cannot-do-yet" >}}) says what it cannot do yet.
 
 ## Where to look
 

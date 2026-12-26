@@ -1,13 +1,19 @@
 ---
 title: Start
-weight: 2
+weight: 1
 ---
 
-## What you need
+Clone the repository and run a program. There is nothing to install.
 
-A checkout of the repository, on an x86-64-v3 processor, which has AVX2 and BMI2, with Linux 5.14 or later. There is nothing to install. The compiler is the file `bootstrap/qdx`, and the library is in `std/`. Run every command below from the root of the checkout.
+```sh
+git clone https://github.com/qdx-lang/qdx
+cd qdx
+bootstrap/qdx run examples/scores -- examples/scores/scores.txt
+```
 
-## Compile and run
+This needs an x86-64-v3 processor, which has AVX2 and BMI2, with Linux 5.14 or later. The compiler is the file `bootstrap/qdx`, and the library is in `std/`. Run every command below from the root of the checkout.
+
+## Your first program
 
 Put this in `hello.qdx`.
 
@@ -21,20 +27,20 @@ fn main() -> i64 {
 hello
 ```
 
-Compile it to an executable, then run that:
+Run it:
+
+```sh
+bootstrap/qdx run hello.qdx
+```
+
+Or write an executable, which needs nothing else to run:
 
 ```sh
 bootstrap/qdx build hello.qdx -o hello
 ./hello
 ```
 
-Or compile and run in one step, leaving no file behind:
-
-```sh
-bootstrap/qdx run hello.qdx
-```
-
-A program is one file, or a directory with all the files in it. `print` is in `std/fmt/`, which is part of every program, so it needs no address. There is no import statement. See [modules]({{< relref "/language/modules#modules" >}}) for programs of several directories.
+A program is one file, or a directory with all the files in it. `print` is part of every program, so there is nothing to import. See [modules]({{< relref "/language/modules#modules" >}}) for programs of several directories.
 
 ## The exit status
 
@@ -93,8 +99,20 @@ bootstrap/qdx run tasks -- check
 
 The last line counts the tests that passed and failed.
 
+## What qdx cannot do yet
+
+qdx is at an early stage. It has no version numbers, and it can change on any day.
+
+- **Memory is given back only by a [region]({{< relref "/language/regions" >}}).** Outside one, nothing is freed while a program runs.
+- **It runs on two systems,** `x86_64-linux` and `x86_64-windows`. The compiler itself runs on Linux.
+- **There is no debugger.**
+- **Libraries come from local directories,** not yet over the network.
+- **The program works on one thread.**
+
+If these pages do not describe something, it does not exist, even if another language has it.
+
 ## What to read next
 
-[The language]({{< relref "/language" >}}) has every rule, one topic to a page. If you already program in another language, [Coming from other languages]({{< relref "/guides/differences" >}}) is shorter and lists what differs.
+Take the [tour]({{< relref "/learn/tour" >}}) to see what is different about qdx, then go on with [values and functions]({{< relref "/learn/values" >}}). If you already program in another language, [Coming from other languages]({{< relref "/guides/differences" >}}) is shorter.
 
-To see how real programs are written, read the source in the repository. `std/collections/list/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program, and `compiler/parse/` is a larger one that turns tokens into a syntax tree.
+To see how real programs are written, read the source. `examples/scores/scores.qdx` is a small complete program, and `std/collections/list/list.qdx` is a short example of a type and its functions.

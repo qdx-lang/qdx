@@ -1,6 +1,6 @@
 ---
 title: A tour of qdx
-weight: 1
+weight: 2
 ---
 
 A few short programs that show what is different about qdx. Each one is compiled and run whenever the project builds, and the output or compiler message under it is what actually came out.
@@ -27,6 +27,24 @@ fn main() -> i64 {
 
 ```output
 scored 12
+```
+
+## Loops and lists read as you expect
+
+A `for` goes through a list or a range. What changes is declared with `let mut`, and everything else keeps its value. `Vec` is the everyday list.
+
+```qdx
+fn main() -> i64 {
+  let prices = [30, 12, 45].to_vec();
+  let mut total = 0;
+  for price in prices { total = total + price; }
+  let cheap = prices.filter(|p| p < 40);
+  print("{} in all, {} of them cheap: {}", total, cheap.len(), cheap)
+}
+```
+
+```output
+87 in all, 2 of them cheap: Vec[30, 12]
 ```
 
 ## Errors are values

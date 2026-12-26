@@ -119,4 +119,4 @@ The end of the stack is found by a page that may not be touched, and that needs 
 
 **Everything is built here.** The compiler writes machine code and the executable format itself, the library talks to the kernel itself, and the build is a qdx program. Nothing outside the repository can change how a program behaves.
 
-These choices have costs today: building long text or long lists the obvious way can be slow, and memory is not reclaimed during a run outside regions. [Status]({{< relref "/project/status" >}}) separates the costs that are meant to stay from the ones that are not done yet.
+These choices have costs today: building long text or long lists the obvious way can be slow, and memory is not reclaimed during a run outside regions. [Start]({{< relref "/learn/start#what-qdx-cannot-do-yet" >}}) lists what is not done yet.

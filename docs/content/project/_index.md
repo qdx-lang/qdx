@@ -3,4 +3,4 @@ title: Project
 weight: 8
 ---
 
-Where qdx stands and how to build it.
+How to build qdx and run its tests.

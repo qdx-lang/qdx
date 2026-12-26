@@ -66,6 +66,8 @@ chars: Vec['Z', 'o', 'ë']
 to_string: Err(error: InvalidUtf8(at: 2))
 ```
 
+Joining many small pieces one at a time with `++` copies the text again each time, so the time grows with the square of its length. `join` on a list of pieces copies each one once.
+
 Two strings are equal when their bytes are, so two that look alike can differ, as `é` written as one character and as an `e` followed by an accent. Upper and lower case beyond ASCII would need the tables of Unicode, which the library does not hold.
 
 ## Characters
