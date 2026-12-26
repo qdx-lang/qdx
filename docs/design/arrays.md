@@ -4,7 +4,7 @@ Status: draft of 24 November 2026. What `[1, 2, 3]` makes and when arrays are bu
 
 ## Motivation
 
-SHA-256 (`std/crypto/sha256`), BLAKE3 (`std/crypto/blake3`), future `M2` codecs (`gzip` sliding windows, Huffman tables, TLS/ChaCha20 state) and `engine` grids all need small, fixed-size indexed buffers such as 16 `u32` words. Today a qdx author has only two choices:
+SHA-256 (`std/crypto/sha256`), BLAKE3 (`std/crypto/blake3`), future `M2` codecs (`gzip` sliding windows, Huffman tables, TLS/ChaCha20 state) and the grids of simulations all need small, fixed-size indexed buffers such as 16 `u32` words. Today a qdx author has only two choices:
 
 1. **Name every word by hand** (as `std/crypto/sha256` does with the fields `w0` to `w15` of its `Window` record, or `std/crypto/blake3` packing `u32` pairs into `u64`).
 2. **Use a `Vec[T]`,** which takes a heap block and checks an index against a length known only when the program runs.

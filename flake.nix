@@ -1,5 +1,5 @@
 {
-  description = "quadx (qdx): documentation site";
+  description = "Documentation site of the qdx programming language";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

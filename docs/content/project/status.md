@@ -5,7 +5,7 @@ weight: 1
 
 What exists and what does not. These pages describe the `main` branch as of 26 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
 
-If something is not listed under "Works today", assume it does not exist, even if another language has it. The engine is a separate library, [qdx-lang/engine](https://github.com/qdx-lang/engine), with its own status.
+If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
 ## Works today
 

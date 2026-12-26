@@ -26,7 +26,7 @@ A case is for a compile error, a command, printed output or what a whole program
 
 ## Generated inputs (`T3`)
 
-Seeded generated inputs with shrinking, in the style of Hypothesis and deterministic simulation testing, fit the engine's determinism. A failing input is shrunk to the smallest one that still fails, and the seed that found it is printed so the run can be repeated exactly. `fuzzing.md` describes the engine this is built on, which has a seeded generator of its own and does not wait for `E1`.
+Seeded generated inputs with shrinking, in the style of Hypothesis and deterministic simulation testing, fit a language whose programs give the same result for the same inputs. A failing input is shrunk to the smallest one that still fails, and the seed that found it is printed so the run can be repeated exactly. `fuzzing.md` describes the engine this is built on, which has a seeded generator of its own.
 
 ## Requirements still to meet
 
