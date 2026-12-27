@@ -1,12 +1,12 @@
-fn names_in(self: Expr@compiler/check/checked, acc: List[string]) -> List[string] {
+fn names_in(self: Expr@compiler/check/checked, acc: Vec[string]) -> Vec[string] {
   match self.kind {
-    KCall(name, _, args) => args.fold_parts[Expr@compiler/check/checked](Cons(head: name, tail: acc), |s, e| e.names_in(s)),
-    KFn(name, _, _, captures) => captures.fold_parts[Expr@compiler/check/checked](Cons(head: name, tail: acc), |s, e| e.names_in(s)),
+    KCall(name, _, args) => args.fold_parts[Expr@compiler/check/checked](acc.push(name), |s, e| e.names_in(s)),
+    KFn(name, _, _, captures) => captures.fold_parts[Expr@compiler/check/checked](acc.push(name), |s, e| e.names_in(s)),
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.names_in(s))
   }
 }
 
-fn names_in_generics(self: List[Generic@compiler/check/context], acc: List[string]) -> List[string] {
+fn names_in_generics(self: List[Generic@compiler/check/context], acc: Vec[string]) -> Vec[string] {
   self.fold(acc, |acc, g| g.value.body.fold_parts[Expr@compiler/check/checked](acc, |s, e| e.names_in(s)))
 }
 
@@ -18,46 +18,40 @@ pub fn func_table(self: &[Func@compiler/source], table: Map[string, Func@compile
   self.fold(table, |table, f| table.with_entry(f.name, f))
 }
 
-pub fn impl_names_by_trait_func(self: Context@compiler/check/context, impls: &[ImplDecl@compiler/source], table: Map[string, List[string]])
-  -> Map[string, List[string]] {
+pub fn impl_names_by_trait_func(self: Context@compiler/check/context, impls: &[ImplDecl@compiler/source], table: Map[string, Vec[string]])
+  -> Map[string, Vec[string]] {
   impls.fold(table, |table, i| match self.find_trait_decl@compiler/check/impls(i.trait) {
     None() => table,
     Some(t) => if self.is_function_sentinel(i.for_type) { table } else { i.funcs.impl_parts_into(t, table) }
   })
 }
 
-fn impl_parts_into(self: List[ImplFunc@compiler/source], t: TraitDecl@compiler/source, table: Map[string, List[string]])
-  -> Map[string, List[string]] {
+fn impl_parts_into(self: List[ImplFunc@compiler/source], t: TraitDecl@compiler/source, table: Map[string, Vec[string]])
+  -> Map[string, Vec[string]] {
   self.fold(table, |table, part| if part.on_demand { table } else { match t.funcs.find_trait_func@compiler/check/context(part.written) {
     None() => table,
-    Some(tf) => table.with_entry(tf.name, Cons(head: part.name, tail: match table.value_of(tf.name) {
-      None() => [],
-      Some(known) => known
-    }))
+    Some(tf) => table.with_entry(tf.name, [part.name].to_vec() ++ table.value_of(tf.name).unwrap_or(empty_vec()))
   } })
 }
 
 pub record Demand {
-  funcs: Map[string, Func@compiler/source], impls_of: Map[string, List[string]],
+  funcs: Map[string, Func@compiler/source], impls_of: Map[string, Vec[string]],
   by_func: Map[string, TraitDecl@compiler/source], shapes: Shapes@compiler/check/checked
 }
 
 pub record Checking {
   done: OrderedMap@std/collections/ordered_map[string, bool], made: OrderedMap@std/collections/ordered_map[string, bool],
-  checked: List[Generic@compiler/check/context], tests: List[CheckedTest@compiler/check/checked], errors: List[string]
+  checked: List[Generic@compiler/check/context], tests: List[CheckedTest@compiler/check/checked], errors: Vec[string]
 }
 
-fn call_impls(self: List[string], impls_of: Map[string, List[string]]) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head, tail: match impls_of.value_of(head) {
-      None() => [],
-      Some(names) => names
-    } ++ tail.call_impls(impls_of))
-  }
+fn call_impls(self: Vec[string], impls_of: Map[string, Vec[string]]) -> Vec[string] {
+  self.fold(empty_vec(), |all, name| match impls_of.value_of(name) {
+    None() => all.push(name),
+    Some(impls) => impls.fold(all.push(name), |more, i| more.push(i))
+  })
 }
 
-fn pick_funcs(self: List[string], ctx: Context@compiler/check/context, d: Demand, done: OrderedMap@std/collections/ordered_map[string, bool]) -> Picked@compiler/check/context {
+fn pick_funcs(self: &[string], ctx: Context@compiler/check/context, d: Demand, done: OrderedMap@std/collections/ordered_map[string, bool]) -> Picked@compiler/check/context {
   let mut picked = done;
   let mut funcs = empty_vec();
   let mut wrappers = [];
@@ -79,7 +73,7 @@ fn pick_funcs(self: List[string], ctx: Context@compiler/check/context, d: Demand
 }
 
 pub fn check_rounds(self: Context@compiler/check/context, d: Demand, fresh: List[Generic@compiler/check/context], state: Checking) -> Checking {
-  let named = fresh.names_in_generics([]).call_impls(d.impls_of).pick_funcs(self, d, state.done);
+  let named = fresh.names_in_generics(empty_vec()).reverse().call_impls(d.impls_of).pick_funcs(self, d, state.done);
   let wants = self.want_in_funcs(fresh, d.by_func, []).fresh@compiler/check/context(state.made);
   let batch = self.check_funcs(&(named.funcs ++ wants.wanted_funcs(d.funcs)));
   let next = batch.funcs ++ named.wrappers;
@@ -105,19 +99,19 @@ pub fn check_wants(self: Context@compiler/check/context, d: Demand, raw_wants: L
 }
 
 pub fn check_reached(self: Context@compiler/check/context, d: Demand, written: &[Func@compiler/source], program_module: string,
-  views: List[string], root_name: string) -> Checking {
+  views: Vec[string], root_name: string) -> Checking {
   let roots = written.compile_funcs_here(program_module);
-  let first = Cons(head: root_name, tail: views).pick_funcs(self, d, roots.func_names().done_table(empty_ordered_map@std/collections/ordered_map()));
+  let first = ([root_name].to_vec() ++ views).pick_funcs(self, d, roots.func_names().done_table(empty_ordered_map@std/collections/ordered_map()));
   let initial = self.check_funcs(&(roots ++ first.funcs));
   let res = self.check_rounds(d, initial.funcs,
     Checking(done: first.done, made: empty_ordered_map@std/collections/ordered_map(), 
       checked: [], tests: [], errors: initial.errors));
-  if res.errors != [] { fail_all@compiler/report(res.errors) } else { res }
+  if not res.errors.is_empty() { fail_all@compiler/report(&res.errors) } else { res }
 }
 
-fn func_names(self: &[Func@compiler/source]) -> List[string] { self.map(|f| f.name).to_list() }
+fn func_names(self: &[Func@compiler/source]) -> Vec[string] { self.map(|f| f.name) }
 
-fn done_table(self: List[string], table: OrderedMap@std/collections/ordered_map[string, bool])
+fn done_table(self: &[string], table: OrderedMap@std/collections/ordered_map[string, bool])
   -> OrderedMap@std/collections/ordered_map[string, bool] {
   self.fold(table, |table, name| table.with_entry(name, true))
 }

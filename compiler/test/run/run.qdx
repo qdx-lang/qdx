@@ -253,7 +253,7 @@ fn test_compiled(program: string, wanted: string, no_cache: bool, target: Target
     rcache.save_results_cache(result.passed_keys);
     if wanted.len() == 0 and result.failed == 0 {
       save_dir_manifest@compiler/test/cache(rcache.id, program, target.name(), result.passed,
-        stage.source.dirs, stage.source.file_paths ++ stage.checked.embeds);
+        &stage.source.dirs, &(stage.source.file_paths ++ stage.checked.embeds));
     };
   };
   print_part("{}", Tally(passed: result.passed, failed: result.failed).summary_of());
@@ -278,12 +278,12 @@ fn declares_tests_in(directory: string, names: Vec[string]) -> bool {
 
 pub const output_directory: string = "build"
 
-pub record WorkspaceScan { fast_passed: i64, to_run: List[string] }
+pub record WorkspaceScan { fast_passed: i64, to_run: Vec[string] }
 
 pub fn scan_test_directories(directory: string, names: Vec[string],
   cached: List[DirManifest@compiler/test/cache], no_cache: bool, target: string) -> WorkspaceScan using (io) {
   let mut fast_passed = 0;
-  let mut to_run: List[string] = [];
+  let mut to_run: Vec[string] = empty_vec();
   for name in names {
     let path = if directory.len() == 0 { name } else { directory ++ "/" ++ name };
     let here =
@@ -300,9 +300,9 @@ pub fn scan_test_directories(directory: string, names: Vec[string],
         if fast_hit >= 0 {
           WorkspaceScan(fast_passed: below.fast_passed + fast_hit, to_run: below.to_run)
         } else if declares_tests_in(path, entries) {
-          WorkspaceScan(fast_passed: below.fast_passed, to_run: Cons(head: path, tail: below.to_run))
+          WorkspaceScan(fast_passed: below.fast_passed, to_run: [path].to_vec() ++ below.to_run)
         } else { below }
-      } else { WorkspaceScan(fast_passed: 0, to_run: []) };
+      } else { WorkspaceScan(fast_passed: 0, to_run: empty_vec()) };
     fast_passed = fast_passed + here.fast_passed;
     to_run = to_run ++ here.to_run;
   }
@@ -331,12 +331,12 @@ fn is_counts_line(self: string) -> bool { self.ends_with(" passed") }
 
 const target_option: string = "--target"
 
-fn directory_test_arguments(directory: string, no_cache: bool, target: string) -> List[string] {
-  [test_subcommand, directory, target_option, target] ++ (if no_cache { ["--no-cache"] } else { [] })
+fn directory_test_arguments(directory: string, no_cache: bool, target: string) -> Vec[string] {
+  [test_subcommand, directory, target_option, target].to_vec() ++ (if no_cache { ["--no-cache"].to_vec() } else { empty_vec() })
 }
 test directory_test_arguments_hand_each_directory_the_target_of_the_whole_run {
-  directory_test_arguments("std", false, "x86_64-windows") == ["test", "std", "--target", "x86_64-windows"]
-    and directory_test_arguments("std", true, "x86_64-linux") == ["test", "std", "--target", "x86_64-linux", "--no-cache"]
+  directory_test_arguments("std", false, "x86_64-windows") == ["test", "std", "--target", "x86_64-windows"].to_vec()
+    and directory_test_arguments("std", true, "x86_64-linux") == ["test", "std", "--target", "x86_64-linux", "--no-cache"].to_vec()
 }
 
 pub record RunningDirectory {
@@ -346,31 +346,17 @@ pub record RunningDirectory {
   child: Child@std/os/exec
 }
 
-pub fn take_dirs(self: List[string], n: i64) -> List[string] {
-  if n <= 0 { [] } else {
-    match self {
-      Nil() => [],
-      Cons(head, tail) => Cons(head: head, tail: tail.take_dirs(n - 1))
-    }
-  }
-}
+pub fn take_dirs(self: Vec[string], n: i64) -> Vec[string] { self.slice(0, n.max(0).min(self.len())) }
 
-pub fn drop_dirs(self: List[string], n: i64) -> List[string] {
-  if n <= 0 { self } else {
-    match self {
-      Nil() => [],
-      Cons(_, tail) => tail.drop_dirs(n - 1)
-    }
-  }
-}
+pub fn drop_dirs(self: Vec[string], n: i64) -> Vec[string] { self.slice(n.max(0).min(self.len()), self.len()) }
 
-pub fn start_directory(runner: Image@std/os/exec, root: string, directory: string, arguments: List[string]) -> RunningDirectory using (io) {
+pub fn start_directory(runner: Image@std/os/exec, root: string, directory: string, arguments: Vec[string]) -> RunningDirectory using (io) {
   let base = root ++ directory;
   make_directories@std/os(base);
   let printed_path = base ++ "/.directory.out";
   let written_path = base ++ "/.directory.err";
   let cmd = {
-    let mut updated = image_command@std/os/exec(runner, arguments);
+    let mut updated = image_command@std/os/exec(runner, arguments.to_list());
     updated.directory = Some(value: ".");
     updated.stdout = File@std/os/exec(path: printed_path);
     updated.stderr = File@std/os/exec(path: written_path);
@@ -392,11 +378,11 @@ fn finish_directory(rd: RunningDirectory, so_far: Tally) -> Tally {
   }
 }
 
-fn batch_directories(runner: Image@std/os/exec, directories: List[string], no_cache: bool, target: string,
+fn batch_directories(runner: Image@std/os/exec, directories: Vec[string], no_cache: bool, target: string,
   width: i64, so_far: Tally) -> Tally {
-  match directories {
-    Nil() => so_far,
-    Cons(..) => {
+  match &directories {
+    [] => so_far,
+    [_, ..] => {
       let batch = directories.take_dirs(width);
       let rest = directories.drop_dirs(width);
       let next = region {
@@ -412,9 +398,9 @@ pub fn test_workspace(no_cache: bool, target: Target@compiler/target) -> i64 usi
   let cached: List[DirManifest@compiler/test/cache] = if no_cache { [] } else { region { load_dirs_cache@compiler/test/cache().entries } };
   let scanned = region { scan_test_directories("", file_names@std/os(".").unwrap(), cached, no_cache, target.name()) };
   let start = Tally(passed: scanned.fast_passed, failed: 0);
-  let result = match scanned.to_run {
-    Nil() => start,
-    Cons(..) => {
+  let result = match &scanned.to_run {
+    [] => start,
+    [_, ..] => {
       let runner = runner_image();
       let width = available_cpus@std/os();
       let r = batch_directories(runner, scanned.to_run, no_cache, target.name(), width, start);

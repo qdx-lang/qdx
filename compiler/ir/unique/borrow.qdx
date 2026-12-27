@@ -1,13 +1,13 @@
 record EscapeWalk {
   aliases: OrderedMap@std/collections/ordered_map[string, string],
-  escaped: List[string],
+  escaped: Vec[string],
   held: i64
 }
 
 const no_root: string = ""
 
 fn tracking(names: Vec[string]) -> EscapeWalk {
-  EscapeWalk(aliases: names.fold(empty_ordered_map@std/collections/ordered_map(), |m, name| m.with_entry(name, name)), escaped: [],
+  EscapeWalk(aliases: names.fold(empty_ordered_map@std/collections/ordered_map(), |m, name| m.with_entry(name, name)), escaped: empty_vec(),
     held: names.len())
 }
 
@@ -23,7 +23,7 @@ fn escaping(self: EscapeWalk, a: Atom@compiler/ir/tree) -> EscapeWalk {
     AVar(name) => {
       let root = self.root_of(name);
       if root == no_root or self.escaped.contains(root) { self }
-      else { let mut updated = self; updated.escaped = Cons(head: root, tail: self.escaped); updated.held = self.held - 1; updated }
+      else { let mut updated = self; updated.escaped = [root].to_vec() ++ self.escaped; updated.held = self.held - 1; updated }
     },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
   }
@@ -157,7 +157,7 @@ record BorrowRound {
 }
 
 fn borrow_round_over(self: BorrowRound, funcs: Vec[IrFunc@compiler/ir/tree],
-  callers: OrderedMap@std/collections/ordered_map[string, List[string]]) -> BorrowRound {
+  callers: OrderedMap@std/collections/ordered_map[string, Vec[string]]) -> BorrowRound {
   let mut round = self;
   for f in funcs {
     if not round.dirty.is_owned(f.name) or not round.borrowed.borrow_at(f.name).any_true@compiler/ir/tree() { continue; }
@@ -165,55 +165,55 @@ fn borrow_round_over(self: BorrowRound, funcs: Vec[IrFunc@compiler/ir/tree],
     let known = round.borrowed;
     let flags = region { f.borrow_flags(known) };
     if known.borrow_at(f.name) != flags {
-      round = BorrowRound(borrowed: known.with_entry(f.name, flags), dirty: round.dirty.mark_dirty(callers.value_of(f.name).unwrap_or([])), changed: true);
+      round = BorrowRound(borrowed: known.with_entry(f.name, flags), dirty: round.dirty.mark_dirty(&callers.value_of(f.name).unwrap_or(empty_vec())), changed: true);
     }
   }
   round
 }
 
-fn borrow_rounds(self: BorrowRound, funcs: Vec[IrFunc@compiler/ir/tree], callers: OrderedMap@std/collections/ordered_map[string, List[string]])
+fn borrow_rounds(self: BorrowRound, funcs: Vec[IrFunc@compiler/ir/tree], callers: OrderedMap@std/collections/ordered_map[string, Vec[string]])
   -> OrderedMap@std/collections/ordered_map[string, Vec[bool]] {
   let next = ({ let mut updated = self; updated.changed = false; updated }).borrow_round_over(funcs, callers);
   if next.changed { next.borrow_rounds(funcs, callers) } else { next.borrowed }
 }
 
-fn borrow_params(funcs: Vec[IrFunc@compiler/ir/tree], callers: OrderedMap@std/collections/ordered_map[string, List[string]]) -> OrderedMap@std/collections/ordered_map[string, Vec[bool]] {
+fn borrow_params(funcs: Vec[IrFunc@compiler/ir/tree], callers: OrderedMap@std/collections/ordered_map[string, Vec[string]]) -> OrderedMap@std/collections/ordered_map[string, Vec[bool]] {
   let start = funcs.fold(BorrowRound(borrowed: empty_ordered_map@std/collections/ordered_map(), dirty: empty_ordered_map@std/collections/ordered_map(), changed: false), |r, f|
     { let mut updated = r; updated.borrowed = r.borrowed.with_entry(f.name, vec_repeat(true, f.params.len())); updated.dirty = r.dirty.with_entry(f.name, true); updated });
   start.borrow_rounds(funcs, callers)
 }
 
 fn lets_escape(self: After, name: string, borrowed: OrderedMap@std/collections/ordered_map[string, Vec[bool]]) -> bool {
-  tracking([name].to_vec()).walk_from(self.block, self.next, borrowed).escaped != []
+  not tracking([name].to_vec()).walk_from(self.block, self.next, borrowed).escaped.is_empty()
 }
 
-fn names_any(self: Atom@compiler/ir/tree, names: List[string]) -> bool {
+fn names_any(self: Atom@compiler/ir/tree, names: &[string]) -> bool {
   match self.kind {
     AVar(held) => names.contains(held),
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
   }
 }
 
-fn readers_of(self: After, name: string) -> List[string] {
-  let mut readers = [name];
+fn readers_of(self: After, name: string) -> Vec[string] {
+  let mut readers = [name].to_vec();
   for i in self.next..self.block.steps.len() {
     match self.block.steps.at(i) {
-      StLet(bound_name, _, bound) => { if bound.reads_part_of(readers) { readers = Cons(head: bound_name, tail: readers); } },
-      StFields(bound_names, _, bound) => { if bound.reads_part_of(readers) { readers = bound_names.to_list() ++ readers; } },
+      StLet(bound_name, _, bound) => { if bound.reads_part_of(&readers) { readers = readers.push(bound_name); } },
+      StFields(bound_names, _, bound) => { if bound.reads_part_of(&readers) { readers = readers ++ bound_names; } },
       StRun(_) => {}
     }
   }
-  readers
+  readers.to_vec()
 }
 
-fn reads_part_of(self: Value@compiler/ir/tree, names: List[string]) -> bool {
+fn reads_part_of(self: Value@compiler/ir/tree, names: &[string]) -> bool {
   match self.alias_source() {
     Some(a) => a.names_any(names),
     None() => false
   }
 }
 
-fn readers_done_before(self: After, source: string, slot: i64, readers: List[string]) -> bool {
+fn readers_done_before(self: After, source: string, slot: i64, readers: &[string]) -> bool {
   let steps = self.block.steps;
   let mut at = self.next;
   while at < steps.len() and not mentions_whole_or_slot_value(steps.at(at).value_in(), source, slot) { at = at + 1; }
@@ -226,7 +226,7 @@ fn only_read_as(self: Value@compiler/ir/tree, name: string, after: After, owned_
     VGet(target, slot, _) => match target.kind {
       AVar(source) =>
         owned_fields.field_owner_of(source).slot_is_owned(slot)
-          and after.readers_done_before(source, slot, after.readers_of(name))
+          and after.readers_done_before(source, slot, &after.readers_of(name))
           and not after.lets_escape(name, borrowed),
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
     },

@@ -3,31 +3,31 @@ record PassedParam { at: Pos@compiler/source, owner: string, from: string, to: s
 
 fn param_node(owner: string, param: string) -> string { owner ++ " " ++ param }
 
-fn params_inside(t: Ty@compiler/source) -> List[string] {
+fn params_inside(t: Ty@compiler/source) -> Vec[string] {
   match t {
-    TParam(name) => [name],
-    TRecord(_, args) | TUnion(_, args) | TTuple(args) => args.fold([], |found, a| found ++ params_inside(a)),
+    TParam(name) => [name].to_vec(),
+    TRecord(_, args) | TUnion(_, args) | TTuple(args) => args.fold(empty_vec(), |found, a| found ++ params_inside(a)),
     TVec(elem) => params_inside(elem),
     TFn(params, ret, _) | TPolyFn(_, _, params, ret, _) => params.fold(params_inside(ret), |found, p| found ++ params_inside(p)),
-    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TSimd(_) => []
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TSimd(_) => empty_vec()
   }
 }
 
-fn pass_args(at: Pos@compiler/source, owner: string, to: string, params: List[string], args: &[Ty@compiler/source]) -> List[PassedParam] {
+fn pass_args(at: Pos@compiler/source, owner: string, to: string, params: &[string], args: &[Ty@compiler/source]) -> List[PassedParam] {
   match params {
-    Nil() => [],
-    Cons(param, later) => match args {
+    [] => [],
+    [param, ..later] => match args {
       [] => [],
       [arg, ..rest] => params_inside(arg).map(|name| PassedParam(at: at, owner: owner, from: param_node(owner, name), to: param_node(to, param),
-        grows: arg != TParam@compiler/source(name: name))) ++ pass_args(at, owner, to, later, rest)
+        grows: arg != TParam@compiler/source(name: name))).to_list() ++ pass_args(at, owner, to, later, rest)
     }
   }
 }
 
-fn pass_params(at: Pos@compiler/source, owner: string, t: Ty@compiler/source, params: Map[string, List[string]]) -> List[PassedParam] {
+fn pass_params(at: Pos@compiler/source, owner: string, t: Ty@compiler/source, params: Map[string, Vec[string]]) -> List[PassedParam] {
   match t {
     TRecord(name, args) | TUnion(name, args) =>
-      pass_args(at, owner, name, params.value_of(name).unwrap_or([]), &args) ++ pass_all_params(at, owner, &args, params),
+      pass_args(at, owner, name, &params.value_of(name).unwrap_or(empty_vec()), &args) ++ pass_all_params(at, owner, &args, params),
     TVec(elem) => pass_params(at, owner, elem, params),
     TTuple(items) => pass_all_params(at, owner, &items, params),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TSimd(_) | TFn(..)
@@ -35,25 +35,30 @@ fn pass_params(at: Pos@compiler/source, owner: string, t: Ty@compiler/source, pa
   }
 }
 
-fn pass_all_params(at: Pos@compiler/source, owner: string, types: &[Ty@compiler/source], params: Map[string, List[string]]) -> List[PassedParam] {
+fn pass_all_params(at: Pos@compiler/source, owner: string, types: &[Ty@compiler/source], params: Map[string, Vec[string]]) -> List[PassedParam] {
   types.fold([], |found, t| found ++ pass_params(at, owner, t, params))
 }
 
-fn reach_params(edges: Map[string, List[string]], left: List[string], seen: Map[string, bool]) -> Map[string, bool] {
-  match left {
-    Nil() => seen,
-    Cons(head, tail) =>
-      if seen.contains(head) { reach_params(edges, tail, seen) }
-      else { reach_params(edges, edges.value_of(head).unwrap_or([]) ++ tail, seen.with_entry(head, true)) }
+fn reach_params(edges: Map[string, Vec[string]], from: Vec[string]) -> Map[string, bool] {
+  let mut pending = from;
+  let mut seen: Map[string, bool] = empty_map();
+  while not pending.is_empty() {
+    let param = pending.at(pending.len() - 1);
+    pending = pending.without_last();
+    if not seen.contains(param) {
+      seen = seen.with_entry(param, true);
+      for next in edges.value_of(param).unwrap_or(empty_vec()) { pending = pending.push(next); }
+    }
   }
+  seen
 }
 
 fn find_endless(passed: List[PassedParam]) -> Option[PassedParam] {
   let growing = passed.filter(|p| p.grows);
   if growing == [] { None() }
   else {
-    let edges = passed.fold(empty_map(), |all, p| all.with_entry(p.from, Cons(head: p.to, tail: all.value_of(p.from).unwrap_or([]))));
-    growing.first_where(|p| reach_params(edges, [p.to], empty_map()).contains(p.from))
+    let edges = passed.fold(empty_map(), |all, p| all.with_entry(p.from, all.value_of(p.from).unwrap_or(empty_vec()).push(p.to)));
+    growing.first_where(|p| reach_params(edges, [p.to].to_vec()).contains(p.from))
   }
 }
 test find_endless_needs_a_parameter_to_come_back_larger {
@@ -65,10 +70,10 @@ test find_endless_needs_a_parameter_to_come_back_larger {
 }
 
 pub fn check_types_end(records: &[RecordDecl@compiler/source], unions: &[UnionDecl@compiler/source]) -> () {
-  let of_records = records.fold(empty_map(), |all, r| if r.params == [] { all } else { all.with_entry(r.name, r.params) });
-  let params = unions.fold(of_records, |all, u| if u.params == [] { all } else { all.with_entry(u.name, u.params) });
-  let in_records = records.filter(|r| r.params != []).fold([], |found, r| found ++ pass_all_params(r.at, r.name, &r.fields.param_types@compiler/source(), params));
-  let passed = unions.filter(|u| u.params != []).fold(in_records, |found, u|
+  let of_records = records.fold(empty_map(), |all, r| if r.params.is_empty() { all } else { all.with_entry(r.name, r.params) });
+  let params = unions.fold(of_records, |all, u| if u.params.is_empty() { all } else { all.with_entry(u.name, u.params) });
+  let in_records = records.filter(|r| not r.params.is_empty()).fold([], |found, r| found ++ pass_all_params(r.at, r.name, &r.fields.param_types@compiler/source(), params));
+  let passed = unions.filter(|u| not u.params.is_empty()).fold(in_records, |found, u|
     u.cases.fold(found, |more, c| more ++ pass_all_params(u.at, u.name, &c.fields.param_types@compiler/source(), params)));
   match find_endless(passed) {
     None() => (),

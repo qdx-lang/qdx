@@ -9,7 +9,7 @@ Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the h
 
 ## The first item and the rest
 
-Counted on 27 December 2026 by a search of the text, about 2,200 functions, records and tests still use a linked list, 1,940 in `compiler/`, 220 in `std/` and 70 in `tasks/`. In 231 records and unions, 408 fields hold one. They move to `&[T]` and its pattern `[first, ..rest]`, which are built and documented in `docs/content/reference/language/lists.md`. The tokens have moved, so the lexer makes a `Vec` and each function of the parser takes a slice of it. The declarations of a parsed program have moved too, and so have parameters and fields. The order for the rest is types and constraints, names, expressions, the checker's own types and the small kinds, then `std/` and `tasks/`. Types and constraints have moved.
+Counted on 27 December 2026 by a search of the text, about 2,200 functions, records and tests still use a linked list, 1,940 in `compiler/`, 220 in `std/` and 70 in `tasks/`. In 231 records and unions, 408 fields hold one. They move to `&[T]` and its pattern `[first, ..rest]`, which are built and documented in `docs/content/reference/language/lists.md`. The tokens have moved, so the lexer makes a `Vec` and each function of the parser takes a slice of it. The declarations of a parsed program have moved too, and so have parameters and fields. The order for the rest is types and constraints, names, expressions, the checker's own types and the small kinds, then `std/` and `tasks/`. Types, constraints and names have moved.
 
 **Moving the rest saves nothing today.** Measured on 27 December 2026 on the program the compiler reads to build itself, all these lists take 2.6 MB linked and would take 2.7 MB as a `Vec`, because most are empty or hold one item. Moving parameters and fields changed neither the time nor the memory of a build. The reason left to move them is `O1`, where a record stored inline would hold the first item of a chain.
 
@@ -20,6 +20,8 @@ Counted on 27 December 2026 by a search of the text, about 2,200 functions, reco
 ## What stays linked
 
 - Lists that many holders share on purpose, such as the paths of copies and the instances that wait to be made in the checker.
+- The names in scope in the resolver, the checker and the inliner. Each `let` adds a name for the code after it, while the code before it keeps the shorter list, and a `Vec` would be copied for each.
+- The names the loader collects from a module, and `names_bound` and `names_declared`. They are filled through a record or through generated functions, where the compiler cannot tell that a list has one owner, so each `push` copies it. Measured on 27 December 2026 with a `Vec`, reading `tasks` took 725 MB in place of 77. They can move once `O1` makes the owner known.
 - `std/crypto/sha256` keeps its list of round constants for now. The optimiser writes out all 64 rounds when a list of known numbers is passed to a function that calls itself, and it does not do so for a `Vec` or a `for`, which makes hashing take 2.3 times the instructions. The constants become a fixed array, whose length is known (`arrays.md`), and unrolling a walk over one belongs to the LIR. That has to be there before this list goes.
 
 ## Order of work
