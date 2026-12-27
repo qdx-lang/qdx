@@ -87,7 +87,7 @@ A
 | --- | --- | --- |
 | `argument_count()` | `i64` | The number of arguments, counting the program's own name. |
 | `argument(index: i64)` | `bytes` | The argument at `index`, which the caller keeps inside the arguments. |
-| `arguments_in_command_line(line: bytes)` | `List[bytes]` | The arguments in a Windows command line, split as the Microsoft C runtime splits them. A blank or tab outside quotes ends an argument, a quote starts or ends a quoted part, a run of backslashes is halved only before a quote, and an odd run escapes that quote. The program's name, which comes first, ends at the first blank outside quotes and takes its backslashes as they are. |
+| `arguments_in_command_line(line: bytes)` | `Vec[bytes]` | The arguments in a Windows command line, split as the Microsoft C runtime splits them. A blank or tab outside quotes ends an argument, a quote starts or ends a quoted part, a run of backslashes is halved only before a quote, and an odd run escapes that quote. The program's name, which comes first, ends at the first blank outside quotes and takes its backslashes as they are. |
 
 On Linux the arguments are read from the stack the kernel left, through `raw_args` declared under `arguments`. On Windows they are split from the command line in the process parameters on each call, through `RtlGetCurrentPeb` and `RtlUnicodeToUTF8N` declared under `arguments`, so reading them never needs `io`.
 
@@ -122,12 +122,12 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `spawn_program(path: bytes, arguments: List[bytes], output_path: bytes, error_path: bytes)` | `Result[Child, SpawnFailure]` | Starts a program with this one's environment. |
-| `spawn_program(path: bytes, arguments: List[bytes], options: SpawnOptions)` | `Result[SpawnedChild, SpawnFailure]` | Starts a program with the given `SpawnOptions` (directory, `StdioSpec` streams, environment). |
-| `spawn_image(program: Image, arguments: List[bytes], options: SpawnOptions)` | `Result[SpawnedChild, SpawnFailure]` | Starts an `Image` with the given `SpawnOptions`. |
+| `spawn_program(path: bytes, arguments: &[bytes], output_path: bytes, error_path: bytes)` | `Result[Child, SpawnFailure]` | Starts a program with this one's environment. |
+| `spawn_program(path: bytes, arguments: &[bytes], options: SpawnOptions)` | `Result[SpawnedChild, SpawnFailure]` | Starts a program with the given `SpawnOptions` (directory, `StdioSpec` streams, environment). |
+| `spawn_image(program: Image, arguments: &[bytes], options: SpawnOptions)` | `Result[SpawnedChild, SpawnFailure]` | Starts an `Image` with the given `SpawnOptions`. |
 | `c.wait_exit()` | `Result[ExitStatus, OsFailure@std/os/sys/fs]` | Waits for a child and gives `Exited(code)` or `Signaled(signal)`. |
 | `c.try_wait_exit()` | `Result[Option[ExitStatus], OsFailure@std/os/sys/fs]` | Checks without blocking whether a child has exited. |
-| `wait_any_exit(children: List[Child])` | `Result[(i64, ExitStatus), OsFailure@std/os/sys/fs]` | Waits until any child in `children` exits and returns its index and status. |
+| `wait_any_exit(children: &[Child])` | `Result[(i64, ExitStatus), OsFailure@std/os/sys/fs]` | Waits until any child in `children` exits and returns its index and status. |
 | `c.wait_usage()` | `Result[ChildUsage, OsFailure@std/os/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
 | `c.wait_and_watch(timeout_ms: Option[i64])` | `Result[WatchEnd, OsFailure@std/os/sys/fs]` | Waits for a child, giving `WatchCompleted(status)`, or killing it and giving `WatchTimedOut()` after the time or `WatchInterrupted()` when this program is interrupted. |
 | `c.kill_child()` | `Result[(), OsFailure@std/os/sys/fs]` | Sends `SIGKILL` (or `NtTerminateProcess`) to `c`. |
@@ -145,8 +145,8 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `set_current_directory(path: bytes)` | `Result[(), OsFailure@std/os/sys/fs]` | Changes this program's current working directory to `path`. |
 | `exit_now(code: i64)` | `never` | Exits this program immediately with `code`. |
 | `environment_variable(name: bytes)` | `Option[bytes]` | The value of an environment variable, read on Linux from the block after the arguments and on Windows through `RtlQueryEnvironmentVariable_U`. |
-| `environment_variables()` | `List[EnvEntry]` | Every environment variable in this program's environment. |
-| `exec_image(program: Image, arguments: List[bytes])` | `OsFailure@std/os/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. On Windows it runs the program and ends this one with its status. |
+| `environment_variables()` | `Vec[EnvEntry]` | Every environment variable in this program's environment. |
+| `exec_image(program: Image, arguments: &[bytes])` | `OsFailure@std/os/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. On Windows it runs the program and ends this one with its status. |
 | `available_cpus()` | `i64` | The number of CPU cores available to this process (`sched_getaffinity` on Linux, `GetSystemInfo` on Windows). |
 | `pin_to_cpu(cpu: i64)` | `Result[(), OsFailure@std/os/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
 

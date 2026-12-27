@@ -36,13 +36,13 @@ test quote_argument_doubles_backslashes_only_before_a_quote {
     and "v w\\".quote_argument() == "\"v w\\\\\""
 }
 
-fn command_line_of(program: bytes, arguments: List[bytes]) -> bytes {
+fn command_line_of(program: bytes, arguments: &[bytes]) -> bytes {
   program.quote_argument() ++ arguments.map(|a| " " ++ a.quote_argument()).join("")
 }
 test command_line_of_splits_back_into_its_arguments {
-  let arguments = ["", "a b", "q\"r", "s\\", "t\\\"u", "v w\\", "x\\\\y", "\"\""];
-  arguments_in_command_line@std/os/sys/arguments(command_line_of("C:\\a b\\p.exe", arguments))
-    == Cons(head: "C:\\a b\\p.exe", tail: arguments)
+  let arguments = ["", "a b", "q\"r", "s\\", "t\\\"u", "v w\\", "x\\\\y", "\"\""].to_vec();
+  arguments_in_command_line@std/os/sys/arguments(command_line_of("C:\\a b\\p.exe", &arguments))
+    == ["C:\\a b\\p.exe"].to_vec() ++ arguments
 }
 
 fn startup_information(input: i64, output: i64, error: i64) -> pointer {
@@ -118,22 +118,17 @@ target os {
         == SpawnFailure@std/os/sys/process/types(step: ProgramStep@std/os/sys/process/types(), failure: Denied@std/os/sys/fs())
     }
 
-    fn pointer_array(self: List[bytes]) -> bytes {
+    fn pointer_array(items: &[bytes]) -> bytes {
       let end_marker = 1;
-      let out = raw_alloc(word_size@std/arch * (self.len() + end_marker));
-      fill_pointers(raw_addr(out), self);
+      let out = raw_alloc(word_size@std/arch * (items.len() + end_marker));
+      let mut at = raw_addr(out);
+      for item in items {
+        raw_store_pointer(at, raw_addr(item));
+        at = at.offset(word_size@std/arch);
+      }
       out
     }
 
-    fn fill_pointers(to: pointer, items: List[bytes]) -> i64 {
-      match items {
-        Nil() => 0,
-        Cons(head, tail) => {
-          raw_store_pointer(to, raw_addr(head));
-          fill_pointers(to.offset(word_size@std/arch), tail)
-        }
-      }
-    }
 
     fn int32_at(self: bytes, offset: i64) -> i64 { i64(self.u32_le_at(offset)) }
     test int32_at_reads_little_endian_word {
@@ -287,23 +282,23 @@ target os {
       }
     }
 
-    record PreparedEnv { entries: List[bytes], ptrs: bytes, raw_ptr: i64 }
+    record PreparedEnv { entries: Vec[bytes], ptrs: bytes, raw_ptr: i64 }
 
-    fn prepare_env(mode: EnvSpec@std/os/sys/process/types, removed: List[bytes], overrides: List[EnvEntry@std/os/sys/process/types])
+    fn prepare_env(mode: EnvSpec@std/os/sys/process/types, removed: &[bytes], overrides: &[EnvEntry@std/os/sys/process/types])
       -> PreparedEnv using (io) {
       match mode {
         EnvInherit() =>
           if removed.len() == 0 and overrides.len() == 0 {
-            PreparedEnv(entries: [], ptrs: "", raw_ptr: environment_addr@std/os/syscall/linux())
+            PreparedEnv(entries: empty_vec(), ptrs: "", raw_ptr: environment_addr@std/os/syscall/linux())
           } else {
-            let merged = merge_env_entries@std/os/sys/process/types(environment_variables@std/os/sys/process/system(), removed, overrides);
+            let merged = merge_env_entries@std/os/sys/process/types(&environment_variables@std/os/sys/process/system(), removed, overrides);
             let strs = merged.map(|e| e.name ++ "=" ++ e.value);
-            let ptrs = strs.pointer_array();
+            let ptrs = pointer_array(&strs);
             PreparedEnv(entries: strs, ptrs: ptrs, raw_ptr: raw_number_of(raw_addr(ptrs)))
           },
         EnvClear() => {
           let strs = overrides.map(|e| e.name ++ "=" ++ e.value);
-          let ptrs = strs.pointer_array();
+          let ptrs = pointer_array(&strs);
           PreparedEnv(entries: strs, ptrs: ptrs, raw_ptr: raw_number_of(raw_addr(ptrs)))
         }
       }
@@ -313,7 +308,7 @@ target os {
 
     fn return_err_pipe[T](e: SpawnFailure@std/os/sys/process/types) -> Result[T, SpawnFailure@std/os/sys/process/types] { Err(error: e) }
 
-    fn spawn_linux(target: LinuxTarget, arguments: List[bytes], options: SpawnOptions@std/os/sys/process/types)
+    fn spawn_linux(target: LinuxTarget, arguments: &[bytes], options: SpawnOptions@std/os/sys/process/types)
       -> Result[SpawnedChild@std/os/sys/process/types, SpawnFailure@std/os/sys/process/types] using (io) {
       let err_pipe = open_pipe(ProgramStep@std/os/sys/process/types())?;
       let in_pipe = match maybe_open_pipe(options.stdin, InputStep@std/os/sys/process/types()) {
@@ -336,8 +331,8 @@ target os {
         LtProgram(path) => path,
         LtImage(_, name) => name
       };
-      let argv = Cons(head: argv0, tail: arguments).pointer_array();
-      let env = prepare_env(options.env_mode, options.env_remove, options.env);
+      let argv = pointer_array(&([argv0].to_vec() ++ arguments.to_vec()));
+      let env = prepare_env(options.env_mode, &options.env_remove, &options.env);
       let pid = kernel_call@std/os/syscall/linux(sys_fork@std/os/syscall/linux, 0, 0, 0);
       if pid < 0 {
         close_fd(err_pipe.read_fd); close_fd(err_pipe.write_fd);
@@ -387,23 +382,23 @@ target os {
       }
     }
 
-    pub fn spawn_program(path: bytes, arguments: List[bytes], options: SpawnOptions@std/os/sys/process/types)
+    pub fn spawn_program(path: bytes, arguments: &[bytes], options: SpawnOptions@std/os/sys/process/types)
       -> Result[SpawnedChild@std/os/sys/process/types, SpawnFailure@std/os/sys/process/types] using (io) {
       spawn_linux(LtProgram(path: path), arguments, options)
     }
 
-    pub fn spawn_image(program: Image@std/os/sys/process/types, arguments: List[bytes], options: SpawnOptions@std/os/sys/process/types)
+    pub fn spawn_image(program: Image@std/os/sys/process/types, arguments: &[bytes], options: SpawnOptions@std/os/sys/process/types)
       -> Result[SpawnedChild@std/os/sys/process/types, SpawnFailure@std/os/sys/process/types] using (io) {
       let argv0 = options.directory.unwrap_or(image_label);
       spawn_linux(LtImage(fd: program.file.handle, argv0: argv0), arguments, options)
     }
 
-    pub fn exec_image(program: Image@std/os/sys/process/types, arguments: List[bytes]) -> OsFailure@std/os/sys/fs using (io) {
+    pub fn exec_image(program: Image@std/os/sys/process/types, arguments: &[bytes]) -> OsFailure@std/os/sys/fs using (io) {
       let effective = match arguments {
-        Nil() => [image_label],
-        Cons(..) => arguments
+        [] => &[image_label],
+        [_, ..] => arguments
       };
-      let argv = effective.pointer_array();
+      let argv = pointer_array(effective);
       failure_of@std/os/sys/fs(raw_kernel_call@std/os/syscall/linux(sys_execveat@std/os/syscall/linux, program.file.handle, raw_number_of(raw_addr("")),
         raw_number_of(raw_addr(argv)), environment_addr@std/os/syscall/linux(), at_empty_path@std/os/syscall/linux, 0))
     }
@@ -522,18 +517,18 @@ target os {
       }
     }
 
-    fn env_block_bytes(entries: List[EnvEntry@std/os/sys/process/types]) -> bytes using (io) {
+    fn env_block_bytes(entries: &[EnvEntry@std/os/sys/process/types]) -> bytes using (io) {
       let body = entries.map(|e| wide_text@std/os/syscall/windows(e.name ++ "=" ++ e.value)).join("");
       body ++ "\x00\x00"
     }
 
-    fn env_block_pointer(mode: EnvSpec@std/os/sys/process/types, removed: List[bytes], overrides: List[EnvEntry@std/os/sys/process/types])
+    fn env_block_pointer(mode: EnvSpec@std/os/sys/process/types, removed: &[bytes], overrides: &[EnvEntry@std/os/sys/process/types])
       -> (bytes, pointer) using (io) {
       match mode {
         EnvInherit() =>
           if removed.len() == 0 and overrides.len() == 0 { ("", no_pointer()) }
           else {
-            let block = env_block_bytes(merge_env_entries@std/os/sys/process/types(environment_variables@std/os/sys/process/system(), removed, overrides));
+            let block = env_block_bytes(&merge_env_entries@std/os/sys/process/types(&environment_variables@std/os/sys/process/system(), removed, overrides));
             (block, raw_addr(block))
           },
         EnvClear() =>
@@ -582,7 +577,7 @@ target os {
             Err(error: e)
           },
           Ok(err_s) => {
-            let env_pair = env_block_pointer(options.env_mode, options.env_remove, options.env);
+            let env_pair = env_block_pointer(options.env_mode, &options.env_remove, &options.env);
             let started_child = match check_directory(options.directory) {
               Err(e) => Err(error: e),
               Ok(_) => start(application, command_line, env_pair.1, options.directory,
@@ -609,25 +604,25 @@ target os {
       }
     }
 
-    pub fn spawn_program(path: bytes, arguments: List[bytes], options: SpawnOptions@std/os/sys/process/types)
+    pub fn spawn_program(path: bytes, arguments: &[bytes], options: SpawnOptions@std/os/sys/process/types)
       -> Result[SpawnedChild@std/os/sys/process/types, SpawnFailure@std/os/sys/process/types] using (io) {
       spawn_win(path, command_line_of(path, arguments), options)
     }
 
-    pub fn spawn_image(program: Image@std/os/sys/process/types, arguments: List[bytes], options: SpawnOptions@std/os/sys/process/types)
+    pub fn spawn_image(program: Image@std/os/sys/process/types, arguments: &[bytes], options: SpawnOptions@std/os/sys/process/types)
       -> Result[SpawnedChild@std/os/sys/process/types, SpawnFailure@std/os/sys/process/types] using (io) {
       let argv0 = options.directory.unwrap_or(program.path);
       spawn_win(program.path, command_line_of(argv0, arguments), options)
     }
 
-    pub fn exec_image(program: Image@std/os/sys/process/types, arguments: List[bytes]) -> OsFailure@std/os/sys/fs using (io) {
+    pub fn exec_image(program: Image@std/os/sys/process/types, arguments: &[bytes]) -> OsFailure@std/os/sys/fs using (io) {
       let command_line = match arguments {
-        Nil() => command_line_of(program.path, []),
-        Cons(name, rest) => command_line_of(name, rest)
+        [] => command_line_of(program.path, &[]),
+        [name, ..rest] => command_line_of(name, rest)
       };
       let opts = SpawnOptions@std/os/sys/process/types(directory: None(), stdin: StdioInherit@std/os/sys/process/types(),
         stdout: StdioInherit@std/os/sys/process/types(), stderr: StdioInherit@std/os/sys/process/types(),
-        env_mode: EnvInherit@std/os/sys/process/types(), env: [], env_remove: []);
+        env_mode: EnvInherit@std/os/sys/process/types(), env: empty_vec(), env_remove: empty_vec());
       match spawn_win(program.path, command_line, opts) {
         Err(e) => e.failure,
         Ok(started_child) => match started_child.child.wait_exit@std/os/sys/process/wait() {

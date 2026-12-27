@@ -181,8 +181,8 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `command_of@std/os/exec(path: string, arguments: List[string])` | `command@std/os/exec` | A `command` targeting the executable at `path`, inheriting streams and environment. Update fields with `with { ... }`. |
-| `image_command@std/os/exec(program: Image@std/os/exec, arguments: List[string])` | `command@std/os/exec` | A `command` targeting the in-memory or loaded `Image`, with an empty environment by default. |
+| `command_of@std/os/exec(path: string, arguments: &[string])` | `command@std/os/exec` | A `command` targeting the executable at `path`, inheriting streams and environment. Update fields with `with { ... }`. |
+| `image_command@std/os/exec(program: Image@std/os/exec, arguments: &[string])` | `command@std/os/exec` | A `command` targeting the in-memory or loaded `Image`, with an empty environment by default. |
 | `cmd.spawn()` | `Result[Child@std/os/exec, IoError@std/os]` | Starts `cmd` without waiting and returns a `Child` handle (with `.handle`, `.stdin`, `.stdout`, `.stderr`). |
 | `cmd.run()` | `Result[WaitOutcome@std/os/exec, IoError@std/os]` | Starts `cmd` and waits for it, watching for interrupts and any `timeout_ms` (`Completed(status)`, `TimedOut()` or `Interrupted()`). |
 | `cmd.output()` | `Result[CommandOutput@std/os/exec, IoError@std/os]` | Runs `cmd` with piped `stdout` and `stderr`, reading both concurrently without deadlocking, and returns `CommandOutput(status, stdout, stderr)`. |
@@ -193,7 +193,7 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 | `child.wait()` | `Result[ExitStatus@std/os/exec, IoError@std/os]` | Waits for `child` to finish and returns `Exited(code)` or `Signaled(signal)`. |
 | `child.wait_and_watch()` | `Result[WaitOutcome@std/os/exec, IoError@std/os]` | Waits for `child` while honoring its `timeout_ms` and interrupt signals. |
 | `child.try_wait()` | `Result[Option[ExitStatus@std/os/exec], IoError@std/os]` | Checks without blocking whether `child` has finished. |
-| `wait_any@std/os/exec(children: List[Child@std/os/exec])` | `Result[(i64, ExitStatus@std/os/exec), IoError@std/os]` | Blocks until any child in `children` finishes and returns its list index and `ExitStatus`. |
+| `wait_any@std/os/exec(children: &[Child@std/os/exec])` | `Result[(i64, ExitStatus@std/os/exec), IoError@std/os]` | Blocks until any child in `children` finishes and returns its index and `ExitStatus`. |
 | `child.kill()` | `Result[(), IoError@std/os]` | Force-kills `child` (`SIGKILL` on Linux, `NtTerminateProcess` on Windows). |
 | `child.terminate()` | `Result[(), IoError@std/os]` | Requests graceful termination of `child` (`SIGTERM` on Linux, `NtTerminateProcess` on Windows). |
 | `child.wait_usage()` | `Result[ProgramUsage@std/os/exec, IoError@std/os]` | Waits for `child` and returns its resource usage. |
@@ -207,7 +207,7 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 | `image_at@std/os/exec(path: string)` | `Result[Image@std/os/exec, IoError@std/os]` | An image of the executable at `path`. |
 | `own_image@std/os/exec()` | `Result[Image@std/os/exec, IoError@std/os]` | An image of this program's own executable. |
 | `img.close()` | `Result[(), IoError@std/os]` | Releases an `Image` once nothing will run it again. |
-| `img.exec(arguments: List[string])` | `IoError@std/os` | Replaces this program with `img`, returning only if that fails. |
+| `img.exec(arguments: &[string])` | `IoError@std/os` | Replaces this program with `img`, returning only if that fails. |
 | `own_path@std/os()` | `Result[string, IoError@std/os]` | The path of this program's own executable. |
 | `own_id@std/os()` | `i64` | This program's process id. |
 | `own_peak_memory@std/os()` | `i64` | The most memory this program has used at once so far, in bytes. |
@@ -215,7 +215,7 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 | `set_current_directory@std/os(path: string)` | `Result[(), IoError@std/os]` | Changes this program's current working directory to `path`. |
 | `exit@std/os(code: i64)` | `never` | Exits this program immediately with `code`. |
 | `environment_variable@std/os(name: string)` | `Option[string]` | The value of the environment variable `name`, or `None()`. |
-| `environment_variables@std/os()` | `List[EnvVar@std/os]` | Every environment variable this program was started with. |
+| `environment_variables@std/os()` | `Vec[EnvVar@std/os]` | Every environment variable this program was started with. |
 | `available_cpus@std/os()` | `i64` | The number of CPU cores available to this process. |
 | `pin_to_cpu@std/os(core: i64)` | `Result[(), IoError@std/os]` | Pins this process to `core`. |
 
@@ -232,7 +232,7 @@ This program runs itself once more with an argument, and the second run stops wi
 
 ```qdx
 fn main() -> i64 {
-  print("{}", if arg_count() > 1 { halt(7) } else { command_of@std/os/exec(arg(0), ["again"]).spawn().unwrap().wait().unwrap().code() })
+  print("{}", if arg_count() > 1 { halt(7) } else { command_of@std/os/exec(arg(0), &["again"]).spawn().unwrap().wait().unwrap().code() })
 }
 ```
 
