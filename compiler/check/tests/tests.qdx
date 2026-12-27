@@ -25,33 +25,15 @@ fn uses_program_tests(self: Expr@compiler/check/checked) -> bool {
   }
 }
 
-fn funcs_use_program_tests(self: List[Generic@compiler/check/context]) -> bool {
+fn funcs_use_program_tests(self: Vec[Generic@compiler/check/context]) -> bool {
   self.any(|g| g.value.body.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.uses_program_tests()))
 }
 
-fn entry_before(a: TestEntry, b: TestEntry) -> bool {
-  if a.decl.at.file != b.decl.at.file { a.decl.at.file < b.decl.at.file }
-  else if a.decl.at.line != b.decl.at.line { a.decl.at.line < b.decl.at.line }
-  else { a.decl.at.col < b.decl.at.col }
-}
-
-fn insert_test_entry(self: List[TestEntry], item: TestEntry) -> List[TestEntry] {
-  match self {
-    Nil() => [item],
-    Cons(head, tail) =>
-      if entry_before(item, head) { Cons(head: item, tail: self) }
-      else { Cons(head: head, tail: tail.insert_test_entry(item)) }
-  }
-}
-
-fn module_test_entries(self: &[Func@compiler/source], program_module: string, acc: List[TestEntry]) -> List[TestEntry] {
-  self.fold(acc, |acc, f| match f.test {
-    None() => acc,
-    Some(info) =>
-      if f.at.file.module_of@compiler/source() == program_module {
-        acc.insert_test_entry(TestEntry(decl: f, info: info))
-      } else { acc }
-  })
+fn module_test_entries(self: &[Func@compiler/source], program_module: string) -> Vec[TestEntry] {
+  self.fold(empty_vec(), |found, f| match f.test {
+    Some(info) => if f.at.file.module_of@compiler/source() == program_module { found.push(TestEntry(decl: f, info: info)) } else { found },
+    None() => found
+  }).sort_by(|entry| (entry.decl.at.file, entry.decl.at.line, entry.decl.at.col))
 }
 
 fn made_at(at: Pos@compiler/source, kind: ExprKind@compiler/check/checked) -> Expr@compiler/check/checked {
@@ -85,11 +67,15 @@ fn split_claim(self: Expr@compiler/source, value: Expr@compiler/check/checked) -
   }
 }
 
-fn claim_parts(count: i64, whole: ClaimPart, later: List[ClaimPart]) -> List[ClaimPart] {
-  if count == 1 { Cons(head: whole, tail: later) } else {
-    let split = whole.written.split_claim(whole.value);
-    claim_parts(count - 1, split.left, Cons(head: split.right, tail: later))
+fn claim_parts(count: i64, whole: ClaimPart) -> Vec[ClaimPart] {
+  let mut last_first = empty_vec();
+  let mut left = whole;
+  for _ in 1..count {
+    let split = left.written.split_claim(left.value);
+    last_first = last_first.push(split.right);
+    left = split.left;
   }
+  last_first.push(left).reverse()
 }
 
 fn untrue_bool(self: Expr@compiler/source) -> bool {
@@ -185,15 +171,15 @@ fn rewrite_claim_part(self: Context@compiler/check/context, at: Pos@compiler/sou
 }
 
 fn rewrite_claim_parts(self: Context@compiler/check/context, at: Pos@compiler/source, names: TestNames, several: bool,
-  parts: List[ClaimPart], texts: &[string]) -> Expr@compiler/check/checked {
-  match parts {
-    Nil() => made_at(at, KMake(of: names.outcome_ty, case_index: names.passed_index, fields: empty_vec())),
-    Cons(head, tail) => match texts {
-      [] => panic("a claim part has no text"),
-      [text, ..later] => self.rewrite_claim_part(at, names, if several { text } else { "" }, head,
-        self.rewrite_claim_parts(at, names, several, tail, later))
-    }
+  parts: Vec[ClaimPart], texts: &[string]) -> Expr@compiler/check/checked {
+  if parts.len() > texts.len() { panic("a claim part has no text") };
+  let mut whole = made_at(at, KMake(of: names.outcome_ty, case_index: names.passed_index, fields: empty_vec()));
+  let mut at_part = parts.len();
+  while at_part > 0 {
+    at_part = at_part - 1;
+    whole = self.rewrite_claim_part(at, names, if several { texts.at(at_part) } else { "" }, parts.at(at_part), whole);
   }
+  whole
 }
 
 fn rewrite_test_func(self: Context@compiler/check/context, entry: TestEntry, g: Generic@compiler/check/context, names: TestNames) -> Generic@compiler/check/context {
@@ -201,7 +187,7 @@ fn rewrite_test_func(self: Context@compiler/check/context, entry: TestEntry, g: 
   let body = g.value.body;
   let rewritten_result = match entry.info.stops {
     None() => {
-      let parts = claim_parts(entry.info.parts.len(), ClaimPart(written: entry.decl.body.result, value: body.result), []);
+      let parts = claim_parts(entry.info.parts.len(), ClaimPart(written: entry.decl.body.result, value: body.result));
       self.rewrite_claim_parts(at, names, parts.len() > 1, parts, &entry.info.parts)
     },
     Some(_) =>
@@ -221,50 +207,43 @@ fn rewrite_test_func(self: Context@compiler/check/context, entry: TestEntry, g: 
       bindings: empty_map(), assigned_types: g.value.assigned_types, body: Block@compiler/check/checked(stmts: body.stmts, result: rewritten_result), is_const: false))
 }
 
-fn generic_by_name(self: List[Generic@compiler/check/context], table: Map[string, Generic@compiler/check/context]) -> Map[string, Generic@compiler/check/context] {
+fn generic_by_name(self: Vec[Generic@compiler/check/context], table: Map[string, Generic@compiler/check/context]) -> Map[string, Generic@compiler/check/context] {
   self.fold(table, |table, g| table.with_entry(g.value.name, g))
 }
 
-fn rewritten_test_funcs(self: Context@compiler/check/context, entries: List[TestEntry], by_name: Map[string, Generic@compiler/check/context],
-  names: TestNames) -> List[Generic@compiler/check/context] {
-  match entries {
-    Nil() => [],
-    Cons(head, tail) => match by_name.value_of(head.decl.name) {
-      None() => self.rewritten_test_funcs(tail, by_name, names),
-      Some(g) => Cons(head: self.rewrite_test_func(head, g, names),
-        tail: self.rewritten_test_funcs(tail, by_name, names))
-    }
-  }
+fn rewritten_test_funcs(self: Context@compiler/check/context, entries: Vec[TestEntry], by_name: Map[string, Generic@compiler/check/context],
+  names: TestNames) -> Vec[Generic@compiler/check/context] {
+  entries.fold(empty_vec(), |rewritten, entry| match by_name.value_of(entry.decl.name) {
+    None() => rewritten,
+    Some(g) => rewritten.push(self.rewrite_test_func(entry, g, names))
+  })
 }
 
-fn test_names_set(self: List[TestEntry], acc: Map[string, bool]) -> Map[string, bool] { self.fold(acc, |acc, entry| acc.with_entry(entry.decl.name, true)) }
+fn test_names_set(self: Vec[TestEntry], acc: Map[string, bool]) -> Map[string, bool] { self.fold(acc, |acc, entry| acc.with_entry(entry.decl.name, true)) }
 
-fn test_case_list_expr(at: Pos@compiler/source, entries: List[TestEntry], outcome_ty: Ty@compiler/source, listed: ListedTypes)
+fn test_case_list_expr(at: Pos@compiler/source, entries: Vec[TestEntry], outcome_ty: Ty@compiler/source, listed: ListedTypes)
   -> Expr@compiler/check/checked {
-  match entries {
-    Nil() => made_at(at, KMake(of: listed.cases, case_index: 0, fields: empty_vec())),
-    Cons(head, tail) => {
-      let stops_expr = match head.info.stops {
-        None() => made_at(at, KMake(of: listed.stops, case_index: 0, fields: empty_vec())),
-        Some(message) => made_at(at, KMake(of: listed.stops, case_index: 1,
-          fields: [Placed@compiler/check/checked(slot: 0, value: text_at(at, message))].to_vec()))
-      };
-      let run_fn = made_at(at, KFn(name: head.decl.name, type_args: empty_vec(),
-        fn_type: TFn@compiler/source(params: empty_vec(), ret: outcome_ty, modes: empty_vec()), captures: empty_vec()));
-      let item = made_at(at, KMake(of: listed.case, case_index: 0, fields: [
-        Placed@compiler/check/checked(slot: 0, value: text_at(at, head.decl.name.bare_name@compiler/source())),
-        Placed@compiler/check/checked(slot: 1, value: text_at(at, head.info.subject.bare_name@compiler/source())),
-        Placed@compiler/check/checked(slot: 2, value: text_at(at, position_text@compiler/report(head.decl.at))),
-        Placed@compiler/check/checked(slot: 3, value: text_at(at, head.info.claim)),
-        Placed@compiler/check/checked(slot: 4, value: stops_expr),
-        Placed@compiler/check/checked(slot: 5, value: run_fn)
-      ].to_vec()));
-      made_at(at, KMake(of: listed.cases, case_index: 1, fields: [
-        Placed@compiler/check/checked(slot: 0, value: item),
-        Placed@compiler/check/checked(slot: 1, value: test_case_list_expr(at, tail, outcome_ty, listed))
-      ].to_vec()))
-    }
-  }
+  entries.reverse().fold(made_at(at, KMake(of: listed.cases, case_index: 0, fields: empty_vec())), |later, entry| {
+    let stops_expr = match entry.info.stops {
+      None() => made_at(at, KMake(of: listed.stops, case_index: 0, fields: empty_vec())),
+      Some(message) => made_at(at, KMake(of: listed.stops, case_index: 1,
+        fields: [Placed@compiler/check/checked(slot: 0, value: text_at(at, message))].to_vec()))
+    };
+    let run_fn = made_at(at, KFn(name: entry.decl.name, type_args: empty_vec(),
+      fn_type: TFn@compiler/source(params: empty_vec(), ret: outcome_ty, modes: empty_vec()), captures: empty_vec()));
+    let item = made_at(at, KMake(of: listed.case, case_index: 0, fields: [
+      Placed@compiler/check/checked(slot: 0, value: text_at(at, entry.decl.name.bare_name@compiler/source())),
+      Placed@compiler/check/checked(slot: 1, value: text_at(at, entry.info.subject.bare_name@compiler/source())),
+      Placed@compiler/check/checked(slot: 2, value: text_at(at, position_text@compiler/report(entry.decl.at))),
+      Placed@compiler/check/checked(slot: 3, value: text_at(at, entry.info.claim)),
+      Placed@compiler/check/checked(slot: 4, value: stops_expr),
+      Placed@compiler/check/checked(slot: 5, value: run_fn)
+    ].to_vec()));
+    made_at(at, KMake(of: listed.cases, case_index: 1, fields: [
+      Placed@compiler/check/checked(slot: 0, value: item),
+      Placed@compiler/check/checked(slot: 1, value: later)
+    ].to_vec()))
+  })
 }
 
 record ListedTypes { cases: Ty@compiler/source, case: Ty@compiler/source, stops: Ty@compiler/source }
@@ -284,7 +263,7 @@ fn type_at(self: &[Ty@compiler/source], index: i64) -> Ty@compiler/source {
   }
 }
 
-fn replace_tests(self: Expr@compiler/check/checked, entries: List[TestEntry], outcome_ty: Ty@compiler/source)
+fn replace_tests(self: Expr@compiler/check/checked, entries: Vec[TestEntry], outcome_ty: Ty@compiler/source)
   -> Expr@compiler/check/checked {
   match self.kind {
     KShape(name, types, _) =>
@@ -295,17 +274,13 @@ fn replace_tests(self: Expr@compiler/check/checked, entries: List[TestEntry], ou
   }
 }
 
-fn without_test_funcs(self: List[Generic@compiler/check/context], tests: Map[string, bool], entries: List[TestEntry], outcome_ty: Ty@compiler/source)
-  -> List[Generic@compiler/check/context] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) =>
-      if tests.contains(head.value.name) { tail.without_test_funcs(tests, entries, outcome_ty) }
-      else {
-        let updated = { let mut changed = head; changed.value = { let mut updated = head.value; updated.body = head.value.body.map_parts[Expr@compiler/check/checked](|e| e.replace_tests(entries, outcome_ty)); updated }; changed };
-        Cons(head: updated, tail: tail.without_test_funcs(tests, entries, outcome_ty))
-      }
-  }
+fn without_test_funcs(self: Vec[Generic@compiler/check/context], tests: Map[string, bool], entries: Vec[TestEntry], outcome_ty: Ty@compiler/source)
+  -> Vec[Generic@compiler/check/context] {
+  self.filter(|g| not tests.contains(g.value.name)).map(|g| {
+    let mut updated = g;
+    updated.value.body = updated.value.body.map_parts[Expr@compiler/check/checked](|e| e.replace_tests(entries, outcome_ty));
+    updated
+  })
 }
 
 fn functions_checked(self: Context@compiler/check/context, info: TestOf@compiler/source) -> Vec[string] {
@@ -319,27 +294,19 @@ fn functions_checked(self: Context@compiler/check/context, info: TestOf@compiler
   }
 }
 
-fn check_tests_of(self: List[TestEntry], ctx: Context@compiler/check/context) -> Vec[CheckedTest@compiler/check/checked] {
+fn check_tests_of(self: Vec[TestEntry], ctx: Context@compiler/check/context) -> Vec[CheckedTest@compiler/check/checked] {
   self.map(|entry| CheckedTest@compiler/check/checked(
   name: entry.decl.name.bare_name@compiler/source(),
   fn_name: entry.decl.name,
   subject: entry.info.subject.bare_name@compiler/source(),
   checks: ctx.functions_checked(entry.info),
   position: position_text@compiler/report(entry.decl.at),
-  stops: entry.info.stops)).to_vec()
+  stops: entry.info.stops))
 }
 
-fn select_test_entries(self: List[TestEntry], wanted: string) -> List[TestEntry] {
-  if wanted.len() == 0 { self } else {
-    match self {
-      Nil() => [],
-      Cons(head, tail) =>
-        if head.decl.name.bare_name@compiler/source() == wanted
-          or head.info.subject.bare_name@compiler/source() == wanted {
-          Cons(head: head, tail: tail.select_test_entries(wanted))
-        } else { tail.select_test_entries(wanted) }
-    }
-  }
+fn select_test_entries(self: Vec[TestEntry], wanted: string) -> Vec[TestEntry] {
+  if wanted.len() == 0 { self }
+  else { self.filter(|entry| entry.decl.name.bare_name@compiler/source() == wanted or entry.info.subject.bare_name@compiler/source() == wanted) }
 }
 test select_test_entries_filters_by_name_or_subject {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
@@ -349,7 +316,7 @@ test select_test_entries_filters_by_name_or_subject {
   let f1 = Func@compiler/source(at: at, name: "t_foo", type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(), params: empty_vec(),
     ret: TBool@compiler/source(), ambients: empty_vec(), body: body, test: Some(value: t1), impl_of: None(), is_const: false);
   let f2 = { let mut updated = f1; updated.name = "t_bar"; updated.test = Some(value: t2); updated };
-  let es = [TestEntry(decl: f1, info: t1), TestEntry(decl: f2, info: t2)];
+  let es = [TestEntry(decl: f1, info: t1), TestEntry(decl: f2, info: t2)].to_vec();
   es.select_test_entries("").len() == 2
     and es.select_test_entries("t_foo").len() == 1
     and es.select_test_entries("bar").len() == 1
@@ -360,7 +327,7 @@ pub fn expand_program_tests(self: Context@compiler/check/context, d: Demand@comp
   state: Checking@compiler/check/rounds, wanted_test: string) -> Checking@compiler/check/rounds {
   if not state.checked.funcs_use_program_tests() { state }
   else {
-    let all_entries = decls.module_test_entries(program_module, []);
+    let all_entries = decls.module_test_entries(program_module);
     let entries = all_entries.select_test_entries(wanted_test);
     let outcome_id = self.resolve_in_program(program_module, "Outcome");
     let names = TestNames(
