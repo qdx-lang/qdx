@@ -29,29 +29,32 @@ fn size_of(self: StoredPart@compiler/ir/tree) -> i64 {
   }
 }
 
-record Filled { last_first: List[StoredPart@compiler/ir/tree], end: i64 }
+record Filled { parts: Vec[StoredPart@compiler/ir/tree], end: i64 }
 
 fn with_part(self: Filled, at: i64, part: StoredPart@compiler/ir/tree) -> Filled {
   let gap = at - self.end;
-  let before = if gap == 0 { self.last_first } else { Cons(head: SpData@compiler/ir/tree(data: zeros(gap)), tail: self.last_first) };
-  Filled(last_first: Cons(head: part, tail: before), end: at + part.size_of())
+  let before = if gap == 0 { self.parts } else { self.parts.push(SpData@compiler/ir/tree(data: zeros(gap))) };
+  Filled(parts: before.push(part), end: at + part.size_of())
 }
 
-fn join_data(self: List[StoredPart@compiler/ir/tree]) -> List[StoredPart@compiler/ir/tree] {
-  self.fold([], |later, part| match part {
-    SpData(data) => match later {
-      Cons(next, rest) => match next {
-        SpData(more) => Cons(head: SpData@compiler/ir/tree(data: data ++ more), tail: rest),
-        SpText(_) | SpBlock(_) | SpFunction(_) | SpClosure(_) => Cons(head: part, tail: later)
-      },
-      Nil() => [part]
-    },
-    SpText(_) | SpBlock(_) | SpFunction(_) | SpClosure(_) => Cons(head: part, tail: later)
-  })
+fn join_data(self: Vec[StoredPart@compiler/ir/tree]) -> Vec[StoredPart@compiler/ir/tree] {
+  let mut joined: Vec[StoredPart@compiler/ir/tree] = empty_vec();
+  let mut data: Vec[bytes] = empty_vec();
+  for part in self {
+    match part {
+      SpData(more) => { data = data.push(more); },
+      SpText(_) | SpBlock(_) | SpFunction(_) | SpClosure(_) => {
+        if not data.is_empty() { joined = joined.push(SpData@compiler/ir/tree(data: data.join(""))); }
+        data = empty_vec();
+        joined = joined.push(part);
+      }
+    }
+  }
+  if data.is_empty() { joined } else { joined.push(SpData@compiler/ir/tree(data: data.join(""))) }
 }
 
 fn keep(self: Filled, size: i64) -> Known {
-  let block = block_of@compiler/ir/tree(self.with_part(size, SpData@compiler/ir/tree(data: "")).last_first.join_data());
+  let block = block_of@compiler/ir/tree(self.with_part(size, SpData@compiler/ir/tree(data: "")).parts.join_data());
   if not stored_blocks.contains(block.id) { stored_blocks = stored_blocks.with_entry(block.id, block); };
   KnAddress(part: SpBlock@compiler/ir/tree(id: block.id))
 }
@@ -101,9 +104,9 @@ fn fill_places(places: Vec[FieldPlace@compiler/check/checked], values: Vec[Known
 }
 test fill_places_puts_each_field_at_its_place {
   let places = [FieldPlace@compiler/check/checked(offset: 8, stored: AsWord@compiler/check/checked()), FieldPlace@compiler/check/checked(offset: 6, stored: AsU8@compiler/check/checked())].to_vec();
-  let start = Filled(last_first: [], end: 0).with_part(0, SpData@compiler/ir/tree(data: "\x02"));
-  fill_places(places, [KnNumber(value: -1), KnNumber(value: 7)].to_vec(), start).last_first.join_data()
-    == [SpData@compiler/ir/tree(data: "\x02\x00\x00\x00\x00\x00\x07\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF")]
+  let start = Filled(parts: empty_vec(), end: 0).with_part(0, SpData@compiler/ir/tree(data: "\x02"));
+  fill_places(places, [KnNumber(value: -1), KnNumber(value: 7)].to_vec(), start).parts.join_data()
+    == [SpData@compiler/ir/tree(data: "\x02\x00\x00\x00\x00\x00\x07\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF")].to_vec()
 }
 
 fn store_make(self: Seen, form: BlockForm@compiler/check/checked, case_index: i64, fields: Vec[PlacedAtom@compiler/ir/tree]) -> Option[Known] {
@@ -113,7 +116,7 @@ fn store_make(self: Seen, form: BlockForm@compiler/check/checked, case_index: i6
   else if fields.is_empty() and not form.is_case() { Some(value: KnNumber(value: 0)) }
   else {
     let tag = form.tag_bytes();
-    let start = Filled(last_first: [], end: 0).with_part(0, SpData@compiler/ir/tree(data: bytes_in(case_index, tag)));
+    let start = Filled(parts: empty_vec(), end: 0).with_part(0, SpData@compiler/ir/tree(data: bytes_in(case_index, tag)));
     Some(value: fill_places(places, values, start).keep(places.place_size@compiler/check/checked(tag)))
   }
 }
@@ -122,9 +125,15 @@ fn store_vec(self: Seen, elem: Ty@compiler/source, items: Vec[Atom@compiler/ir/t
   let values = self.find_all(items)?;
   let size = elem.item_size@compiler/check/checked();
   let count = values.len().to_le_bytes();
-  let start = Filled(last_first: [], end: 0).with_part(0, SpData@compiler/ir/tree(data: count ++ count));
-  let filled = values.fold(start, |done, value| done.with_part(done.end, value.part_in(size)));
-  Some(value: filled.keep(filled.end.align_up@compiler/check/checked(word_size@std/arch)))
+  let mut parts: Vec[StoredPart@compiler/ir/tree] = vec_with_capacity(values.len() + 2);
+  parts = parts.push(SpData@compiler/ir/tree(data: count ++ count));
+  let mut end = 2 * word_size@std/arch;
+  for value in values {
+    let part = value.part_in(size);
+    parts = parts.push(part);
+    end = end + part.size_of();
+  }
+  Some(value: Filled(parts: parts, end: end).keep(end.align_up@compiler/check/checked(word_size@std/arch)))
 }
 
 fn is_vector(self: Known) -> bool {
@@ -137,7 +146,7 @@ fn is_vector(self: Known) -> bool {
 fn store_closure(self: Seen, label: string, captures: Vec[Atom@compiler/ir/tree]) -> Option[Known] {
   let values = self.find_all(captures)?;
   let places = closure_kinds_places@compiler/check/checked(values.map(|v| v.is_vector()));
-  let start = Filled(last_first: [], end: 0).with_part(0, SpClosure@compiler/ir/tree(name: label));
+  let start = Filled(parts: empty_vec(), end: 0).with_part(0, SpClosure@compiler/ir/tree(name: label));
   Some(value: fill_places(places, values, start).keep(places.place_size@compiler/check/checked(closure_header_bytes@compiler/check/checked)))
 }
 
@@ -367,15 +376,15 @@ pub fn store_known_values(self: IrProgram@compiler/ir/tree) -> IrProgram@compile
   with mut stored_blocks = empty_map() {
     let all = self.program_funcs();
     let statics = all.filter(|f| f.name.is_kept_function@compiler/source()).place_statics();
-    let funcs = (if statics == [] { all } else { all.filter(|f| not f.name.is_kept_function@compiler/source()) }).store_funcs(self.program_fields());
-    self.with_program_stored(funcs, stored_blocks.entries().map(|entry| entry.value).to_list(), statics)
+    let funcs = (if statics.is_empty() { all } else { all.filter(|f| not f.name.is_kept_function@compiler/source()) }).store_funcs(self.program_fields());
+    self.with_program_stored(funcs, stored_blocks.entries().map(|entry| entry.value), statics)
   }
 }
 
-fn place_statics(self: Vec[IrFunc@compiler/ir/tree]) -> List[StoredPart@compiler/ir/tree] {
-  let mut places: List[StoredPart@compiler/ir/tree] = [];
-  for f in self { places = Cons(head: f.place_static(), tail: places); }
-  places.reverse()
+fn place_statics(self: Vec[IrFunc@compiler/ir/tree]) -> Vec[StoredPart@compiler/ir/tree] {
+  let mut places: Vec[StoredPart@compiler/ir/tree] = vec_with_capacity(self.len());
+  for f in self { places = places.push(f.place_static()); }
+  places
 }
 
 fn place_static(self: IrFunc@compiler/ir/tree) -> StoredPart@compiler/ir/tree {
@@ -399,12 +408,12 @@ fn know_step(self: Seen, step: Step@compiler/ir/tree) -> Seen {
 
 fn only_part(self: StoredPart@compiler/ir/tree) -> StoredPart@compiler/ir/tree {
   match self {
-    SpBlock(id) => match stored_blocks.value_of(id).map(|block| block.parts).unwrap_or([]) {
-      Cons(only, _) => match only {
+    SpBlock(id) => match &stored_blocks.value_of(id).map(|block| block.parts).unwrap_or(empty_vec()) {
+      [only, ..] => match only {
         SpText(_) | SpBlock(_) | SpFunction(_) => only,
         SpData(_) | SpClosure(_) => self
       },
-      Nil() => self
+      [] => self
     },
     SpData(_) | SpText(_) | SpFunction(_) | SpClosure(_) => self
   }
