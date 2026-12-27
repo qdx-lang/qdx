@@ -56,7 +56,6 @@ A name is short, says what the call does, and is the word others use where one e
 | `f.with(piece)` | `f.set(piece)` | The other half of `held.get(f)`. |
 | `view.look(value)` | `view.of(value)` | The value as its view shows it. |
 | `cases_of[T]()` with a `match` on the list | `case_of[T]()` for a record or a tuple | Next to `cases_of`. Reading JSON and binary both need it. |
-| `find_case`, `if_case`, `note_bool_of` | gone, or kept with a use | No source in `std`, `compiler` or `tasks` calls them, only the tests of the language and the docs. |
 
 These stay, since they are short and already the common words.
 
@@ -64,6 +63,9 @@ These stay, since they are short and already the common words.
 - **`cases_of` and `type_notes`.** C++26 has `enumerators_of` and `identifier_of`.
 - **`fold_parts[X]` and `map_parts[X]`.** They find the nearest `X` on each way into a value. Uniplate in Haskell calls these the `children`, so that word is not used here for anything else.
 - **`held.get` and `held.keep`.**
+- **`find_case`, `if_case` and `note_bool_of`.** Nothing in `std`, `compiler` or `tasks` calls them, but a library has functions for the programs that use it.
+
+Nothing is taken away. Where a name changes, or one function takes the place of several, everything that could be written before can still be written.
 
 ## Folders
 
