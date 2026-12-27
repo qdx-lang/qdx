@@ -82,44 +82,47 @@ fn public_record(self: Symbol@compiler/binary/symbol, section: i64) -> bytes {
   padded.len().le16() ++ padded
 }
 
-fn place_publics(self: List[Symbol@compiler/binary/symbol], section: i64, at: i64) -> List[Part[Public, bytes]] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let written = head.public_record(section);
-      let name = head.name.read_name();
-      Cons(head: Part(value: Public(name: name, at: at, bucket: name.to_bytes().name_hash() % name_buckets), state: written),
-        tail: tail.place_publics(section, at + written.len()))
-    }
+fn place_publics(self: Vec[Symbol@compiler/binary/symbol], section: i64) -> Vec[Part[Public, bytes]] {
+  let mut at = 0;
+  let mut placed = vec_with_capacity(self.len());
+  for symbol in self {
+    let written = symbol.public_record(section);
+    let name = symbol.name.read_name();
+    placed = placed.push(Part(value: Public(name: name, at: at, bucket: name.to_bytes().name_hash() % name_buckets), state: written));
+    at = at + written.len();
   }
+  placed
 }
 
-fn bucket_starts(self: List[Public], index: i64, last: i64) -> List[BucketStart] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => if head.bucket == last { tail.bucket_starts(index + 1, last) }
-      else { Cons(head: BucketStart(bucket: head.bucket, first: index), tail: tail.bucket_starts(index + 1, head.bucket)) }
+fn bucket_starts(self: Vec[Public]) -> Vec[BucketStart] {
+  let mut starts = empty_vec();
+  let mut last = -1;
+  for index in 0..self.len() {
+    let bucket = self.at(index).bucket;
+    if bucket != last { starts = starts.push(BucketStart(bucket: bucket, first: index)); }
+    last = bucket;
   }
+  starts
 }
 
-fn bitmap(self: List[BucketStart], word: i64) -> List[bytes] {
-  if word == bitmap_words { [] }
-  else {
-    let end = (word + 1) * bits_per_word;
-    let bits = self.filter(|s| s.bucket < end).fold(0, |done, s| done | (1 << (s.bucket - word * bits_per_word)));
-    Cons(head: bits.le32(), tail: self.filter(|s| s.bucket >= end).bitmap(word + 1))
+fn bitmap(self: Vec[BucketStart]) -> bytes {
+  let mut words = vec_repeat(0, bitmap_words);
+  for start in self {
+    let word = start.bucket / bits_per_word;
+    words = words.with_at(word, words.at(word) | (1 << (start.bucket % bits_per_word)));
   }
+  words.map(|bits| bits.le32()).join("")
 }
 
-fn hash_table(self: List[Public]) -> bytes {
+fn hash_table(self: Vec[Public]) -> bytes {
   let ordered = self.sort();
-  let starts = ordered.bucket_starts(0, -1);
-  let buckets = starts.bitmap(0).join("") ++ starts.map(|s| (s.first * bucket_offset_scale).le32()).join("");
+  let starts = ordered.bucket_starts();
+  let buckets = starts.bitmap() ++ starts.map(|s| (s.first * bucket_offset_scale).le32()).join("");
   hash_table_signature.le32() ++ hash_table_version.le32() ++ (self.len() * hash_record_size).le32() ++ buckets.len().le32()
     ++ ordered.map(|p| (p.at + 1).le32() ++ symbol_references.le32()).join("") ++ buckets
 }
 test hash_table_marks_each_used_bucket_and_points_it_at_its_first_record {
-  let table = [Public(name: "b", at: 12, bucket: 33), Public(name: "a", at: 0, bucket: 1), Public(name: "c", at: 24, bucket: 33)]
+  let table = [Public(name: "b", at: 12, bucket: 33), Public(name: "a", at: 0, bucket: 1), Public(name: "c", at: 24, bucket: 33)].to_vec()
     .hash_table();
   let records_at = 16;
   let bitmap_at = records_at + 3 * hash_record_size;
@@ -130,8 +133,8 @@ test hash_table_marks_each_used_bucket_and_points_it_at_its_first_record {
     and table.len() == offsets_at + 8
 }
 
-fn publics_of(self: List[Symbol@compiler/binary/symbol], section: i64) -> Publics {
-  let placed = self.sort_by(|s| s.start).place_publics(section, 0);
+fn publics_of(self: Vec[Symbol@compiler/binary/symbol], section: i64) -> Publics {
+  let placed = self.sort_by(|s| s.start).place_publics(section);
   let listed = placed.map(|p| p.value);
   let table = listed.hash_table();
   let address_map = listed.map(|p| p.at.le32()).join("");
@@ -141,13 +144,13 @@ fn publics_of(self: List[Symbol@compiler/binary/symbol], section: i64) -> Public
 }
 test publics_of_maps_addresses_in_the_order_of_the_code {
   let found = [Symbol@compiler/binary/symbol(name: "late", start: 64, size: 1),
-    Symbol@compiler/binary/symbol(name: "main", start: 0, size: 64)].publics_of(2);
+    Symbol@compiler/binary/symbol(name: "main", start: 0, size: 64)].to_vec().publics_of(2);
   let address_map_at = found.stream.len() - 8;
   found.records.slice(14, 19) == "main\x00" and found.records.len() % record_alignment == 0
     and i64(found.stream.u32_le_at(address_map_at)) == 0 and i64(found.stream.u32_le_at(address_map_at + 4)) == 20
 }
 
 fn empty_hash_table() -> bytes {
-  let none: List[Public] = [];
+  let none: Vec[Public] = empty_vec();
   none.hash_table()
 }

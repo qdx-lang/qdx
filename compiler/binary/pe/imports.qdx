@@ -9,14 +9,14 @@ pub record Imported { library: string, name: string }
 
 record LibraryImports { library: string, names: Vec[string] }
 
-fn by_library(self: List[Imported]) -> List[LibraryImports] {
-  match self {
-    Nil() => [],
-    Cons(head, _) => Cons(
-      head: LibraryImports(library: head.library,
-        names: self.filter(|f| f.library == head.library).map(|f| f.name).to_vec()),
-      tail: self.filter(|f| f.library != head.library).by_library())
+fn by_library(self: Vec[Imported]) -> Vec[LibraryImports] {
+  let mut libraries: Vec[LibraryImports] = empty_vec();
+  for function in self {
+    if not libraries.any(|l| l.library == function.library) {
+      libraries = libraries.push(LibraryImports(library: function.library, names: self.filter(|f| f.library == function.library).map(|f| f.name)));
+    }
   }
+  libraries
 }
 
 fn thunk_words(self: LibraryImports) -> i64 { self.names.len() + 1 }
@@ -25,7 +25,7 @@ fn hint_entry(name: string) -> bytes { (0.le16() ++ name.to_bytes() ++ "\x00").p
 
 record ImportsLayout { addresses_at: i64, lookups_at: i64, hints_at: i64, libraries_at: i64, size: i64 }
 
-fn layout_of(self: List[LibraryImports]) -> ImportsLayout {
+fn layout_of(self: Vec[LibraryImports]) -> ImportsLayout {
   let thunks = self.fold(0, |size, l| size + l.thunk_words() * thunk_size);
   let hints = self.fold(0, |size, l| l.names.fold(size, |s, n| s + hint_entry(n).len()));
   let libraries = self.fold(0, |size, l| size + l.library.len() + 1);
@@ -41,27 +41,29 @@ fn with_hint(self: HintWords, name: string) -> HintWords {
   HintWords(text: self.text ++ (imports_address + self.next).le64(), next: self.next + hint_entry(name).len())
 }
 
-fn thunks(self: List[LibraryImports], hint_at: i64) -> bytes {
-  match self {
-    Nil() => "",
-    Cons(head, tail) => {
-      let words = head.names.fold(HintWords(text: "", next: hint_at), |done, n| done.with_hint(n));
-      words.text ++ 0.le64() ++ tail.thunks(words.next)
-    }
+fn thunks(self: Vec[LibraryImports], hint_at: i64) -> bytes {
+  let mut words = HintWords(text: "", next: hint_at);
+  for library in self {
+    let named = library.names.fold(words, |done, n| done.with_hint(n));
+    words = HintWords(text: named.text ++ 0.le64(), next: named.next);
   }
+  words.text
 }
 
-fn directory(self: List[LibraryImports], layout: ImportsLayout, thunk_at: i64, library_at: i64) -> bytes {
-  match self {
-    Nil() => zeros(import_entry_size),
-    Cons(head, tail) =>
-      (imports_address + layout.lookups_at + thunk_at).le32() ++ 0.le32() ++ 0.le32()
-        ++ (imports_address + library_at).le32() ++ (imports_address + layout.addresses_at + thunk_at).le32()
-        ++ tail.directory(layout, thunk_at + head.thunk_words() * thunk_size, library_at + head.library.len() + 1)
+fn directory(self: Vec[LibraryImports], layout: ImportsLayout, thunk_at: i64, library_at: i64) -> bytes {
+  let mut thunk = thunk_at;
+  let mut name = library_at;
+  let mut entries = "";
+  for library in self {
+    entries = entries ++ (imports_address + layout.lookups_at + thunk).le32() ++ 0.le32() ++ 0.le32()
+      ++ (imports_address + name).le32() ++ (imports_address + layout.addresses_at + thunk).le32();
+    thunk = thunk + library.thunk_words() * thunk_size;
+    name = name + library.library.len() + 1;
   }
+  entries ++ zeros(import_entry_size)
 }
 
-fn imports_section(self: List[LibraryImports], layout: ImportsLayout) -> bytes {
+fn imports_section(self: Vec[LibraryImports], layout: ImportsLayout) -> bytes {
   let thunk_words = self.thunks(layout.hints_at);
   self.directory(layout, 0, layout.libraries_at) ++ thunk_words ++ thunk_words
     ++ self.fold("", |done, l| l.names.fold(done, |d, n| d ++ hint_entry(n)))
@@ -77,10 +79,12 @@ fn place_names(self: &[string], library: string, at: i64, table: Map[Imported, i
   }
 }
 
-fn slot_addresses(self: List[LibraryImports], at: i64, table: Map[Imported, i64]) -> Map[Imported, i64] {
-  match self {
-    Nil() => table,
-    Cons(head, tail) =>
-      tail.slot_addresses(at + head.thunk_words() * thunk_size, head.names.place_names(head.library, at, table))
+fn slot_addresses(self: Vec[LibraryImports], at: i64, table: Map[Imported, i64]) -> Map[Imported, i64] {
+  let mut slots = table;
+  let mut slot = at;
+  for library in self {
+    slots = library.names.place_names(library.library, slot, slots);
+    slot = slot + library.thunk_words() * thunk_size;
   }
+  slots
 }

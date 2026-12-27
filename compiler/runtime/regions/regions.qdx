@@ -126,38 +126,32 @@ pub fn block_size_in_rcx(self: Shapes@compiler/check/checked, t: Ty@compiler/sou
     TSimd(_) => panic("a simd vector reached a region copy"),
     TUnion(name, args) => {
       let cases = self.block_cases(name, args);
-      cases.load_number(register_rdx@compiler/x86, register_rax@compiler/x86).seq(self.case_sizes_in_rcx(cases))
+      cases.load_number(register_rdx@compiler/x86, register_rax@compiler/x86).seq(self.case_sizes_in_rcx(cases, 0))
     }
   }
 }
 
-fn load_number(self: List[BlockCase], target: i64, base: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(head, later) => if later == [] { CEmpty() }
-      else { load_place@compiler/places(target, base, head.form.number_place@compiler/places()) }
-  }
+fn load_number(self: Vec[BlockCase], target: i64, base: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  if self.len() < 2 { CEmpty() } else { load_place@compiler/places(target, base, self.at(0).form.number_place@compiler/places()) }
 }
 
 #[derive(Equal)]
 record BlockCase { number: i64, form: BlockForm@compiler/check/checked, fields: Vec[Param@compiler/source] }
 
-fn block_cases_from(self: Shapes@compiler/check/checked, cases: &[CaseDecl@compiler/source], index: i64, numbered: Numbering@compiler/check/checked) -> List[BlockCase] {
-  match cases {
-    [] => [],
-    [head, ..tail] => {
-      let later = self.block_cases_from(tail, index + 1, numbered);
-      let c = numbered.cases.at(index);
-      match c.kind {
-        NestedCase(inner, _) => self.blocks_of(inner) ++ later,
-        BlockCase() => Cons(head: BlockCase(number: c.first, form: numbered.form_of(index), fields: head.fields), tail: later),
-        NumberCase() | PackedCase(_) => later
-      }
+fn block_cases_from(self: Shapes@compiler/check/checked, cases: Vec[CaseDecl@compiler/source], numbered: Numbering@compiler/check/checked) -> Vec[BlockCase] {
+  let mut found = empty_vec();
+  for index in 0..cases.len() {
+    let c = numbered.cases.at(index);
+    match c.kind {
+      NestedCase(inner, _) => { found = found ++ self.blocks_of(inner); },
+      BlockCase() => { found = found.push(BlockCase(number: c.first, form: numbered.form_of(index), fields: cases.at(index).fields)); },
+      NumberCase() | PackedCase(_) => {}
     }
   }
+  found
 }
 
-fn blocks_of(self: Shapes@compiler/check/checked, t: Ty@compiler/source) -> List[BlockCase] {
+fn blocks_of(self: Shapes@compiler/check/checked, t: Ty@compiler/source) -> Vec[BlockCase] {
   match t {
     TUnion(name, args) => self.block_cases(name, args),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
@@ -165,23 +159,20 @@ fn blocks_of(self: Shapes@compiler/check/checked, t: Ty@compiler/source) -> List
   }
 }
 
-fn block_cases(self: Shapes@compiler/check/checked, name: string, args: Vec[Ty@compiler/source]) -> List[BlockCase] {
-  self.block_cases_from(&self.cases_of(name, args), 0, self.numbering_of(name, args))
+fn block_cases(self: Shapes@compiler/check/checked, name: string, args: Vec[Ty@compiler/source]) -> Vec[BlockCase] {
+  self.block_cases_from(self.cases_of(name, args), self.numbering_of(name, args))
 }
 
-fn case_sizes_in_rcx(self: Shapes@compiler/check/checked, cases: List[BlockCase]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match cases {
-    Nil() => CEmpty(),
-    Cons(head, tail) => {
-      let set_size = mov_ecx_imm32@compiler/x86(self.case_block_layout(head.form, &head.fields).size);
-      match tail {
-        Nil() => set_size,
-        Cons(..) => {
-          let rest = self.case_sizes_in_rcx(tail);
-          let this_case = set_size.seq(jmp_over@compiler/x86(rest.size()));
-          cmp_rdx_imm32@compiler/x86(head.number).seq4(jump_over@compiler/x86(if_not_zero@compiler/x86, this_case.size()), this_case, rest)
-        }
-      }
+fn case_sizes_in_rcx(self: Shapes@compiler/check/checked, cases: Vec[BlockCase], from: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  if from == cases.len() { CEmpty() }
+  else {
+    let one = cases.at(from);
+    let set_size = mov_ecx_imm32@compiler/x86(self.case_block_layout(one.form, &one.fields).size);
+    if from + 1 == cases.len() { set_size }
+    else {
+      let rest = self.case_sizes_in_rcx(cases, from + 1);
+      let this_case = set_size.seq(jmp_over@compiler/x86(rest.size()));
+      cmp_rdx_imm32@compiler/x86(one.number).seq4(jump_over@compiler/x86(if_not_zero@compiler/x86, this_case.size()), this_case, rest)
     }
   }
 }
@@ -219,26 +210,23 @@ pub fn scan_body(self: Shapes@compiler/check/checked, t: Ty@compiler/source) -> 
     TUnion(name, args) => {
       let cases = self.block_cases(name, args);
       mov_rdx_at_rsp@compiler/x86()
-        .seq3(cases.load_number(register_rax@compiler/x86, register_rdx@compiler/x86), self.case_scans(cases))
+        .seq3(cases.load_number(register_rax@compiler/x86, register_rdx@compiler/x86), self.case_scans(cases, 0))
     }
   }
 }
 
-fn case_scans(self: Shapes@compiler/check/checked, cases: List[BlockCase]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match cases {
-    Nil() => CEmpty(),
-    Cons(head, tail) => {
-      let layout = self.case_block_layout(head.form, &head.fields);
-      let this_scan = self.scan_layout_fields(layout.fields)
-        .seq(mov_eax_imm32@compiler/x86(layout.size));
-      match tail {
-        Nil() => this_scan,
-        Cons(..) => {
-          let rest = self.case_scans(tail);
-          let this_case = this_scan.seq(jmp_over@compiler/x86(rest.size()));
-          cmp_rax_number@compiler/x86(head.number).seq4(jump_over@compiler/x86(if_not_zero@compiler/x86, this_case.size()), this_case, rest)
-        }
-      }
+fn case_scans(self: Shapes@compiler/check/checked, cases: Vec[BlockCase], from: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  if from == cases.len() { CEmpty() }
+  else {
+    let one = cases.at(from);
+    let layout = self.case_block_layout(one.form, &one.fields);
+    let this_scan = self.scan_layout_fields(layout.fields)
+      .seq(mov_eax_imm32@compiler/x86(layout.size));
+    if from + 1 == cases.len() { this_scan }
+    else {
+      let rest = self.case_scans(cases, from + 1);
+      let this_case = this_scan.seq(jmp_over@compiler/x86(rest.size()));
+      cmp_rax_number@compiler/x86(one.number).seq4(jump_over@compiler/x86(if_not_zero@compiler/x86, this_case.size()), this_case, rest)
     }
   }
 }
@@ -301,7 +289,7 @@ pub fn with_type_to_copy(self: Destination@compiler/destination, acc: Vec[Ty@com
   }
 }
 
-pub fn types_to_copy_in(self: List[CodePart@compiler/destination], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
+pub fn types_to_copy_in(self: Vec[CodePart@compiler/destination], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
   self.fold(acc, |acc, item| item.body.types_to_copy(acc))
 }
 
@@ -330,21 +318,19 @@ pub fn copy_types(self: Shapes@compiler/check/checked, wanted: Vec[Ty@compiler/s
   done.reverse()
 }
 
-pub fn routine_parts(self: Shapes@compiler/check/checked, types: &[Ty@compiler/source], later: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
-  match types {
-    [] => later,
-    [head, ..tail] => Cons(head: CodePart(to: ToCopy(type: head), body: self.copy_routine(head)),
-      tail: if head.is_fn_copy() { self.routine_parts(tail, later) } else {
-        Cons(head: CodePart(to: ToScan(type: head), body: self.scan_routine(head)),
-          tail: self.routine_parts(tail, later))
-      })
+pub fn routine_parts(self: Shapes@compiler/check/checked, types: &[Ty@compiler/source]) -> Vec[CodePart@compiler/destination] {
+  let mut parts = empty_vec();
+  for type in types {
+    parts = parts.push(CodePart@compiler/destination(to: ToCopy(type: type), body: self.copy_routine(type)));
+    if not type.is_fn_copy() { parts = parts.push(CodePart(to: ToScan(type: type), body: self.scan_routine(type))); }
   }
+  parts
 }
 
-pub fn region_parts(self: Shapes@compiler/check/checked, funcs: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
+pub fn region_parts(self: Shapes@compiler/check/checked, funcs: Vec[CodePart@compiler/destination]) -> Vec[CodePart@compiler/destination] {
   let copied = self.copy_types(funcs.types_to_copy_in(empty_vec()));
   if copied.is_empty() { funcs }
-  else { Cons(head: CodePart(to: ToEvacuate(), body: evacuate_routine()), tail: self.routine_parts(&copied, funcs)) }
+  else { [CodePart@compiler/destination(to: ToEvacuate(), body: evacuate_routine())].to_vec() ++ self.routine_parts(&copied) ++ funcs }
 }
 
 pub fn case_fields(self: &[CaseDecl@compiler/source]) -> Vec[Vec[Param@compiler/source]] { self.map(|c| c.fields) }

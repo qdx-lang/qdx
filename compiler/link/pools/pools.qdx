@@ -1,82 +1,65 @@
-pub fn stop_parts(self: &[string]) -> List[CodePart@compiler/destination] {
-  self.map(|name| CodePart@compiler/destination(to: ToStop(message: name), body: stop_saying@compiler/runtime/start(name))).to_list()
+pub fn stop_parts(self: &[string]) -> Vec[CodePart@compiler/destination] {
+  self.map(|name| CodePart@compiler/destination(to: ToStop(message: name), body: stop_saying@compiler/runtime/start(name)))
 }
 
-pub record StopsFound { seen: Map[string, bool], messages: Vec[string] }
-
-pub fn with_stop(self: StopsFound, message: string) -> StopsFound {
-  if self.seen.contains(message) { self } else {
-    StopsFound(seen: self.seen.with_entry(message, true),
-      messages: [message].to_vec() ++ self.messages)
+fn once_each[T: Equal + Hash](self: Vec[T]) -> Vec[T] {
+  let mut seen: Map[T, bool] = empty_map();
+  let mut kept: Vec[T] = empty_vec();
+  for item in self {
+    if not seen.contains(item) {
+      seen = seen.with_entry(item, true);
+      kept = kept.push(item);
+    }
   }
+  kept
 }
+test once_each_keeps_the_first_of_equal_items_in_order { ["b", "a", "b"].to_vec().once_each() == ["b", "a"].to_vec() }
 
-fn with_message_of_stop(self: Destination@compiler/destination, acc: StopsFound) -> StopsFound {
+fn with_message_of_stop(self: Destination@compiler/destination, found: Vec[string]) -> Vec[string] {
   match self {
-    ToStop(message) => acc.with_stop(message),
+    ToStop(message) => found.push(message),
     ToEntry() | ToAlloc() | ToNewBytes() | ToRuntimeError() | ToFunction(_)
       | ToFnDesc(_) | ToFnEntry(_) | ToClosureScan(_) | ToFnTable(..) | ToCopy(_) | ToScan(_) | ToEvacuate()
       | ToHalt() | ToWriteCounters() | ToBytesOrder() | ToConst(_) | ToImport(_) | ToWatchedTable()
-      | ToStored(_) | ToStoredEdge(_) | ToStoredLinks() => acc
+      | ToStored(_) | ToStoredEdge(_) | ToStoredLinks() => found
   }
 }
 
-pub fn stop_messages_in(self: Code@compiler/x86[Destination@compiler/destination], acc: StopsFound) -> StopsFound {
+pub fn stop_messages_in(self: Code@compiler/x86[Destination@compiler/destination], found: Vec[string]) -> Vec[string] {
   match self {
-    CSeq(_, first, second) => second.stop_messages_in(first.stop_messages_in(acc)),
-    CBranch(_, to) => to.with_message_of_stop(acc),
-    CWatched(_, too_large, invalid) => invalid.with_message_of_stop(too_large.with_message_of_stop(acc)),
+    CSeq(_, first, second) => second.stop_messages_in(first.stop_messages_in(found)),
+    CBranch(_, to) => to.with_message_of_stop(found),
+    CWatched(_, too_large, invalid) => invalid.with_message_of_stop(too_large.with_message_of_stop(found)),
     CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CCall(_) | CRip(..)
       | CRel64(_) | CAddress(_) | CRelative(..) | CSite(..) | CJumpToBodyStart(_)
-      | CFrameSlot(_) => acc
+      | CFrameSlot(_) => found
   }
 }
 
-pub fn stop_messages_of(self: List[CodePart@compiler/destination], acc: StopsFound) -> Vec[string] {
-  match self {
-    Nil() => acc.messages.reverse(),
-    Cons(head, tail) => tail.stop_messages_of(head.body.stop_messages_in(acc))
-  }
+pub fn stops_of(self: Vec[CodePart@compiler/destination]) -> Vec[CodePart@compiler/destination] {
+  self.fold(empty_vec(), |found, part| part.body.stop_messages_in(found)).once_each().stop_parts()
 }
 
-pub fn stops_of(self: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
-  self.stop_messages_of(StopsFound(seen: empty_map(), messages: empty_vec())).stop_parts()
-}
-
-pub fn const_parts(self: List[bytes]) -> List[CodePart@compiler/destination] {
+pub fn const_parts(self: Vec[bytes]) -> Vec[CodePart@compiler/destination] {
   self.map(|item| CodePart(to: ToConst(data: item), body: item.inline_data@compiler/x86()))
 }
 
-record ConstsFound { seen: Map[bytes, bool], data: List[bytes] }
-
-fn with_const(self: ConstsFound, data: bytes) -> ConstsFound {
-  if self.seen.contains(data) { self }
-  else { ConstsFound(seen: self.seen.with_entry(data, true), data: Cons(head: data, tail: self.data)) }
-}
-
-fn const_data_in(self: Code@compiler/x86[Destination@compiler/destination], acc: ConstsFound) -> ConstsFound {
+fn const_data_in(self: Code@compiler/x86[Destination@compiler/destination], found: Vec[bytes]) -> Vec[bytes] {
   match self {
-    CSeq(_, first, second) => second.const_data_in(first.const_data_in(acc)),
+    CSeq(_, first, second) => second.const_data_in(first.const_data_in(found)),
     CRip(_, to) | CAddress(to) => match to {
-      ToConst(data) => acc.with_const(data),
+      ToConst(data) => found.push(data),
       ToEntry() | ToAlloc() | ToNewBytes() | ToRuntimeError() | ToFunction(_)
         | ToFnDesc(_) | ToFnEntry(_) | ToClosureScan(_) | ToFnTable(..) | ToCopy(_) | ToScan(_) | ToEvacuate()
         | ToHalt() | ToWriteCounters() | ToBytesOrder() | ToStop(_) | ToImport(_) | ToWatchedTable()
-        | ToStored(_) | ToStoredEdge(_) | ToStoredLinks() => acc
+        | ToStored(_) | ToStoredEdge(_) | ToStoredLinks() => found
     },
     CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..)
       | CRel64(_) | CRelative(..) | CSite(..) | CJumpToBodyStart(_)
-      | CFrameSlot(_) => acc
+      | CFrameSlot(_) => found
   }
 }
 
-fn const_data_of(self: List[CodePart@compiler/destination], acc: ConstsFound) -> List[bytes] {
-  match self {
-    Nil() => acc.data.reverse(),
-    Cons(head, tail) => tail.const_data_of(head.body.const_data_in(acc))
-  }
-}
-
-pub fn consts_of(self: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
-  self.const_data_of(ConstsFound(seen: empty_map(), data: [])).const_parts()
+pub fn consts_of(self: Vec[CodePart@compiler/destination]) -> Vec[CodePart@compiler/destination] {
+  self.fold(empty_vec(), |found, part| part.body.const_data_in(found)).once_each().const_parts()
 }
