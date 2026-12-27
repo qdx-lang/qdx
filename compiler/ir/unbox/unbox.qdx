@@ -8,9 +8,9 @@ const saved_mark: string = "%saved"
 
 record Known { name: string, fields: Vec[PlacedAtom@compiler/ir/tree] }
 
-union ParamPlan { PKept(), PSplit(uses: List[FieldUse@compiler/ir/tree]) }
+union ParamPlan { PKept(), PSplit(uses: Vec[FieldUse@compiler/ir/tree]) }
 
-record Rewriting { plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]], split: Vec[string] }
+record Rewriting { plans: OrderedMap@std/collections/ordered_map[string, Vec[ParamPlan]], split: Vec[string] }
 
 ambient mut unbox_next: i64
 
@@ -82,8 +82,6 @@ impl Flattened for Value@compiler/ir/tree {}
 impl Flattened for ValueKind@compiler/ir/tree {}
 
 impl Flattened for IrArm@compiler/ir/tree {}
-
-impl[T: Flattened] Flattened for List[T] {}
 
 impl[T: Flattened] Flattened for Vec[T] {}
 
@@ -206,14 +204,9 @@ fn read_in_branches(self: Vec[IrArm@compiler/ir/tree], index: i64) -> Option[Vec
   Some(value: arms)
 }
 
-fn without_repeats(self: List[FieldUse@compiler/ir/tree]) -> List[FieldUse@compiler/ir/tree] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match tail {
-      Nil() => [head],
-      Cons(next, _) => if head.index == next.index { tail.without_repeats() } else { Cons(head: head, tail: tail.without_repeats()) }
-    }
-  }
+fn without_repeats(self: List[FieldUse@compiler/ir/tree]) -> Vec[FieldUse@compiler/ir/tree] {
+  self.fold(empty_vec(), |uses, use|
+    if uses.is_empty() or uses.at(uses.len() - 1).index != use.index { uses.push(use) } else { uses.with_at(uses.len() - 1, use) })
 }
 
 fn param_plan_of(self: string, body: Term@compiler/ir/tree) -> ParamPlan {
@@ -222,18 +215,18 @@ fn param_plan_of(self: string, body: Term@compiler/ir/tree) -> ParamPlan {
   else { PSplit(uses: u.fields.sort_by(|f| f.index).without_repeats()) }
 }
 
-fn param_plans(self: Vec[string], body: Term@compiler/ir/tree, made_at_every_call: Vec[bool], forced: &[string]) -> List[ParamPlan] {
-  let mut plans: List[ParamPlan] = [];
+fn param_plans(self: Vec[string], body: Term@compiler/ir/tree, made_at_every_call: Vec[bool], forced: &[string]) -> Vec[ParamPlan] {
+  let mut plans: Vec[ParamPlan] = empty_vec();
   let mut at = 0;
   for param in self {
     let splits = made_at_every_call.flag_at@compiler/ir/tree(at) or forced.contains(param);
-    plans = Cons(head: if splits { param.param_plan_of(body) } else { PKept() }, tail: plans);
+    plans = plans.push(if splits { param.param_plan_of(body) } else { PKept() });
     at = at + 1;
   }
-  plans.reverse()
+  plans
 }
 
-fn known_atoms(self: Vec[Atom@compiler/ir/tree], env: List[Known]) -> Vec[bool] {
+fn known_atoms(self: Vec[Atom@compiler/ir/tree], env: Vec[Known]) -> Vec[bool] {
   self.map(|a| match a.kind {
     AVar(name) => env.fields_of(name) != None(),
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
@@ -242,7 +235,7 @@ fn known_atoms(self: Vec[Atom@compiler/ir/tree], env: List[Known]) -> Vec[bool] 
 
 record Scan { sites: OrderedMap@std/collections/ordered_map[string, Vec[bool]], forwards: bool }
 
-fn with_call(self: Scan, label: string, args: Vec[Atom@compiler/ir/tree], env: List[Known]) -> Scan {
+fn with_call(self: Scan, label: string, args: Vec[Atom@compiler/ir/tree], env: Vec[Known]) -> Scan {
   match self.sites.value_of(label) {
     Some(before) => if before.any_true@compiler/ir/tree() {
       Scan(sites: self.sites.with_entry(label, before.both_true@compiler/ir/tree(args.known_atoms(env))), forwards: self.forwards)
@@ -252,25 +245,23 @@ fn with_call(self: Scan, label: string, args: Vec[Atom@compiler/ir/tree], env: L
 }
 
 trait UnboxSites {
-  fn unbox_sites(self, env: List[Known], s: Scan) -> Scan {
+  fn unbox_sites(self, env: Vec[Known], s: Scan) -> Scan {
     $(fold_holding[Value@compiler/ir/tree](code { self }, code { s }, fn[F: UnboxSites]|found, part| code { $part.unbox_sites(env, $found) }))
   }
 }
 
 impl UnboxSites for ValueKind@compiler/ir/tree {}
 
-impl[T: UnboxSites] UnboxSites for List[T] {}
-
 impl[T: UnboxSites] UnboxSites for Vec[T] {}
 
 impl UnboxSites for IrArm@compiler/ir/tree {
-  fn unbox_sites(self: IrArm@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
+  fn unbox_sites(self: IrArm@compiler/ir/tree, env: Vec[Known], s: Scan) -> Scan {
     self.body.unbox_sites(env.without_names_known(self.bound_names()), s)
   }
 }
 
 impl UnboxSites for Value@compiler/ir/tree {
-  fn unbox_sites(self: Value@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
+  fn unbox_sites(self: Value@compiler/ir/tree, env: Vec[Known], s: Scan) -> Scan {
     match self.kind {
       VCall(name, type_args, args) => s.with_call(name.call_label@compiler/ir/tree(type_args), args, env),
       VGet(target, index, _) => match env.known_field(target, index) {
@@ -283,7 +274,7 @@ impl UnboxSites for Value@compiler/ir/tree {
 }
 
 impl UnboxSites for Term@compiler/ir/tree {
-  fn unbox_sites(self: Term@compiler/ir/tree, env: List[Known], s: Scan) -> Scan {
+  fn unbox_sites(self: Term@compiler/ir/tree, env: Vec[Known], s: Scan) -> Scan {
     let mut known = env;
     let mut found = s;
     for step in self.steps {
@@ -303,34 +294,31 @@ record Scanned { sites: OrderedMap@std/collections/ordered_map[string, Vec[bool]
 fn funcs_sites(self: Vec[IrFunc@compiler/ir/tree]) -> Scanned {
   let mut found = Scanned(sites: empty_ordered_map@std/collections/ordered_map(), forwarding: empty_ordered_map@std/collections/ordered_map());
   for f in self {
-    let s = f.body.unbox_sites([], Scan(sites: found.sites, forwards: false));
+    let s = f.body.unbox_sites(empty_vec(), Scan(sites: found.sites, forwards: false));
     found.sites = s.sites;
     if s.forwards { found.forwarding = found.forwarding.with_entry(f.name, true); }
   }
   found
 }
 
-fn splits_any(self: List[ParamPlan]) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => match head {
-      PKept() => tail.splits_any(),
-      PSplit(_) => true
-    }
-  }
+fn splits_any(self: Vec[ParamPlan]) -> bool {
+  self.any(|plan| match plan {
+    PKept() => false,
+    PSplit(_) => true
+  })
 }
 
 fn plans_of(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool], sites: OrderedMap@std/collections/ordered_map[string, Vec[bool]], forced: OrderedMap@std/collections/ordered_map[string, Vec[string]])
-  -> OrderedMap@std/collections/ordered_map[string, List[ParamPlan]] {
+  -> OrderedMap@std/collections/ordered_map[string, Vec[ParamPlan]] {
   self.fold(empty_ordered_map@std/collections/ordered_map(), |plans, f| if fixed.contains(f.name) { plans } else {
     let planned = f.params.param_plans(f.body, sites.value_of(f.name).unwrap_or(empty_vec()), &forced.value_of(f.name).unwrap_or(empty_vec()));
     if planned.splits_any() { plans.with_entry(f.name, planned) } else { plans }
   })
 }
 
-fn field_params(self: string, uses: List[FieldUse@compiler/ir/tree]) -> Vec[string] { uses.map(|u| self.field_name(u.index)).to_vec() }
+fn field_params(self: string, uses: Vec[FieldUse@compiler/ir/tree]) -> Vec[string] { uses.map(|u| self.field_name(u.index)) }
 
-fn plan_params(self: Vec[string], plans: List[ParamPlan]) -> Vec[string] {
+fn plan_params(self: Vec[string], plans: Vec[ParamPlan]) -> Vec[string] {
   let mut params: Vec[string] = vec_with_capacity(self.len());
   let mut at = 0;
   for plan in plans {
@@ -343,7 +331,7 @@ fn plan_params(self: Vec[string], plans: List[ParamPlan]) -> Vec[string] {
   params
 }
 
-fn split_names(self: Vec[string], plans: List[ParamPlan]) -> Vec[string] {
+fn split_names(self: Vec[string], plans: Vec[ParamPlan]) -> Vec[string] {
   let mut names: Vec[string] = empty_vec();
   let mut at = 0;
   for plan in plans {
@@ -356,19 +344,19 @@ fn split_names(self: Vec[string], plans: List[ParamPlan]) -> Vec[string] {
   names
 }
 
-fn without_name(self: List[Known], name: string) -> List[Known] { self.filter(|item| not (item.name == name or item.fields.mentions@compiler/ir/tree(name))) }
+fn without_name(self: Vec[Known], name: string) -> Vec[Known] { self.filter(|item| not (item.name == name or item.fields.mentions@compiler/ir/tree(name))) }
 
-fn mentioned_by_other(self: List[Known], name: string) -> bool { self.any(|item| (item.name != name and item.fields.mentions@compiler/ir/tree(name))) }
+fn mentioned_by_other(self: Vec[Known], name: string) -> bool { self.any(|item| (item.name != name and item.fields.mentions@compiler/ir/tree(name))) }
 
 fn rename_fields(self: Vec[PlacedAtom@compiler/ir/tree], renames: OrderedMap@std/collections/ordered_map[string, string]) -> Vec[PlacedAtom@compiler/ir/tree] {
   self.map(|f| { let mut updated = f; updated.value = f.value.rename_atom(renames); updated })
 }
 
-fn rename_known(self: List[Known], renames: OrderedMap@std/collections/ordered_map[string, string]) -> List[Known] {
+fn rename_known(self: Vec[Known], renames: OrderedMap@std/collections/ordered_map[string, string]) -> Vec[Known] {
   self.map(|item| { let mut updated = item; updated.fields = item.fields.rename_fields(renames); updated })
 }
 
-fn kept_through(self: List[Known], name: string, at: Pos@compiler/source) -> List[Known] {
+fn kept_through(self: Vec[Known], name: string, at: Pos@compiler/source) -> Vec[Known] {
   if not self.mentioned_by_other(name) { self } else {
     let saved = name ++ saved_mark ++ fresh_unbox_id().to_text();
     emit_unbox_step(StLet@compiler/ir/tree(name: saved, made: false, value: Value@compiler/ir/tree(at: at, kind: VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name))))));
@@ -376,24 +364,21 @@ fn kept_through(self: List[Known], name: string, at: Pos@compiler/source) -> Lis
   }
 }
 
-fn all_kept_through(self: List[Known], names: Vec[string], at: Pos@compiler/source) -> List[Known] {
+fn all_kept_through(self: Vec[Known], names: Vec[string], at: Pos@compiler/source) -> Vec[Known] {
   let mut known = self;
   for name in names { known = known.kept_through(name, at); }
   known
 }
 
-fn without_names_known(self: List[Known], names: Vec[string]) -> List[Known] {
+fn without_names_known(self: Vec[Known], names: Vec[string]) -> Vec[Known] {
   names.fold(self, |known, name| known.without_name(name))
 }
 
-fn fields_of(self: List[Known], name: string) -> Option[Vec[PlacedAtom@compiler/ir/tree]] {
-  match self {
-    Nil() => None(),
-    Cons(head, tail) => if head.name == name { Some(value: head.fields) } else { tail.fields_of(name) }
-  }
+fn fields_of(self: Vec[Known], name: string) -> Option[Vec[PlacedAtom@compiler/ir/tree]] {
+  self.first_where(|item| item.name == name).map(|item| item.fields)
 }
 
-fn known_field(self: List[Known], target: Atom@compiler/ir/tree, index: i64) -> Option[Atom@compiler/ir/tree] {
+fn known_field(self: Vec[Known], target: Atom@compiler/ir/tree, index: i64) -> Option[Atom@compiler/ir/tree] {
   match target.kind {
     AVar(name) => match self.fields_of(name) {
       Some(fields) => fields.value_at@compiler/ir/tree(index),
@@ -414,7 +399,7 @@ fn pin_all(self: Vec[PlacedAtom@compiler/ir/tree], pinned: Vec[string]) -> Vec[s
   self.fold(pinned, |names, f| f.value.pin_by(names))
 }
 
-fn pin_from(self: List[Known], target: Atom@compiler/ir/tree, pinned: Vec[string]) -> Vec[string] {
+fn pin_from(self: Vec[Known], target: Atom@compiler/ir/tree, pinned: Vec[string]) -> Vec[string] {
   match target.kind {
     AVar(name) => match self.fields_of(name) {
       Some(fields) => fields.pin_all(pinned),
@@ -433,7 +418,7 @@ fn split_field(self: Rewriting, target: Atom@compiler/ir/tree, index: i64) -> Op
   }
 }
 
-fn push_field_args(self: Vec[Atom@compiler/ir/tree], uses: List[FieldUse@compiler/ir/tree], arg: Atom@compiler/ir/tree, env: List[Known]) -> Vec[Atom@compiler/ir/tree] {
+fn push_field_args(self: Vec[Atom@compiler/ir/tree], uses: Vec[FieldUse@compiler/ir/tree], arg: Atom@compiler/ir/tree, env: Vec[Known]) -> Vec[Atom@compiler/ir/tree] {
   let mut args = self;
   for use in uses {
     match env.known_field(arg, use.index) {
@@ -452,7 +437,7 @@ fn push_field_args(self: Vec[Atom@compiler/ir/tree], uses: List[FieldUse@compile
   args
 }
 
-fn expand_args(self: Vec[Atom@compiler/ir/tree], plans: List[ParamPlan], env: List[Known]) -> Vec[Atom@compiler/ir/tree] {
+fn expand_args(self: Vec[Atom@compiler/ir/tree], plans: Vec[ParamPlan], env: Vec[Known]) -> Vec[Atom@compiler/ir/tree] {
   if self.len() > plans.len() { panic("a call has more arguments than its function") } else {
     let mut args: Vec[Atom@compiler/ir/tree] = vec_with_capacity(self.len());
     let mut at = 0;
@@ -467,13 +452,13 @@ fn expand_args(self: Vec[Atom@compiler/ir/tree], plans: List[ParamPlan], env: Li
   }
 }
 
-fn rewritten_arms(self: Rewriting, arms: Vec[IrArm@compiler/ir/tree], env: List[Known]) -> Vec[IrArm@compiler/ir/tree] {
+fn rewritten_arms(self: Rewriting, arms: Vec[IrArm@compiler/ir/tree], env: Vec[Known]) -> Vec[IrArm@compiler/ir/tree] {
   let mut done: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(arms.len());
   for arm in arms { done = done.push(IrArm@compiler/ir/tree(cases: arm.cases, body: self.rewritten_term(arm.body, env.without_names_known(arm.bound_names())))); }
   done
 }
 
-fn rewritten_value(self: Rewriting, v: Value@compiler/ir/tree, env: List[Known]) -> Value@compiler/ir/tree {
+fn rewritten_value(self: Rewriting, v: Value@compiler/ir/tree, env: Vec[Known]) -> Value@compiler/ir/tree {
   match v.kind {
     VGet(target, index, _) => match self.split_field(target, index) {
       Some(field) => Value@compiler/ir/tree(at: v.at, kind: VAtom@compiler/ir/tree(a: field)),
@@ -507,7 +492,7 @@ fn rewritten_value(self: Rewriting, v: Value@compiler/ir/tree, env: List[Known])
   }
 }
 
-fn with_known(self: List[Known], name: string, bound: Value@compiler/ir/tree) -> List[Known] {
+fn with_known(self: Vec[Known], name: string, bound: Value@compiler/ir/tree) -> Vec[Known] {
   let rest = self.without_name(name);
   let made_fields: Option[Vec[PlacedAtom@compiler/ir/tree]] = match bound.record_fields() {
     Some(fields) => Some(value: fields),
@@ -517,12 +502,12 @@ fn with_known(self: List[Known], name: string, bound: Value@compiler/ir/tree) ->
     }
   };
   match made_fields {
-    Some(fields) => if fields.mentions@compiler/ir/tree(name) { rest } else { Cons(head: Known(name: name, fields: fields), tail: rest) },
+    Some(fields) => if fields.mentions@compiler/ir/tree(name) { rest } else { rest.push(Known(name: name, fields: fields)) },
     None() => rest
   }
 }
 
-fn rewritten_term(self: Rewriting, t: Term@compiler/ir/tree, env: List[Known]) -> Term@compiler/ir/tree {
+fn rewritten_term(self: Rewriting, t: Term@compiler/ir/tree, env: Vec[Known]) -> Term@compiler/ir/tree {
   with mut unbox_done = vec_with_capacity(t.steps.len()) {
     let mut known = env;
     for step in t.steps {
@@ -584,8 +569,6 @@ impl UnreadDropped for PlacedAtom@compiler/ir/tree {}
 
 impl UnreadDropped for IrArm@compiler/ir/tree {}
 
-impl[T: UnreadDropped] UnreadDropped for List[T] {}
-
 impl[T: UnreadDropped] UnreadDropped for Vec[T] {}
 
 impl UnreadDropped for Atom@compiler/ir/tree {
@@ -628,11 +611,11 @@ fn as_set(self: &[string], set: OrderedMap@std/collections/ordered_map[string, b
   self.fold(set, |set, name| set.with_entry(name, true))
 }
 
-fn needs_rewrite(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]], forwarding: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
+fn needs_rewrite(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/ordered_map[string, Vec[ParamPlan]], forwarding: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
   plans.contains(self.name) or forwarding.contains(self.name) or self.body.calls_any_of(plans)
 }
 
-fn plan_param_ymm(self: Vec[bool], plans: List[ParamPlan]) -> Vec[bool] {
+fn plan_param_ymm(self: Vec[bool], plans: Vec[ParamPlan]) -> Vec[bool] {
   let mut flags: Vec[bool] = vec_with_capacity(self.len());
   let mut at = 0;
   for plan in plans {
@@ -645,10 +628,10 @@ fn plan_param_ymm(self: Vec[bool], plans: List[ParamPlan]) -> Vec[bool] {
   flags
 }
 
-fn unbox_func(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]]) -> IrFunc@compiler/ir/tree {
-  let own: List[ParamPlan] = match plans.value_of(self.name) {
+fn unbox_func(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/ordered_map[string, Vec[ParamPlan]]) -> IrFunc@compiler/ir/tree {
+  let own: Vec[ParamPlan] = match plans.value_of(self.name) {
     Some(planned) => planned,
-    None() => []
+    None() => empty_vec()
   };
   let params = match plans.value_of(self.name) {
     Some(planned) => self.params.plan_params(planned),
@@ -660,7 +643,7 @@ fn unbox_func(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/o
   };
   let context = Rewriting(plans: plans, split: self.params.split_names(own));
   let (body_term, raw_pinned) = with mut unbox_next = 0, mut unbox_pinned = empty_vec() {
-    let t = context.rewritten_term(self.body, []);
+    let t = context.rewritten_term(self.body, empty_vec());
     (t, unbox_pinned)
   };
   let (swept, pinned) = with mut unbox_dropped_reads = raw_pinned.as_set(empty_ordered_map@std/collections/ordered_map()) {
@@ -670,7 +653,7 @@ fn unbox_func(self: IrFunc@compiler/ir/tree, plans: OrderedMap@std/collections/o
   { let mut updated = self; updated.params = params; updated.param_ymm = param_ymm; updated.body = swept.value.map_parts[Step@compiler/ir/tree](|s| s.prune(Pruning(used: swept.state, pinned: pinned))); updated }
 }
 
-fn unbox_funcs(self: Vec[IrFunc@compiler/ir/tree], plans: OrderedMap@std/collections/ordered_map[string, List[ParamPlan]], forwarding: OrderedMap@std/collections/ordered_map[string, bool])
+fn unbox_funcs(self: Vec[IrFunc@compiler/ir/tree], plans: OrderedMap@std/collections/ordered_map[string, Vec[ParamPlan]], forwarding: OrderedMap@std/collections/ordered_map[string, bool])
   -> Vec[IrFunc@compiler/ir/tree] {
   self.map(|f| if f.needs_rewrite(plans, forwarding) { f.unbox_func(plans) } else { f })
 }
