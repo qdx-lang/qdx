@@ -276,7 +276,7 @@ Counted on 25 December 2026 by a program that read every checked function `compi
 
 - **Borrowing is the ordinary case.** Two of three such parameters become `&T`, and 380 functions need a lifetime.
 - **About 3,500 copies would have to be written,** in about 2,500 places. 23% are of program trees such as `Ty` and `Expr`, 20% of lists, 14% of names, 10% of `Pos`, 7% of tables and 5% of state passed along, such as `Context` and `Solver`.
-- **Box.** 52 types contained themselves, through 193 fields. Most are the parts of a syntax tree, whose nodes are all a record of a place and a kind, as in `record Expr { at: Pos, kind: Box[ExprKind] }`. One `Box` around the kind ends every circle through that record, so the five node records (`Expr` of the source and of the checked program, `PExpr`, `Pattern` and `Value`) needed five boxes. `Ty`, `Itype`, `Code`, `WrittenFloat` and `ReadyHeap` have ten more. The tail of `List`, and `Solver`, which holds itself through its list of deferred work, are left. A node is then one block, and a child is its place and one word. What this costs next to a `Box` around each child is measured with inline values.
+- **Box.** 52 types contained themselves, through 193 fields. Most are the parts of a syntax tree, whose nodes are all a record of a place and a kind, as in `record Expr { at: Pos, kind: Box[ExprKind] }`. One `Box` around the kind ends every circle through that record, so the five node records (`Expr` of the source and of the checked program, `PExpr`, `Pattern` and `Value`) needed five boxes. `Ty`, `Itype`, `Code`, `WrittenFloat` and `ReadyHeap` have ten more. `Solver` held itself through a list of deferred work, which is a `Vec` now. The tail of `List` and the two sides of an `OrderedMap` node are left. A node is then one block, and a child is its place and one word. What this costs next to a `Box` around each child is measured with inline values.
 - **Copy and change.** `let mut updated = self` and its like stand about 600 times. Most of them become a plain assignment through `&mut self`.
 
 ### Sizes
@@ -292,7 +292,9 @@ A record holds its fields inline, so its size is the sum of theirs. The table co
 | `Expr` of the checked tree | 36 | 41 |
 
 - **A linked list is the wrong shape for inline values.** `Cons(head: T, tail: Box[List[T]])` holds its first item inside every record that has such a list, so a field that is one word today becomes as large as the item.
-- **State of the checker** (`Solver`, `Context`, `Running` and `Copies`) is passed and returned whole and is hundreds of words, so it has to be changed through `&mut`.
+- **An `OrderedMap` has the same fault.** Its first node is stored inside every record that has a map. It becomes `OmLeaf()` or `OmNode(node: Box[...])`, which is one word by the rule for unions of one address. It waits for that rule, since before it each node would be two blocks.
+- **`Solver` needs no `Box`.** Counted again on 28 December 2026 with a `Vec` and a `string` at 3 words, it took 389 words. Its four lists are `Vec`s now, which leaves 78, and 29 once a map is one word. `Copies` (677 words) and `Running` (218) are next.
+- **State of the checker** (`Context`, `Running` and `Copies`) is passed and returned whole and is hundreds of words, so it has to be changed through `&mut`.
 - **`Pos`** is copied more than any other small type, because it holds the name of its file as text. With a number for the file it is a copied value of 3 words or fewer.
 
 ## Order of work

@@ -11,33 +11,26 @@ fn item_trigger(self: DeferredItem@compiler/check/context) -> Itype@compiler/che
   }
 }
 
-pub record PassRes { state: Solver@compiler/check/context, stuck: List[DeferredItem@compiler/check/context], progress: bool }
+pub record PassRes { state: Solver@compiler/check/context, stuck: Vec[DeferredItem@compiler/check/context], progress: bool }
 
-fn run_deferred_pass(self: List[DeferredItem@compiler/check/context], state: Solver@compiler/check/context, stuck: List[DeferredItem@compiler/check/context],
-  progress: bool) -> PassRes {
-  match self {
-    Nil() => PassRes(state: state, stuck: stuck.reverse(), progress: progress),
-    Cons(head, tail) =>
-      if state.is_unresolved_var@compiler/check/func/infer(head.item_trigger()) {
-        tail.run_deferred_pass(state, Cons(head: head, tail: stuck), progress)
-      } else {
-        let next = state.run_deferred_item@compiler/check/func/infer(head);
-        tail.run_deferred_pass(next, stuck, true)
-      }
+fn run_deferred_pass(self: Solver@compiler/check/context, items: &[DeferredItem@compiler/check/context]) -> PassRes {
+  let mut state = self;
+  let mut stuck = empty_vec();
+  let mut progress = false;
+  for item in items {
+    if state.is_unresolved_var@compiler/check/func/infer(item.item_trigger()) { stuck = stuck.push(item); }
+    else { state = state.run_deferred_item@compiler/check/func/infer(item); progress = true; }
   }
+  PassRes(state: state, stuck: stuck, progress: progress)
 }
 
 fn resolve_deferred_loop(self: Solver@compiler/check/context) -> Solver@compiler/check/context {
-  match self.deferred {
-    Nil() => self,
-    Cons(..) => {
-      let todo = self.deferred.reverse();
-      let clean = { let mut updated = self; updated.deferred = []; updated };
-      let pass = todo.run_deferred_pass(clean, [], false);
-      let combined = pass.stuck.reverse() ++ pass.state.deferred;
-      let after = { let mut updated = pass.state; updated.deferred = combined; updated };
-      if pass.progress { after.resolve_deferred_loop() } else { after }
-    }
+  if self.deferred.is_empty() { self }
+  else {
+    let clean = { let mut updated = self; updated.deferred = empty_vec(); updated };
+    let pass = clean.run_deferred_pass(&self.deferred);
+    let after = { let mut updated = pass.state; updated.deferred = pass.state.deferred.append(pass.stuck); updated };
+    if pass.progress { after.resolve_deferred_loop() } else { after }
   }
 }
 
@@ -45,74 +38,41 @@ fn int_kinds_with(self: Context@compiler/check/context, kinds: &[IntKind@compile
   kinds.filter(|kind| self.first_visible(&self.dot_candidates(TInt@compiler/source(kind: kind), name)) != None())
 }
 
-fn settle_int_receivers(self: Solver@compiler/check/context, items: List[DeferredItem@compiler/check/context]) -> DefaultedGot {
-  match items {
-    Nil() => DefaultedGot(changed: false, state: self),
-    Cons(head, tail) => match head {
-      DfDotCall(at, ctx, _, _, _, head_typed, _, name, _, _, _, _) =>
-        if not is_int_var@compiler/check/func/infer(self, self.resolve(head_typed.type)) { self.settle_int_receivers(tail) }
-        else {
-          match &ctx.int_kinds_with(&all_int_kinds@compiler/check/builtins(), name) {
-            [only, ..others] => if others.len() == 0 {
-              let next = self.unify_assign@compiler/check/func/unify(at, "value before the dot", head_typed.type, IvFixed(t: TInt@compiler/source(kind: only)));
-              DefaultedGot(changed: true, state: next.settle_int_receivers(tail).state)
-            } else { self.settle_int_receivers(tail) },
-            [] => self.settle_int_receivers(tail)
-          }
-        },
-      DfField(..) | DfUpdate(..) | DfMatch(..)
-        | DfAppend(..) | DfTry(..)
-        | DfCallIndirect(..) | DfTupleIndex(..) => self.settle_int_receivers(tail)
-    }
-  }
+record WaitingCall { at: Pos@compiler/source, ctx: Context@compiler/check/context, receiver: Itype@compiler/check/context, name: string }
+
+fn newest_waiting_calls(self: &[DeferredItem@compiler/check/context]) -> Vec[WaitingCall] {
+  self.fold(empty_vec(), |calls, item| match item {
+    DfDotCall(at, ctx, _, _, _, head_typed, _, name, _, _, _, _) => calls.push(WaitingCall(at: at, ctx: ctx, receiver: head_typed.type, name: name)),
+    DfField(..) | DfUpdate(..) | DfMatch(..) | DfAppend(..) | DfTry(..) | DfCallIndirect(..) | DfTupleIndex(..) => calls
+  }).reverse()
 }
 
-fn settle_float_receiver(self: Solver@compiler/check/context, items: List[DeferredItem@compiler/check/context]) -> DefaultedGot {
-  match items {
-    Nil() => DefaultedGot(changed: false, state: self),
-    Cons(head, tail) => match head {
-      DfDotCall(at, ctx, _, _, _, head_typed, _, name, _, _, _, _) =>
-        if self.is_float_itype@compiler/check/func/unify(head_typed.type) {
-          DefaultedGot(changed: true, state: self.unify_assign@compiler/check/func/unify(at, "value before the dot", head_typed.type,
-            IvFixed(t: TFloat@compiler/source(kind: ctx.float_kind_with(name)))))
-        } else { self.settle_float_receiver(tail) },
-      DfField(..) | DfUpdate(..) | DfMatch(..)
-        | DfAppend(..) | DfTry(..)
-        | DfCallIndirect(..) | DfTupleIndex(..) => self.settle_float_receiver(tail)
-    }
-  }
+fn settle_receiver(self: Solver@compiler/check/context, call: WaitingCall, t: Ty@compiler/source) -> DefaultedGot {
+  DefaultedGot(changed: true, state: self.unify_assign@compiler/check/func/unify(call.at, "value before the dot", call.receiver, IvFixed(t: t)))
 }
 
-fn default_int_receiver(self: Solver@compiler/check/context, items: List[DeferredItem@compiler/check/context]) -> DefaultedGot {
-  match items {
-    Nil() => DefaultedGot(changed: false, state: self),
-    Cons(head, tail) => match head {
-      DfDotCall(at, _, _, _, _, head_typed, _, _, _, _, _, _) =>
-        if is_int_var@compiler/check/func/infer(self, self.resolve(head_typed.type)) {
-          DefaultedGot(changed: true, state: self.unify_assign@compiler/check/func/unify(at, "value before the dot", head_typed.type,
-            IvFixed(t: t_i64@compiler/source())))
-        } else { self.default_int_receiver(tail) },
-      DfField(..) | DfUpdate(..) | DfMatch(..)
-        | DfAppend(..) | DfTry(..)
-        | DfCallIndirect(..) | DfTupleIndex(..) => self.default_int_receiver(tail)
+fn settle_first(self: Solver@compiler/check/context, calls: &[WaitingCall], type_for: fn(WaitingCall) -> Option[Ty@compiler/source]) -> DefaultedGot {
+  let mut settled = DefaultedGot(changed: false, state: self);
+  for call in calls {
+    match type_for(call) {
+      Some(t) => { settled = self.settle_receiver(call, t); break; },
+      None() => {}
     }
   }
+  settled
 }
 
-fn settle_text_receiver(self: Solver@compiler/check/context, items: List[DeferredItem@compiler/check/context]) -> DefaultedGot {
-  match items {
-    Nil() => DefaultedGot(changed: false, state: self),
-    Cons(head, tail) => match head {
-      DfDotCall(at, ctx, _, _, _, head_typed, _, name, _, _, _, _) =>
-        match ctx.literal_receiver@compiler/check/func/infer(self.kind_of@compiler/check/func/unify(head_typed.type), name) {
-          Some(t) => DefaultedGot(changed: true, state: self.unify_assign@compiler/check/func/unify(at, "value before the dot", head_typed.type, IvFixed(t: t))),
-          None() => self.settle_text_receiver(tail)
-        },
-      DfField(..) | DfUpdate(..) | DfMatch(..)
-        | DfAppend(..) | DfTry(..)
-        | DfCallIndirect(..) | DfTupleIndex(..) => self.settle_text_receiver(tail)
+fn has_int_receiver(self: Solver@compiler/check/context, call: WaitingCall) -> bool { is_int_var@compiler/check/func/infer(self, self.resolve(call.receiver)) }
+
+fn settle_int_receivers(self: Solver@compiler/check/context, calls: &[WaitingCall]) -> DefaultedGot {
+  let mut settled = DefaultedGot(changed: false, state: self);
+  for call in calls {
+    if settled.state.has_int_receiver(call) {
+      let kinds = call.ctx.int_kinds_with(&all_int_kinds@compiler/check/builtins(), call.name);
+      if kinds.len() == 1 { settled = settled.state.settle_receiver(call, TInt@compiler/source(kind: kinds.at(0))); }
     }
   }
+  settled
 }
 
 fn float_kind_with(self: Context@compiler/check/context, name: string) -> FloatKind@compiler/source {
@@ -125,36 +85,32 @@ fn has_function_for(self: Context@compiler/check/context, kind: FloatKind@compil
 
 pub fn solve_all(self: Solver@compiler/check/context) -> Solver@compiler/check/context {
   let after_pass = self.resolve_deferred_loop();
-  match after_pass.deferred {
-    Nil() => after_pass.solve_with_defaults(),
-    Cons(..) => {
-      let settled = after_pass.settle_one_receiver();
-      if settled.changed { settled.state.solve_all() } else { after_pass.solve_with_defaults() }
-    }
+  if after_pass.deferred.is_empty() { after_pass.solve_with_defaults() }
+  else {
+    let settled = after_pass.settle_one_receiver();
+    if settled.changed { settled.state.solve_all() } else { after_pass.solve_with_defaults() }
   }
 }
 
 fn settle_one_receiver(self: Solver@compiler/check/context) -> DefaultedGot {
-  let texts = self.settle_text_receiver(self.deferred);
+  let calls = self.deferred.newest_waiting_calls();
+  let texts = self.settle_first(&calls, |call| call.ctx.literal_receiver@compiler/check/func/infer(self.kind_of@compiler/check/func/unify(call.receiver), call.name));
   if texts.changed { texts }
   else {
-    let floats = self.settle_float_receiver(self.deferred);
+    let floats = self.settle_first(&calls, |call|
+      if self.is_float_itype@compiler/check/func/unify(call.receiver) { Some(value: TFloat@compiler/source(kind: call.ctx.float_kind_with(call.name))) } else { None() });
     if floats.changed { floats }
     else {
-      let ints = self.settle_int_receivers(self.deferred);
-      if ints.changed { ints } else { self.default_int_receiver(self.deferred) }
+      let ints = self.settle_int_receivers(&calls);
+      if ints.changed { ints }
+      else { self.settle_first(&calls, |call| if self.has_int_receiver(call) { Some(value: t_i64@compiler/source()) } else { None() }) }
     }
   }
 }
 
 fn solve_with_defaults(self: Solver@compiler/check/context) -> Solver@compiler/check/context {
-  let after_pass = self;
-  let defaulted = after_pass.default_literal_vars();
-  let next_state = match defaulted.state.deferred {
-    Nil() => defaulted.state,
-    Cons(..) =>
-      if defaulted.changed { defaulted.state.solve_all() } else { defaulted.state }
-  };
+  let defaulted = self.default_literal_vars();
+  let next_state = if defaulted.changed and not defaulted.state.deferred.is_empty() { defaulted.state.solve_all() } else { defaulted.state };
   next_state.check_all_resolved()
 }
 
