@@ -71,24 +71,32 @@ Nothing is taken away. Where a name changes, everything that could be written be
 
 ## Folders
 
-What the compiler knows by name stays in `std/reflect` itself. What is written over it gets a folder. That is a rule a reader can check, and it breaks the circle with `Result`.
+The compiler knows one part by name, and the rest is ordinary code over it. The folders show which is which.
 
 ```text
 std/reflect/
-  code.qdx      Code, as_code, Place, fail_at
-  case.qdx      Case, cases_of, case_of, by_case, by_same_case, by_index
-  field.qdx     Field, FieldInfo, Held, Made, as_field, fold, map, next, holding, make
-  items.qdx     by_items, as_items, as_vec, whole
-  view.qdx      View, by_view
-  note.qdx      Note, NoteValue and what reads them
+  core/         what the compiler knows, to be changed with care
+    code.qdx    Code, as_code, Place, fail_at, case_place
+    case.qdx    Case, cases_of, case_of, by_case, by_same_case, by_index
+    field.qdx   Field, FieldInfo, Held, Made, as_field, fold, map, next, holding, make
+    items.qdx   by_items, as_items, as_vec, whole
+    view.qdx    View, by_view
+    note.qdx    Note, NoteValue and what reads them
+    part.qdx    Part
   walk/         fold_parts, map_parts, fold_fields, map_fields
   build/        try_make
-  name/         written, rename and rename_all
+  name/         written, find_case, rename and rename_all
 ```
 
-- **`build/` was tested** as a folder. In `std/reflect` itself, `try_make` made `std/fmt`, `std/reflect` and `std/result` depend on each other.
-- **`raw_reflect` stays in `std/reflect` itself,** where the compiler allows it, so nothing in the folders below can ask the compiler for something new.
-- **All of it stays in the prelude,** so no program changes. `docs/content/reference/library/reflection.md` gets the same order, and the page on macros a section on fields of one type.
+**Tested** with the names of today. The compiler built itself, the 933 unit tests of the copy passed and JSON read and wrote the same. The compiler changes in three lines, each of which has the path of the folder it knows.
+
+- **The compiler still knows one folder.** It allows `raw_reflect` only in `core/`, so nothing beside it can ask the compiler for something new.
+- **`build/` has to be a folder of its own.** `try_make` uses `Result`, `Result` uses `Show`, and `Show` uses `core/`. In one folder they would depend on each other.
+- **Cases and fields share `core/`.** A case has fields, and going through them needs the case, so two folders would depend on each other.
+- **Programs do not change.** The prelude lists the names of each folder, so they are written bare as today.
+- **It takes two builds.** The compiler of today has the old path in it, so it first builds one that has the new path. That one reads the new folders.
+
+`docs/content/reference/library/reflection.md` gets the same order, and the page on macros a section on fields of one type.
 
 ## Questions as a union
 
