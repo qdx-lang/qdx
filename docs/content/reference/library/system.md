@@ -25,7 +25,7 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_args@std/os/syscall/linux()` | `pointer` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
 | `raw_pages(count: i64)` | `pointer` | The address of `count` new pages of zeros outside the heap, or `no_pointer()` when the OS gives no memory. |
 | `raw_free_pages(at: pointer, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
-| `raw_count(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `std/runtime` such as `counted_instructions_word`, as it stands when it is read. |
+| `raw_count(word: i64)` | `i64` | One of the counts `--profile` and `qdx bench` keep, named by a word of `std/runtime` such as `counted_instructions_word`, as it stands when it is read. |
 | `raw_offset(at: pointer, by: i64)` | `pointer` | The address `by` bytes after `at`, or before it for a negative `by`. |
 | `at.offset(by: i64)` | `pointer` | `raw_offset(at, by)`, written as a method in `std/ptr/`. |
 | `raw_store_pointer(at: pointer, value: pointer)` | `pointer` | Writes `value` as 64 bits at `at`, for the structures the kernel reads, such as an argument list. Returns `value`. It is reached only through an `extern qdx` block that names a capability, and `std/ptr/` declares it under `io`. |
@@ -164,7 +164,7 @@ In `std/os/syscall/`, the calls every OS has, with what only one OS has in `std/
 
 ## The machine
 
-In `std/arch/` (written `@std/arch`) for target architecture sizes and `std/runtime/` (written `@std/runtime`) for `--count-instructions` counter slots. They hold on every OS qdx targets.
+In `std/arch/` (written `@std/arch`) for target architecture sizes and `std/runtime/` (written `@std/runtime`) for the slots of the instruction counters. They hold on every OS qdx targets.
 
 ```qdx
 fn main() -> i64 { print("{}", word_bits@std/arch) }
@@ -175,7 +175,7 @@ fn main() -> i64 { print("{}", word_bits@std/arch) }
 ```
 
 - **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values` and `cache_line_size`, the bytes the processor's caches move as one line.
-- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, which name the counts of `--count-instructions` that the code generator writes and `raw_count` reads.
+- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, which name the counts of `--profile` and `qdx bench` that the code generator writes and `raw_count` reads.
 
 ## Linux
 

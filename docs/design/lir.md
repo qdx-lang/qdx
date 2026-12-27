@@ -69,7 +69,7 @@ With `lir/` handling all target-independent low-level optimisations, `compiler/c
 
 1. **Instruction selection (ISel):** Pattern-matches `lir` into structured target instructions (`x86_inst`, replacing opaque `CRaw` byte emission): `~a & b` → `andn`, `base + idx * scale + disp` → `lea`, `x & 0xffffffff` → 32-bit ops, `icmp + cond_br` → `cmp + jcc`, dense `switch` → jump table / `bt` bitmask, `small_floats` lowering.
 2. **SSA destruction & unified register allocation:** Split critical edges, run one unified Wimmer–Franz linear scan over `GPR` and `YMM` virtual registers, lower `phi` edge copies via the existing parallel-move solver, and legalise x86 2-address operands.
-3. **IPRA (`P12`) without a byte decoder:** Because `codegen/` emits structured `x86_inst` before final byte encoding, exact clobber sets, custom argument/result registers, leaf-frame elimination, and `--count-instructions` read instruction operands directly instead of decoding raw bytes.
+3. **IPRA (`P12`) without a byte decoder:** Because `codegen/` emits structured `x86_inst` before final byte encoding, exact clobber sets, custom argument/result registers, leaf-frame elimination, and `--profile` read instruction operands directly instead of decoding raw bytes.
 
 ### Float code
 

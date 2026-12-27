@@ -8,18 +8,43 @@ pub fn add_rcx_slot(slot: i64) -> bytes { "\x49\x01\x4D" ++ slot.imm8@compiler/x
 
 pub fn sub_rcx_slot(slot: i64) -> bytes { "\x49\x29\x4D" ++ slot.imm8@compiler/x86() }
 
-pub fn count_by_one() -> bytes { flags_saved ++ inc_slot(count_slot@compiler/runtime/profile) ++ flags_restored }
+record OwnCount { one: bytes, repeats: bytes, repeats_taken_back: bytes, entry: bytes, entry_at: i64 }
 
-pub fn count_with_class(slot: i64) -> bytes {
-  flags_saved ++ inc_slot(count_slot@compiler/runtime/profile) ++ inc_slot(slot) ++ flags_restored
+fn no_own_count() -> OwnCount { OwnCount(one: "", repeats: "", repeats_taken_back: "", entry: "", entry_at: 0) }
+
+record Lead { size: i64, is_over: bool }
+
+fn past_lead(self: Code@compiler/x86[Destination@compiler/destination], so_far: Lead) -> Lead {
+  if so_far.is_over { so_far } else {
+    match self {
+      CSeq(_, first, second) => second.past_lead(first.past_lead(so_far)),
+      CEmpty() | CData(_) | CRel64(_) | CAddress(_) => Lead(size: so_far.size + self.size(), is_over: false),
+      CRaw(_) | CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..) | CRip(..) | CRelative(..) | CSite(..) | CJumpToBodyStart(_)
+        | CFrameSlot(_) => Lead(size: so_far.size, is_over: self.size() > 0)
+    }
+  }
 }
 
-pub fn count_by_rcx() -> bytes {
-  flags_saved ++ add_rcx_slot(count_slot@compiler/runtime/profile) ++ add_rcx_slot(rep_slot@compiler/runtime/profile) ++ flags_restored
+fn own_count_of(self: Code@compiler/x86[Destination@compiler/destination], index: i64) -> OwnCount {
+  let slot = function_slot@compiler/runtime/profile(index).imm32@compiler/x86();
+  OwnCount(one: "\x49\xFF\x85" ++ slot, repeats: "\x49\x01\x8D" ++ slot, repeats_taken_back: "\x49\x29\x8D" ++ slot,
+    entry: flags_saved ++ "\x49\xFF\x85" ++ calls_slot@compiler/runtime/profile(index).imm32@compiler/x86() ++ flags_restored,
+    entry_at: self.past_lead(Lead(size: 0, is_over: false)).size)
 }
 
-pub fn uncount_by_rcx() -> bytes {
-  flags_saved ++ sub_rcx_slot(count_slot@compiler/runtime/profile) ++ sub_rcx_slot(rep_slot@compiler/runtime/profile) ++ flags_restored
+fn count_by_one(self: OwnCount) -> bytes { flags_saved ++ inc_slot(count_slot@compiler/runtime/profile) ++ self.one ++ flags_restored }
+
+fn count_with_class(self: OwnCount, slot: i64) -> bytes {
+  flags_saved ++ inc_slot(count_slot@compiler/runtime/profile) ++ inc_slot(slot) ++ self.one ++ flags_restored
+}
+
+fn count_by_rcx(self: OwnCount) -> bytes {
+  flags_saved ++ add_rcx_slot(count_slot@compiler/runtime/profile) ++ add_rcx_slot(rep_slot@compiler/runtime/profile) ++ self.repeats ++ flags_restored
+}
+
+fn uncount_by_rcx(self: OwnCount) -> bytes {
+  flags_saved ++ sub_rcx_slot(count_slot@compiler/runtime/profile) ++ sub_rcx_slot(rep_slot@compiler/runtime/profile) ++ self.repeats_taken_back
+    ++ flags_restored
 }
 
 pub fn skip_prefixes(data: bytes, at: i64) -> i64 {
@@ -77,28 +102,28 @@ pub fn raw_class_slot(data: bytes) -> i64 {
   }
 }
 
-pub fn before_leaf(self: Code@compiler/x86[Destination@compiler/destination]) -> bytes {
+fn before_leaf(self: Code@compiler/x86[Destination@compiler/destination], own: OwnCount) -> bytes {
   match self {
-    CEmpty() | CData(_) | CRel64(_) | CAddress(_) | CFrameSlot(_) => "",
+    CEmpty() | CData(_) | CRel64(_) | CAddress(_) | CFrameSlot(_) | CSite(..) => "",
     CRaw(data) =>
       if data.len() == 0 { "" }
       else {
         let cls = raw_class_slot(data);
-        if cls == 0 { count_by_one() } else { count_with_class(cls) }
+        if cls == 0 { own.count_by_one() } else { own.count_with_class(cls) }
       },
-    CRepeat(_) => count_by_rcx(),
+    CRepeat(_) => own.count_by_rcx(),
     CSeq(..) => panic("a sequence is not a leaf"),
-    CCall(_) => count_with_class(call_slot@compiler/runtime/profile),
+    CCall(_) => own.count_with_class(call_slot@compiler/runtime/profile),
     CRelative(prefix, _) =>
-      if is_table_entry@compiler/x86(prefix) { "" } else { count_with_class(branch_slot@compiler/runtime/profile) },
-    CBranch(..) | CJumpToBodyStart(_) => count_with_class(branch_slot@compiler/runtime/profile),
-    CRip(..) | CSite(..) | CWatched(..) => count_by_one()
+      if is_table_entry@compiler/x86(prefix) { "" } else { own.count_with_class(branch_slot@compiler/runtime/profile) },
+    CBranch(..) | CJumpToBodyStart(_) => own.count_with_class(branch_slot@compiler/runtime/profile),
+    CRip(..) | CWatched(..) => own.count_by_one()
   }
 }
 
-pub fn after_leaf(self: Code@compiler/x86[Destination@compiler/destination]) -> bytes {
+fn after_leaf(self: Code@compiler/x86[Destination@compiler/destination], own: OwnCount) -> bytes {
   match self {
-    CRepeat(_) => uncount_by_rcx(),
+    CRepeat(_) => own.uncount_by_rcx(),
     CSeq(..) => panic("a sequence is not a leaf"),
     CEmpty() | CRaw(_) | CData(_) | CWatched(..) | CCall(_) | CBranch(..) | CRip(..)
       | CRel64(_) | CAddress(_) | CRelative(..) | CSite(..) | CJumpToBodyStart(_)
@@ -108,19 +133,20 @@ pub fn after_leaf(self: Code@compiler/x86[Destination@compiler/destination]) -> 
 
 pub record Walked { old: i64, new: i64, starts: Map[i64, i64] }
 
-pub fn walk_leaf(self: Code@compiler/x86[Destination@compiler/destination], w: Walked) -> Walked {
+fn walk_leaf(self: Code@compiler/x86[Destination@compiler/destination], own: OwnCount, w: Walked) -> Walked {
   if self.size() == 0 { w } else {
-    Walked(old: w.old + self.size(), new: w.new + self.before_leaf().len() + self.size() + self.after_leaf().len(),
-      starts: w.starts.with_entry(w.old, w.new))
+    let start = if w.old == own.entry_at { w.new + own.entry.len() } else { w.new };
+    Walked(old: w.old + self.size(), new: start + self.before_leaf(own).len() + self.size() + self.after_leaf(own).len(),
+      starts: w.starts.with_entry(w.old, start))
   }
 }
 
-pub fn walk_over(self: Code@compiler/x86[Destination@compiler/destination], w: Walked) -> Walked {
+fn walk_over(self: Code@compiler/x86[Destination@compiler/destination], own: OwnCount, w: Walked) -> Walked {
   match self {
-    CSeq(_, first, second) => second.walk_over(first.walk_over(w)),
+    CSeq(_, first, second) => second.walk_over(own, first.walk_over(own, w)),
     CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..)
       | CRip(..) | CRel64(_) | CAddress(_) | CRelative(..) | CSite(..) | CJumpToBodyStart(_)
-      | CFrameSlot(_) => self.walk_leaf(w)
+      | CFrameSlot(_) => self.walk_leaf(own, w)
   }
 }
 
@@ -136,32 +162,50 @@ pub fn move_jump(self: Map[i64, i64], old: i64, before_len: i64, prefix: bytes, 
   CRelative(prefix: prefix, distance: self.new_start(old_target) - jump_end)
 }
 
-pub fn count_leaf(self: Code@compiler/x86[Destination@compiler/destination], at: Code@compiler/x86[Destination@compiler/destination]) -> Code@compiler/x86[Destination@compiler/destination] {
-  self.before_leaf().raw@compiler/x86().seq3(at, self.after_leaf().raw@compiler/x86())
+fn count_leaf(self: Code@compiler/x86[Destination@compiler/destination], own: OwnCount, at: Code@compiler/x86[Destination@compiler/destination]) -> Code@compiler/x86[Destination@compiler/destination] {
+  self.before_leaf(own).raw@compiler/x86().seq3(at, self.after_leaf(own).raw@compiler/x86())
 }
 
-pub fn count_code(self: Code@compiler/x86[Destination@compiler/destination], starts: Map[i64, i64], old: i64, entry: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+fn count_code(self: Code@compiler/x86[Destination@compiler/destination], own: OwnCount, starts: Map[i64, i64], old: i64, entry: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   match self {
-    CSeq(_, first, second) => first.count_code(starts, old, entry)
-      .seq(second.count_code(starts, old + first.size(), entry)),
-    CRelative(prefix, distance) =>
-      self.count_leaf(starts.move_jump(old, self.before_leaf().len(), prefix, old + self.size() + distance)),
-    CJumpToBodyStart(opcode) => self.count_leaf(starts.move_jump(old, self.before_leaf().len(), opcode, entry)),
-    CEmpty() | CData(_) | CRel64(_) | CAddress(_) | CFrameSlot(_) => self,
-    CRaw(_) | CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..) | CRip(..)
-      | CSite(..) => self.count_leaf(self)
+    CSeq(_, first, second) => first.count_code(own, starts, old, entry)
+      .seq(second.count_code(own, starts, old + first.size(), entry)),
+    CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..) | CRip(..) | CRel64(_) | CAddress(_)
+      | CRelative(..) | CSite(..) | CJumpToBodyStart(_) | CFrameSlot(_) => {
+      let counted = self.count_one(own, starts, old, entry);
+      if old == own.entry_at and self.size() > 0 { own.entry.raw@compiler/x86().seq(counted) } else { counted }
+    }
   }
 }
 
-pub fn count_body(self: Code@compiler/x86[Destination@compiler/destination]) -> Code@compiler/x86[Destination@compiler/destination] {
-  let w = self.walk_over(Walked(old: 0, new: 0, starts: empty_map()));
-  self.count_code(w.starts.with_entry(w.old, w.new), 0, self.body_entry@compiler/places())
+fn count_one(self: Code@compiler/x86[Destination@compiler/destination], own: OwnCount, starts: Map[i64, i64], old: i64, entry: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  match self {
+    CSeq(..) => panic("a sequence is not a leaf"),
+    CRelative(prefix, distance) =>
+      self.count_leaf(own, starts.move_jump(old, self.before_leaf(own).len(), prefix, old + self.size() + distance)),
+    CJumpToBodyStart(opcode) => self.count_leaf(own, starts.move_jump(old, self.before_leaf(own).len(), opcode, entry)),
+    CEmpty() | CData(_) | CRel64(_) | CAddress(_) | CFrameSlot(_) | CSite(..) => self,
+    CRaw(_) | CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..) | CRip(..) => self.count_leaf(own, self)
+  }
 }
 
-pub fn count_parts(self: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
-  self.map(|item| CodePart(to: item.to, body: item.body.count_body()))
+fn count_body(self: Code@compiler/x86[Destination@compiler/destination], own: OwnCount) -> Code@compiler/x86[Destination@compiler/destination] {
+  let w = self.walk_over(own, Walked(old: 0, new: 0, starts: empty_map()));
+  self.count_code(own, w.starts.with_entry(w.old, w.new), 0, self.body_entry@compiler/places())
 }
 
-pub fn count_if(counting: bool, parts: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
-  if counting { parts.count_parts() } else { parts }
+pub fn count_parts(self: List[CodePart@compiler/destination], measure: Measure@compiler/runtime/profile) -> List[CodePart@compiler/destination] {
+  match measure {
+    Unmeasured() => self,
+    CountTotals() => self.map(|item| CodePart(to: item.to, body: item.body.count_body(no_own_count()))),
+    WriteProfile(_) => {
+      let parts = self.to_vec();
+      let mut counted = empty_vec();
+      for index in 0..parts.len() {
+        let part = parts.at(index);
+        counted = counted.push(CodePart@compiler/destination(to: part.to, body: part.body.count_body(part.body.own_count_of(index))));
+      }
+      counted.to_list()
+    }
+  }
 }

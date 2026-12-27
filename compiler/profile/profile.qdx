@@ -1,0 +1,102 @@
+#[derive(Equal, Show, Report)]
+pub record FunctionWork { name: string, instructions: i64, calls: i64 }
+
+#[derive(Equal, Show, Report)]
+pub record RegionUse { place: string, runs: i64, used: i64, most: i64, kept: i64 }
+
+#[derive(Equal, Show, Report)]
+pub record Profile { totals: Vec[i64], functions: Vec[FunctionWork], regions: Vec[RegionUse] }
+
+const word: i64 = word_size@std/arch
+
+const header_words: i64 = 4
+
+fn word_at(self: bytes, at: i64) -> i64 { i64(self.u64_le_at(at)) }
+
+pub fn read_profile(data: bytes) -> Option[Profile] {
+  if data.len() < header_words * word or not data.starts_at(profile_mark@compiler/runtime/profile, 0) { None() } else {
+    let functions = data.word_at(word);
+    let regions = data.word_at(2 * word);
+    let names_end = header_words * word + data.word_at(3 * word);
+    let counted = totals_count@compiler/runtime/profile + function_counter_count@compiler/runtime/profile * functions;
+    if data.len() != names_end + (counted + regions * site_counter_count@compiler/runtime/profile) * word { None() } else {
+      let names = data.slice(header_words * word, names_end).to_string().unwrap().split("\n");
+      let counter: fn(i64) -> i64 = |index| data.word_at(data.len() - (index + 1) * word);
+      let mut totals = empty_vec();
+      for index in 0..totals_count@compiler/runtime/profile { totals = totals.push(counter(index)); }
+      let mut work = empty_vec();
+      for index in 0..functions {
+        let first = totals_count@compiler/runtime/profile + function_counter_count@compiler/runtime/profile * index;
+        work = work.push(FunctionWork(name: names.at(index), instructions: counter(first), calls: counter(first + 1)));
+      }
+      let mut used = empty_vec();
+      for index in 0..regions {
+        let first = names_end + index * site_counter_count@compiler/runtime/profile * word;
+        used = used.push(RegionUse(place: names.at(functions + index), runs: data.word_at(first), used: data.word_at(first + word),
+          most: data.word_at(first + 2 * word), kept: data.word_at(first + 3 * word)));
+      }
+      Some(value: Profile(totals: totals, functions: work, regions: used))
+    }
+  }
+}
+test read_profile_finds_each_counter_and_refuses_a_file_cut_short {
+  let names = "f\ng\na.qdx:1:2";
+  let header = profile_mark@compiler/runtime/profile ++ 2.to_le_bytes() ++ 1.to_le_bytes() ++ names.len().to_le_bytes() ++ names.to_bytes();
+  let counters = [4, 30, 2, 70, 0, 0, 5, 6, 7, 8, 100].map(|n| n.to_le_bytes()).join("");
+  let region_use = [3, 90, 40, 8].map(|n| n.to_le_bytes()).join("");
+  let whole = header ++ region_use ++ counters;
+  read_profile(whole) == Some(value: Profile(totals: [100, 8, 7, 6, 5, 0, 0].to_vec(),
+      functions: [FunctionWork(name: "f", instructions: 70, calls: 2), FunctionWork(name: "g", instructions: 30, calls: 4)].to_vec(),
+      regions: [RegionUse(place: "a.qdx:1:2", runs: 3, used: 90, most: 40, kept: 8)].to_vec()))
+    and read_profile(whole.slice(0, whole.len() - 1)) == None() and read_profile("") == None()
+}
+
+const lines_shown: i64 = 30
+
+fn lines_up_to(self: Vec[string], shown: i64, left_out: fn(i64) -> string) -> string {
+  if self.len() <= shown { self.join("") } else { self.slice(0, shown).join("") ++ left_out(self.len() - shown) }
+}
+test lines_up_to_says_what_it_leaves_out_only_when_it_does {
+  let lines = ["a\n", "b\n"].to_vec();
+  lines.lines_up_to(2, |more| more.to_text()) == "a\nb\n" and lines.lines_up_to(1, |more| more.to_text()) == "a\n1"
+}
+
+fn work_line(self: FunctionWork, total: i64) -> string {
+  format("  {:.1}% {}, instructions {}, calls {}\n", f64(self.instructions) * 100.0 / f64(total), self.name, self.instructions, self.calls)
+}
+
+fn work_text(self: Vec[FunctionWork], total: i64, all: bool) -> string {
+  let ran = self.filter(|f| f.instructions > 0).sort_by(|f| (-f.instructions, f.name));
+  ran.map(|f| f.work_line(total)).lines_up_to(if all { ran.len() } else { lines_shown }, |more|
+    format("  and {} more functions with {} instructions\n", more, ran.slice(ran.len() - more, ran.len()).fold(0, |sum, f| sum + f.instructions)))
+}
+
+fn region_line(self: RegionUse) -> string {
+  format("  {} runs {}, bytes used {}, most at once {}, kept {}\n", self.place, self.runs, self.used, self.most, self.kept)
+}
+
+fn regions_text(self: Vec[RegionUse], all: bool) -> string {
+  let ran = self.filter(|r| r.runs > 0).sort_by(|r| (-r.used, r.place));
+  if ran.is_empty() { "" } else {
+    "regions\n" ++ ran.map(|r| r.region_line()).lines_up_to(if all { ran.len() } else { lines_shown }, |more| format("  and {} more regions\n", more))
+  }
+}
+test regions_text_puts_the_largest_first_and_leaves_out_what_never_ran {
+  let used: fn(string, i64, i64) -> RegionUse = |place, runs, bytes| RegionUse(place: place, runs: runs, used: bytes, most: bytes, kept: 0);
+  [used("a", 1, 8), used("b", 0, 0), used("c", 2, 64)].to_vec().regions_text(false)
+    == "regions\n  c runs 2, bytes used 64, most at once 64, kept 0\n  a runs 1, bytes used 8, most at once 8, kept 0\n"
+    and [used("b", 0, 0)].to_vec().regions_text(false) == ""
+}
+
+pub fn profile_text(self: Profile, all: bool) -> string {
+  let t = self.totals;
+  format("instructions {}\n  push_pop {} mem {} branch {} call {} div {} rep {}\n", t.at(0), t.at(1), t.at(2), t.at(3), t.at(4), t.at(5), t.at(6))
+    ++ "functions\n" ++ self.functions.work_text(t.at(0), all) ++ self.regions.regions_text(all)
+}
+test profile_text_puts_the_busiest_function_first_and_sums_what_it_leaves_out {
+  let mut functions = [FunctionWork(name: "idle", instructions: 0, calls: 0), FunctionWork(name: "last", instructions: 1, calls: 1)].to_vec();
+  for index in 0..lines_shown { functions = functions.push(FunctionWork(name: "f", instructions: 10 + index, calls: 1)); }
+  let text = Profile(totals: [736, 0, 0, 0, 0, 0, 0].to_vec(), functions: functions, regions: empty_vec()).profile_text(false);
+  text.starts_with("instructions 736\n  push_pop 0 mem 0 branch 0 call 0 div 0 rep 0\nfunctions\n  5.3% f, instructions 39, calls 1\n")
+    and text.ends_with("  and 1 more functions with 1 instructions\n") and not text.contains("idle")
+}

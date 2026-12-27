@@ -34,41 +34,46 @@ Compiles the program (default `.`), for the target `--target` names as `qdx buil
 
 Windows starts a program only from a file, so for `x86_64-windows` the result is written to `build/run/`, named after the process id of `qdx`, run from there and removed when it ends. This runs under WSL, where Linux hands a Windows program to Windows. A run that is killed before it ends leaves its file until `qdx clean`.
 
-## Profile regions
+## Find where a program spends its work
 
 ```sh
-bootstrap/qdx build <program> [-o <output>] --profile-regions
-bootstrap/qdx run <program> --profile-regions [-- <argument>...]
+bootstrap/qdx run <program> --profile [-- <argument>...]
 ```
 
-`--profile-regions` may appear anywhere before `--`, and cannot be given with `--count-instructions` or `--symbols`. The program it makes counts, for each [region]({{< relref "/reference/language/regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
+The program runs as it would without `--profile`, only more slowly. When `main` returns, `qdx` writes to standard error how many machine instructions each function ran and how much memory each [region]({{< relref "/reference/language/regions" >}}) used, the largest first:
 
 ```text
-game.qdx:9:5: region runs 3, bytes used 960, most at once 480, kept 0
-game.qdx:16:14: region runs 1, bytes used 1632, most at once 1632, kept 32
+instructions 3782
+  push_pop 684 mem 373 branch 535 call 175 div 0 rep 32
+functions
+  65.3% upto, instructions 2470, calls 5
+  26.7% @alloc, instructions 1011, calls 163
+  3.1% @evacuate, instructions 118, calls 1
+  2.3% @copy Ints, instructions 87, calls 3
+  1.5% rounds, instructions 55, calls 1
+  0.6% main, instructions 21, calls 1
+  0.5% @scan Ints, instructions 20, calls 2
+regions
+  game.qdx:16:14 runs 1, bytes used 1632, most at once 1632, kept 32
+  game.qdx:9:5 runs 3, bytes used 960, most at once 480, kept 0
 ```
 
-The position is the `region` keyword. What an inner region keeps stays on the outer heap and counts toward the outer region's use, while what it freed does not. Lines come in the order the compiler wrote the regions, which puts an inner region before the one around it. A program that ends through `halt`, `panic` or a runtime error writes no report.
+**The total** counts from the start of `main` until it returns, and includes the library and the runtime's own routines. The line below it breaks the total down by class, as `push_pop` (pushes and pops), `mem` (other memory loads and stores), `branch` (jumps and conditional branches), `call` (function calls), `div` (integer divisions) and `rep` (bytes handled by repeated string instructions). A repeated string instruction, which copies, fills, compares or searches bytes, counts once for each byte.
 
-A region whose "kept" is close to its "bytes used" copies most of what it makes, and may not be worth having. A region whose kept values stay outside every other region adds to memory on each run.
+**A function** counts the instructions in its own code and not those of the functions it calls. When the optimiser copies a function into its caller, its work counts for the caller. Each copy of a generic function has a line of its own. A name that starts with `@` is a routine of the runtime, such as `@alloc`, which makes room on the heap, and `@bytes_order`, which compares two texts. `calls` does not count a function that calls itself last, since that is a jump.
 
-## Count instructions
+**A region** is named by the position of its `region` keyword. `bytes used` is the sum of all its runs, and `kept` is what its values took out of it. What an inner region keeps counts toward the outer region's use, while what it freed does not. A region whose `kept` is close to its `bytes used` copies most of what it makes, and may not be worth having.
+
+The counts are the same on every run with the same arguments and input, and on every machine with the same OS, so a change to a program shows exactly what it saved or cost. They are not a time, because they do not see memory caches, branch prediction or page faults. A program that ends through `halt`, `panic` or a runtime error leaves no report. On Linux, `arg(0)` is `image` while a program runs this way.
+
+### Profile an executable
 
 ```sh
-bootstrap/qdx build <program> [-o <output>] --count-instructions
-bootstrap/qdx run <program> --count-instructions [-- <argument>...]
+bootstrap/qdx build <program> -o <output> --profile
+bootstrap/qdx profile <file> [--all]
 ```
 
-`--count-instructions` may appear anywhere before `--`, and cannot be given with `--profile-regions` or `--symbols`. The program it makes counts every machine instruction it runs from the start of `main` until `main` returns, including the library and the runtime's own routines. A repeated string instruction, which copies, fills, compares or searches bytes, counts once for each byte it handles. When `main` returns, it writes the count to standard error:
-
-```text
-instructions 6
-  push_pop 2 mem 0 branch 0 call 0 div 0 rep 0
-```
-
-The second line breaks the total down by instruction class: `push_pop` (pushes and pops), `mem` (other memory loads and stores), `branch` (jumps and conditional branches), `call` (function calls), `div` (integer divisions) and `rep` (bytes handled by repeated string instructions).
-
-The program does the same as without the flag and gives the same output and exit status, only more slowly. The count is the same on every run with the same arguments and input, and on every machine, so a change to the compiler or the program shows exactly what it saved or cost, however small. It is not a time, because it does not see memory caches, branch prediction or page faults. A program that ends through `halt`, `panic` or a runtime error writes no count.
+`--profile` with `qdx build` makes an executable that writes its counts to a file when `main` returns. The file is written to the directory the program runs in, and has the executable's name with `.profile` added. `qdx profile` prints the report from that file. It shows the 30 largest functions and regions, and `--all` shows every one that ran.
 
 ## Name the functions
 
@@ -76,7 +81,7 @@ The program does the same as without the flag and gives the same output and exit
 bootstrap/qdx build <program> [-o <output>] --symbols
 ```
 
-`--symbols` may appear anywhere before `--`, and cannot be given with `--profile-regions` or `--count-instructions`. The program it makes runs exactly as it would without the flag, and on Linux its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
+The program `--symbols` makes runs exactly as it would without the flag, and on Linux its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
 
 ```sh
 bootstrap/qdx build --symbols compiler -o build/qdx_named

@@ -1,22 +1,3 @@
-#[derive(Equal, CliOptionValue@std/cli/derive)]
-#[rename_all = "kebab-case"]
-union BuildMeasure {
-  #[help = "Report how much memory each region uses."]
-  ProfileRegions(),
-  #[help = "Count every instruction the program runs."]
-  CountInstructions(),
-  #[help = "Name each function, in the executable on Linux and in a .pdb file beside it on Windows."]
-  Symbols()
-}
-
-#[derive(Equal, CliOptionValue@std/cli/derive)]
-union RunMeasure {
-  #[rename = "profile-regions", help = "Report how much memory each region uses."]
-  RunProfileRegions(),
-  #[rename = "count-instructions", help = "Count every instruction the program runs."]
-  RunCountInstructions()
-}
-
 #[derive(CommandLine@std/cli/derive)]
 #[about = "The qdx compiler and toolchain.", rename_all = "kebab-case"]
 union QdxCommand {
@@ -26,7 +7,10 @@ union QdxCommand {
     program: Option[string],
     #[short = "o", default = "build/out", help = "Where to write the executable."]
     output: string,
-    measure: Option[BuildMeasure],
+    #[help = "Make a program that writes <output>.profile when it ends, for 'qdx profile' to read."]
+    profile: bool,
+    #[help = "Name each function, in the executable on Linux and in a .pdb file beside it on Windows."]
+    symbols: bool,
     #[help = "Report the time of each phase, the memory used and the copies made of generic functions."]
     stats: bool,
     #[help = "Reorder and pad functions deterministically from this seed."]
@@ -38,13 +22,21 @@ union QdxCommand {
   Run(
     #[positional, help = "A directory or one .qdx file, named from the workspace. [default: .]"]
     program: Option[string],
-    measure: Option[RunMeasure],
+    #[help = "Report the instructions of each function and the memory of each region when the program ends."]
+    profile: bool,
     #[help = "Reorder and pad functions deterministically from this seed."]
     layout_seed: Option[i64],
     #[help = "The processor and OS to build for, such as x86_64-linux. [default: the machine qdx runs on]"]
     target: Option[string],
     #[after_dash, help = "Arguments passed to the program."]
     arguments: List[string]
+  ),
+  #[about = "Report where a program built with --profile spent its work."]
+  Profile(
+    #[positional, help = "The .profile file the program wrote."]
+    file: string,
+    #[help = "Show every function that ran, not only the busiest."]
+    all: bool
   ),
   #[about = "Run a program's tests, or every directory with tests in the workspace."]
   Test(
@@ -120,15 +112,48 @@ fn test_target(name: Option[string], mutants: bool, coverage: bool) -> Target@co
   } else { chosen_target(name, "test") }
 }
 
-fn run_command(program: Option[string], measure: Option[RunMeasure], layout_seed: Option[i64], target: Option[string],
+const profile_ending: string = ".profile"
+
+fn run_command(program: Option[string], profile: bool, layout_seed: Option[i64], target: Option[string],
   arguments: List[string]) -> i64 {
   let program_name = program.unwrap_or(".").trim_program@compiler/workspace();
-  let profile = measure == Some(value: RunProfileRegions());
-  let counting = measure == Some(value: RunCountInstructions());
   let chosen = chosen_target(target, "run");
-  let image = compile@compiler/link(program_name, chosen, profile, counting, None(), layout_seed, "main").files.executable;
-  if chosen.runs_from_memory() { ran_from_memory(image, Cons(head: program_name, tail: arguments)) }
+  let written = run_directory ++ own_id@std/os().to_text() ++ profile_ending;
+  let measure = if profile { WriteProfile@compiler/runtime/profile(path: written) } else { Unmeasured@compiler/runtime/profile() };
+  let image = compile@compiler/link(program_name, chosen, measure, None(), layout_seed, "main").files.executable;
+  if profile {
+    make_directories@std/os(run_directory);
+    let status = if chosen.runs_from_memory() { ran_as_child(image, arguments) } else { ran_from_file(image, arguments) };
+    if is_file@std/os(written) { print_error_part("{}", profile_of(written).profile_text(false)); }
+    remove_tree@std/os(written);
+    status
+  }
+  else if chosen.runs_from_memory() { ran_from_memory(image, Cons(head: program_name, tail: arguments)) }
   else { ran_from_file(image, arguments) }
+}
+
+fn profile_of(path: string) -> Profile@compiler/profile {
+  match read_file@std/os(path) {
+    Err(_) => fail_program@compiler/report("cannot read '" ++ path ++ "'"),
+    Ok(data) => match read_profile@compiler/profile(data) {
+      Some(found) => found,
+      None() => fail_program@compiler/report("'" ++ path ++ "' is not a whole profile of this version of qdx")
+    }
+  }
+}
+
+fn ran_as_child(image: bytes, arguments: List[string]) -> i64 {
+  match image_of@std/os/exec(image) {
+    Err(_) => panic("cannot hold the compiled program in memory"),
+    Ok(held) => {
+      let mut command = image_command@std/os/exec(held, arguments);
+      command.env_mode = InheritEnv@std/os/exec();
+      match command.spawn() {
+        Err(_) => panic("cannot run the compiled program"),
+        Ok(ch) => ch.wait().unwrap().code()
+      }
+    }
+  }
 }
 
 fn ran_from_memory(image: bytes,arguments: List[string]) -> i64 {
@@ -164,13 +189,9 @@ fn ensure_parent_dir(path: string) -> i64 {
   0
 }
 
-fn symbols_path(self: Option[BuildMeasure], output: string) -> Option[string] {
-  if self == Some(value: Symbols()) { Some(value: output) } else { None() }
-}
-test symbols_path_names_the_output_only_when_symbols_are_asked_for {
-  Some(value: Symbols()).symbols_path("build/app.exe") == Some(value: "build/app.exe")
-    and Some(value: CountInstructions()).symbols_path("build/app.exe") == None()
-    and None().symbols_path("build/app.exe") == None()
+fn profile_beside(output: string) -> string { output.slice(output.directory_part@std/os().len(), output.len()) ++ profile_ending }
+test profile_beside_is_named_after_the_program_without_its_directory {
+  profile_beside("build/app") == "app.profile" and profile_beside("app.exe") == "app.exe.profile"
 }
 
 fn written_beside(self: List[OutputFile@compiler/binary]) -> i64 {
@@ -183,12 +204,11 @@ fn written_beside(self: List[OutputFile@compiler/binary]) -> i64 {
   }
 }
 
-fn build_command(program: Option[string], output: string, measure: Option[BuildMeasure], stats: bool,
+fn build_command(program: Option[string], output: string, profile: bool, symbols: bool, stats: bool,
   layout_seed: Option[i64], target: Option[string]) -> i64 {
-  let profile = measure == Some(value: ProfileRegions());
-  let counting = measure == Some(value: CountInstructions());
+  let measure = if profile { WriteProfile@compiler/runtime/profile(path: profile_beside(output)) } else { Unmeasured@compiler/runtime/profile() };
   let compiled = compile@compiler/link(program.unwrap_or(".").trim_program@compiler/workspace(),
-    chosen_target(target, "build"), profile, counting, measure.symbols_path(output), layout_seed, "main");
+    chosen_target(target, "build"), measure, if symbols { Some(value: output) } else { None() }, layout_seed, "main");
   ensure_parent_dir(output);
   written_file@compiler/workspace(output, compiled.files.executable, mode_executable@std/os);
   if stats { print_error_part("{}", compiled.stats.stats_text()); }
@@ -224,14 +244,15 @@ fn main() -> i64 {
 
 fn command() -> i64 {
   match parse_command@std/cli[QdxCommand]("qdx") {
-    Build(program, output, measure, stats, layout_seed, target) => {
+    Build(program, output, profile, symbols, stats, layout_seed, target) => {
       libraries_ready@compiler/libs();
-      build_command(program, output, measure, stats, layout_seed, target)
+      build_command(program, output, profile, symbols, stats, layout_seed, target)
     },
-    Run(program, measure, layout_seed, target, arguments) => {
+    Run(program, profile, layout_seed, target, arguments) => {
       libraries_ready@compiler/libs();
-      run_command(program, measure, layout_seed, target, arguments)
+      run_command(program, profile, layout_seed, target, arguments)
     },
+    Profile(file, all) => { print_part("{}", profile_of(file).profile_text(all)); 0 },
     Test(program, filter, no_cache, mutants, coverage, target) => {
       libraries_ready@compiler/libs();
       test_command@compiler/test(program, filter, no_cache, mutants, coverage, test_target(target, mutants, coverage))

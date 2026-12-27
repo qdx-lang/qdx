@@ -55,7 +55,7 @@ A function that calls nothing and needs no frame slot has no frame. It does not 
 
 ## Measures
 
-- Instruction counts of the compiler's own build and of `qdx bench`, with `--count-instructions`, against the build before each step.
+- Instruction counts of the compiler's own build and of `qdx bench`, with `--profile`, against the build before each step.
 - Time with `command time compare` on the same.
 - `P12`'s target in `performance.md`: 15 to 25% fewer instructions and spills across non-inlined hot calls and the compiler's own build.
 

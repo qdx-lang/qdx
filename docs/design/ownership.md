@@ -199,7 +199,7 @@ A region is a way to allocate and free, not a second set of rules. Ownership is 
 
 Where each allocation goes is decided at compile time. A function gets one variant per placement of what it allocates, as `compiler/ir/unique/variants.qdx` makes `$own` copies today, so a callee such as `push` allocates where its receiver lives. These variants replace the `$reg` variants of the earlier design, and no drop checks anything at run time. A function has at most a fixed number of them, set by the measurements of step 7, and a call past it uses owner memory.
 
-`--profile-regions` reports, for each region, the allocations that fell back to owner memory, so a region that does less than its writer expects shows it.
+`--profile` reports, for each region, the allocations that fell back to owner memory, so a region that does less than its writer expects shows it.
 
 ## Lowering
 
@@ -303,7 +303,7 @@ Steps 1 and 2 are built.
 4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
 5. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away. `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` would end.
 6. **Drop and lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower `&mut` parameters and returned `&mut` as addresses, lower closures and two-word slices, free `Vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
-7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile-regions`.
+7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile`.
 8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.
 9. **Shared ownership.** Add `Rc[T]` and `Arc[T]`.
 10. **Reseed and measure.** Check that `build/qdx2 == build/qdx3`, compare the compiler building itself and a long-running allocation test with `command time compare`, and set `large_cache_bytes`.

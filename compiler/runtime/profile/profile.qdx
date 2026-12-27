@@ -12,22 +12,11 @@ pub const div_slot: i64 = -(counted_divisions_word@std/runtime * word)
 
 pub const rep_slot: i64 = -(counted_repeats_word@std/runtime * word)
 
-fn count_slot_text(label: string, slot: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  label.text_to_stderr().seq3(slot_to_rax(slot), CCall(to: ToWriteNumber()))
-}
+pub const totals_count: i64 = counted_repeats_word@std/runtime - counted_instructions_word@std/runtime + 1
 
-fn count_report() -> Code@compiler/x86[Destination@compiler/destination] {
-  push_rax@compiler/x86()
-    .seq7(
-      count_slot_text("instructions ", count_slot),
-      count_slot_text("\n  push_pop ", push_pop_slot),
-      count_slot_text(" mem ", mem_slot),
-      count_slot_text(" branch ", branch_slot),
-      count_slot_text(" call ", call_slot).seq(count_slot_text(" div ", div_slot)),
-      count_slot_text(" rep ", rep_slot).seq("\n".text_to_stderr()).seq(pop_rax@compiler/x86()))
-}
+pub const function_counter_count: i64 = 2
 
-const site_counter_count: i64 = 4
+pub const site_counter_count: i64 = 4
 
 const times_entered: i64 = 0
 
@@ -36,6 +25,18 @@ const bytes_used: i64 = 1
 const most_bytes_used: i64 = 2
 
 const bytes_kept: i64 = 3
+
+#[derive(Equal)]
+pub union Measure { Unmeasured(), CountTotals(), WriteProfile(path: string) }
+
+pub fn counts_regions(self: Measure) -> bool {
+  match self {
+    WriteProfile(_) => true,
+    Unmeasured() | CountTotals() => false
+  }
+}
+
+pub record Counters { measure: Measure, functions: List[string], sites: List[string] }
 
 fn counter_disp(index: i64, counter: i64) -> i64 {
   word * (site_counter_count * index + counter)
@@ -74,37 +75,82 @@ pub fn profile_sites(self: List[CodePart@compiler/destination]) -> SiteTable {
   SiteTable(sites: collected.sites.reverse(), indices: collected.indices, count: collected.count)
 }
 
-pub fn report_parts(target: Target@compiler/target, needed: bool, later: List[CodePart@compiler/destination])
-  -> List[CodePart@compiler/destination] {
-  if needed {
-    [CodePart(to: ToWriteText(), body: write_text_code@compiler/runtime/start(target)),
-      CodePart(to: ToWriteNumber(), body: write_number_code@compiler/runtime/start(target))] ++ later
-  } else { later }
+const first_function_word: i64 = counted_repeats_word@std/runtime + 1
+
+pub fn function_slot(index: i64) -> i64 { -(word * (first_function_word + function_counter_count * index)) }
+
+pub fn calls_slot(index: i64) -> i64 { function_slot(index) - word }
+test the_slots_of_functions_follow_the_totals_and_do_not_overlap {
+  function_slot(0) == rep_slot - word and calls_slot(0) == function_slot(0) - word and function_slot(1) == calls_slot(0) - word
 }
 
-pub fn counters_made(sites: List[string], counting: bool) -> Code@compiler/x86[Destination@compiler/destination] {
-  if sites.len() > 0 {
-    push_r15@compiler/x86()
-      .seq6(mov_eax_imm32@compiler/x86(word * site_counter_count * sites.len()),
-      CCall(to: ToAlloc()), mov_heap_start_from_r15@compiler/runtime/start(), push_rax@compiler/x86(), push_zero@compiler/x86())
-  } else if counting {
-    push_r15@compiler/x86().seq7(push_zero@compiler/x86(), push_zero@compiler/x86(), push_zero@compiler/x86(),
-      push_zero@compiler/x86(), push_zero@compiler/x86(),
-      push_zero@compiler/x86().seq4(push_zero@compiler/x86(), push_zero@compiler/x86(),
-        push_zero@compiler/x86()))
+fn zeros_pushed(count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  if count == 0 { CEmpty() } else {
+    let step = push_zero@compiler/x86[Destination@compiler/destination]().seq("\xFF\xC9".raw@compiler/x86());
+    mov_ecx_imm32@compiler/x86(count)
+      .seq3(step, jump_over@compiler/x86(if_not_zero@compiler/x86, -(step.size() + conditional_jump_size@compiler/x86)))
   }
-  else { push_r15@compiler/x86().seq3(push_zero@compiler/x86(), push_zero@compiler/x86()) }
 }
 
-pub fn report(sites: List[string], counting: bool) -> Code@compiler/x86[Destination@compiler/destination] {
-  if sites.len() > 0 { push_rax@compiler/x86().seq3(sites.profile_report(0), pop_rax@compiler/x86()) }
-  else if counting { count_report() }
-  else { CEmpty() }
+fn counters_from_rsp() -> Code@compiler/x86[Destination@compiler/destination] { "\x49\x89\x65\xF0".raw@compiler/x86() }
+
+fn words_counted(self: Counters) -> i64 {
+  totals_count + function_counter_count * self.functions.len() + site_counter_count * self.sites.len()
+}
+
+pub fn counters_made(self: Counters) -> Code@compiler/x86[Destination@compiler/destination] {
+  let start = push_r15@compiler/x86[Destination@compiler/destination]().seq3(push_zero@compiler/x86(), push_zero@compiler/x86());
+  match self.measure {
+    Unmeasured() => start,
+    CountTotals() => start.seq(zeros_pushed(totals_count)),
+    WriteProfile(_) => start.seq3(zeros_pushed(self.words_counted()), counters_from_rsp())
+  }
+}
+
+pub const profile_mark: bytes = "qdxprof1"
+
+fn header_of(self: Counters) -> bytes {
+  let names = (self.functions ++ self.sites).map(|name| name.split("\n").join(" ").trim()).join("\n").to_bytes();
+  profile_mark ++ self.functions.len().to_le_bytes() ++ self.sites.len().to_le_bytes() ++ names.len().to_le_bytes() ++ names
+}
+
+fn block_at_rsi_written(target: Target@compiler/target, size: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  mov_edx_imm32@compiler/x86(size).seq(block_written@compiler/runtime/start(target))
+}
+
+pub fn profile_written(self: Counters, target: Target@compiler/target) -> Code@compiler/x86[Destination@compiler/destination] {
+  match self.measure {
+    Unmeasured() | CountTotals() => CEmpty(),
+    WriteProfile(path) => {
+      let header = self.header_of();
+      push_rax@compiler/x86().seq7(file_opened@compiler/runtime/start(target, path),
+        header.data_at_rsi@compiler/runtime/start(), block_at_rsi_written(target, header.len()),
+        load@compiler/x86(register_rsi@compiler/x86, register_r13@compiler/x86, counters_at),
+        block_at_rsi_written(target, word * self.words_counted()), pop_rax@compiler/x86())
+    }
+  }
 }
 
 const word: i64 = word_size@std/arch
 
+const counters_at: i64 = -(2 * word)
+
 fn counters_to_rcx() -> Code@compiler/x86[Destination@compiler/destination] { "\x49\x8B\x4D\xF0".raw@compiler/x86() }
+
+pub fn uncounted(self: Code@compiler/x86[Destination@compiler/destination]) -> Code@compiler/x86[Destination@compiler/destination] {
+  match self {
+    CSeq(_, first, second) => first.uncounted().seq(second.uncounted()),
+    CRaw(data) => CData(data: data),
+    CRelative(prefix, distance) => CData(data: prefix ++ distance.imm32@compiler/x86()),
+    CEmpty() | CData(_) | CSite(..) => self,
+    CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..) | CRip(..) | CRel64(_) | CAddress(_) | CJumpToBodyStart(_)
+      | CFrameSlot(_) => panic("the profile of a region is made of plain instructions")
+  }
+}
+test uncounted_keeps_the_bytes_and_leaves_nothing_to_count {
+  let code: Code@compiler/x86[Destination@compiler/destination] = "\x90".raw@compiler/x86().seq(jmp_over@compiler/x86(3));
+  code.uncounted() == CSeq(total: 6, first: CData(data: "\x90"), second: CData(data: "\xE9\x03\x00\x00\x00"))
+}
 
 pub fn region_profile_entry(self: string) -> Code@compiler/x86[Destination@compiler/destination] {
   let raise_peak = CSite@compiler/x86(prefix: "\x48\x89\xB1", site: self, counter: most_bytes_used, suffix: "");
@@ -113,44 +159,14 @@ pub fn region_profile_entry(self: string) -> Code@compiler/x86[Destination@compi
       mov_rsi_r15@compiler/x86(), sub_rsi_rdx@compiler/x86(),
       CSite(prefix: "\x48\x01\xB1", site: self, counter: bytes_used, suffix: ""))
     .seq(CSite@compiler/x86(prefix: "\x48\x39\xB1", site: self, counter: most_bytes_used, suffix: "")
-      .seq3(jump_over@compiler/x86(if_above_or_equal@compiler/x86, raise_peak.size()), raise_peak))
+      .seq3(jump_over@compiler/x86(if_above_or_equal@compiler/x86, raise_peak.size()), raise_peak)).uncounted()
 }
 
 pub fn region_profile_kept(self: string) -> Code@compiler/x86[Destination@compiler/destination] {
   counters_to_rcx()
     .seq4(mov_rsi_r15@compiler/x86(), sub_rsi_rdx@compiler/x86(),
-    CSite(prefix: "\x48\x01\xB1", site: self, counter: bytes_kept, suffix: ""))
+    CSite(prefix: "\x48\x01\xB1", site: self, counter: bytes_kept, suffix: "")).uncounted()
 }
-
-fn text_to_stderr(self: string) -> Code@compiler/x86[Destination@compiler/destination] {
-  let data = self.to_bytes().inline_data@compiler/x86();
-  let load_size = lea_rsi_rip_plus@compiler/x86[Destination@compiler/destination](0).size();
-  jmp_over@compiler/x86(data.size())
-    .seq5(data, lea_rsi_rip_plus@compiler/x86(-(data.size() + load_size)),
-    mov_edx_imm32@compiler/x86(self.len()), CCall(to: ToWriteText()))
-}
-
-fn counter_to_stderr(index: i64, counter: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  counters_to_rcx()
-    .seq3(("\x48\x8B\x81" ++ counter_disp(index, counter).imm32@compiler/x86()).raw@compiler/x86(),
-    CCall(to: ToWriteNumber()))
-}
-
-fn profile_report(self: List[string], index: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(head, tail) => (head ++ ": region runs ")
-      .text_to_stderr()
-      .seq5(counter_to_stderr(index, times_entered), ", bytes used ".text_to_stderr(),
-          counter_to_stderr(index, bytes_used), ", most at once ".text_to_stderr())
-      .seq(counter_to_stderr(index, most_bytes_used)
-          .seq4(", kept ".text_to_stderr(),
-          counter_to_stderr(index, bytes_kept), "\n".text_to_stderr()))
-      .seq(tail.profile_report(index + 1))
-  }
-}
-
-fn slot_to_rax(slot: i64) -> Code@compiler/x86[Destination@compiler/destination] { ("\x49\x8B\x45" ++ slot.imm8@compiler/x86()).raw@compiler/x86() }
 
 fn word_below_r13_to_rax() -> Code@compiler/x86[Destination@compiler/destination] {
   neg_rax@compiler/x86().seq("\x49\x8B\x44\xC5\x00".raw@compiler/x86())

@@ -84,10 +84,10 @@ fn play(evening: i64) -> i64 {
 0 bytes more
 ```
 
-To see how much memory your regions free, run the program with `--profile-regions`.
+To see how much memory your regions free, run the program with `--profile`. It also shows which functions do the most work.
 
 ```sh
-bootstrap/qdx run program.qdx --profile-regions
+bootstrap/qdx run program.qdx --profile
 ```
 
 Start without regions, and add them only if a program uses too much memory. One or two in the right places are usually enough.
