@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exact whole-number verification of all scaling bounds, table entries, and constants
-for std/math/generic/decimal/decimal.qdx and std/math/generic/tables/power_of_ten.qdx.
+for std/math/generic/decimal/decimal.qdx and std/math/generic/decimal/power_of_ten.qdx.
 
 Every proof step uses exact integer arithmetic.
 """
@@ -161,7 +161,7 @@ def self_test_min_residues() -> None:
 
 def verify_table_file() -> None:
     """Parse power_of_ten.qdx and verify every entry and single-word property."""
-    table_path = Path(__file__).resolve().parents[3] / "std" / "math" / "generic" / "tables" / "power_of_ten.qdx"
+    table_path = Path(__file__).resolve().parents[3] / "std" / "math" / "generic" / "decimal" / "power_of_ten.qdx"
     text = table_path.read_text(encoding="utf-8")
     hex_bytes = re.findall(r"\\x([0-9A-Fa-f]{2})", text)
     raw = bytes(int(h, 16) for h in hex_bytes)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate std/math/generic/tables/power_of_ten.qdx using exact whole-number arithmetic.
+"""Generate std/math/generic/decimal/power_of_ten.qdx using exact whole-number arithmetic.
 
 For each integer p in [MIN_POWER, MAX_POWER]:
   k(p) = floor(p * log2(10)) - 127
@@ -58,17 +58,15 @@ def format_entry(c: int) -> str:
 def main() -> None:
     entries = [format_entry(exact_c_ceil(p)) for p in range(MIN_POWER, MAX_POWER + 1)]
     lines = [
-        f"pub const min_power_of_ten: i64 = {MIN_POWER}",
+        f"const min_power_of_ten: i64 = {MIN_POWER}",
         "",
-        f"pub const max_power_of_ten: i64 = {MAX_POWER}",
+        f"const max_power_of_ten: i64 = {MAX_POWER}",
         "",
-        f"pub const power_of_ten_entry_size: i64 = {ENTRY_SIZE}",
-        "",
-        f'pub const power_of_ten_table: bytes = "{entries[0]}"',
+        f'const power_of_ten_table: bytes = "{entries[0]}"',
     ]
     for entry in entries[1:]:
         lines.append(f'  ++ "{entry}"')
-    out_path = Path(__file__).resolve().parents[3] / "std" / "math" / "generic" / "tables" / "power_of_ten.qdx"
+    out_path = Path(__file__).resolve().parents[3] / "std" / "math" / "generic" / "decimal" / "power_of_ten.qdx"
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Wrote {len(entries)} entries ({len(entries) * ENTRY_SIZE} bytes) to {out_path}")
 
