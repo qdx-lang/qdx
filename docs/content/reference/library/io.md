@@ -181,7 +181,7 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `command_of@std/os/exec(path: string, arguments: &[string])` | `command@std/os/exec` | A `command` targeting the executable at `path`, inheriting streams and environment. Update fields with `with { ... }`. |
+| `command_of@std/os/exec(path: string, arguments: &[string])` | `command@std/os/exec` | A `command` targeting the executable at `path`, inheriting streams and environment. A setting is changed by giving the field of a `let mut` command a new value, as in `command.directory = Some(value: ".")`. |
 | `image_command@std/os/exec(program: Image@std/os/exec, arguments: &[string])` | `command@std/os/exec` | A `command` targeting the in-memory or loaded `Image`, with an empty environment by default. |
 | `cmd.spawn()` | `Result[Child@std/os/exec, IoError@std/os]` | Starts `cmd` without waiting and returns a `Child` handle (with `.handle`, `.stdin`, `.stdout`, `.stderr`). |
 | `cmd.run()` | `Result[WaitOutcome@std/os/exec, IoError@std/os]` | Starts `cmd` and waits for it, watching for interrupts and any `timeout_ms` (`Completed(status)`, `TimedOut()` or `Interrupted()`). |
