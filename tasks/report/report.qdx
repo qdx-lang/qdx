@@ -80,87 +80,43 @@ pub fn compile_test(source: string, program: string) -> i64 using (io) {
   cmd.spawn().unwrap().wait().unwrap().code()
 }
 
-pub fn doc_page_names(self: List[string]) -> List[string] {
-  self.filter(|h| h.ends_with(page_ending))
-}
+pub fn doc_page_names(self: &[string]) -> Vec[string] { self.filter(|h| h.ends_with(page_ending)) }
 test doc_page_names_filters_markdown_files {
-  ["a.md", "b.txt", "c.md"].doc_page_names() == ["a.md", "c.md"]
+  ["a.md", "b.txt", "c.md"].to_vec().doc_page_names() == ["a.md", "c.md"].to_vec()
 }
 
-pub fn doc_pages_under(self: string, prefix: string) -> List[string] using (io) {
-  let empty: List[string] = [];
-  file_names@std/os(self ++ "/" ++ prefix).unwrap().fold(empty, |found, name| {
+pub fn doc_pages_under(self: string, prefix: string) -> Vec[string] using (io) {
+  let mut found = empty_vec();
+  for name in file_names@std/os(self ++ "/" ++ prefix).unwrap() {
     let path = prefix ++ name;
-    if is_directory@std/os(self ++ "/" ++ path) { found ++ self.doc_pages_under(path ++ "/") }
-    else { found ++ [path] }
-  })
+    if is_directory@std/os(self ++ "/" ++ path) { found = found ++ self.doc_pages_under(path ++ "/"); } else { found = found.push(path); }
+  }
+  found
 }
 
 pub record CommandJob[Meta] { meta: Meta, cmd: Command@std/os/exec }
 
 pub record CommandResult[Meta] { meta: Meta, status: ExitStatus@std/os/exec }
 
-#[derive(Equal, Show, Report)]
-record Indexed[T] { index: i64, value: T }
-
 record ActiveJob[Meta] { index: i64, child: Child@std/os/exec, meta: Meta }
 
-fn number_items[T](items: List[T], at: i64, acc: List[Indexed[T]]) -> List[Indexed[T]] {
-  match items {
-    Nil() => acc.reverse(),
-    Cons(head, tail) => number_items(tail, at + 1, Cons(head: Indexed(index: at, value: head), tail: acc))
+record PoolState[Meta] { waiting: i64, running: Vec[ActiveJob[Meta]] }
+
+fn fill_pool[Meta](self: PoolState[Meta], jobs: Vec[CommandJob[Meta]], width: i64) -> PoolState[Meta] using (io) {
+  let mut waiting = self.waiting;
+  let mut running = self.running;
+  while running.len() < width and waiting < jobs.len() {
+    let job = jobs.at(waiting);
+    running = running.push(ActiveJob(index: waiting, child: job.cmd.spawn().unwrap(), meta: job.meta));
+    waiting = waiting + 1;
   }
-}
-test number_items_assigns_sequential_indices {
-  number_items(["a", "b"], 0, []) == [Indexed(index: 0, value: "a"), Indexed(index: 1, value: "b")]
-    and number_items[string]([], 0, []) == []
+  PoolState(waiting: waiting, running: running)
 }
 
-record PoolState[Meta] {
-  pending: List[Indexed[CommandJob[Meta]]],
-  running: List[ActiveJob[Meta]],
-  done: List[Indexed[CommandResult[Meta]]]
-}
-
-fn fill_pool[Meta](st: PoolState[Meta], width: i64) -> PoolState[Meta] using (io) {
-  if st.running.len() >= width { st } else {
-    match st.pending {
-      Nil() => st,
-      Cons(head, tail) => {
-        let ch = head.value.cmd.spawn().unwrap();
-        fill_pool(PoolState(pending: tail,
-          running: st.running ++ [ActiveJob(index: head.index, child: ch, meta: head.value.meta)],
-          done: st.done), width)
-      }
-    }
-  }
-}
-
-fn split_at_index[T](items: List[T], at: i64, kept: List[T]) -> (T, List[T]) {
-  match items {
-    Nil() => panic("tasks/report: index out of range"),
-    Cons(head, tail) =>
-      if at == 0 { (head, kept.reverse() ++ tail) }
-      else { split_at_index(tail, at - 1, Cons(head: head, tail: kept)) }
-  }
-}
-test split_at_index_removes_only_the_chosen_element {
-  split_at_index([10, 20, 30], 0, []) == (10, [20, 30])
-    and split_at_index([10, 20, 30], 1, []) == (20, [10, 30])
-    and split_at_index([10, 20, 30], 2, []) == (30, [10, 20])
-}
-
-fn drain_pool[Meta](st: PoolState[Meta], width: i64) -> List[Indexed[CommandResult[Meta]]] using (io) {
-  let filled = fill_pool(st, width);
-  match filled.running {
-    Nil() => filled.done,
-    Cons(_, _) => {
-      let (idx, status) = wait_any@std/os/exec(&filled.running.map(|j| j.child).to_vec()).unwrap();
-      let (taken, rest) = split_at_index(filled.running, idx, []);
-      let finished = Indexed(index: taken.index, value: CommandResult(meta: taken.meta, status: status));
-      drain_pool(PoolState(pending: filled.pending, running: rest, done: Cons(head: finished, tail: filled.done)), width)
-    }
-  }
+fn without_item[T](self: Vec[T], at: i64) -> Vec[T] { self.slice(0, at) ++ self.slice(at + 1, self.len()) }
+test without_item_removes_only_the_chosen_one {
+  [10, 20, 30].to_vec().without_item(0) == [20, 30].to_vec() and [10, 20, 30].to_vec().without_item(1) == [10, 30].to_vec()
+    and [10, 20, 30].to_vec().without_item(2) == [10, 20].to_vec()
 }
 
 const max_pool_width: i64 = 64
@@ -178,7 +134,17 @@ test clamp_width_bounds_pool_size_to_valid_range {
     and clamp_width(128) == 64
 }
 
-pub fn run_commands[Meta](items: List[CommandJob[Meta]], width: i64) -> List[CommandResult[Meta]] using (io) {
-  let initial = PoolState(pending: number_items(items, 0, []), running: [], done: []);
-  drain_pool(initial, clamp_width(width)).sort_by(|e| e.index).map(|e| e.value)
+record Finished[Meta] { index: i64, result: CommandResult[Meta] }
+
+pub fn run_commands[Meta](jobs: Vec[CommandJob[Meta]], width: i64) -> Vec[CommandResult[Meta]] using (io) {
+  let most = clamp_width(width);
+  let mut pool = PoolState(waiting: 0, running: empty_vec()).fill_pool(jobs, most);
+  let mut done: Vec[Finished[Meta]] = empty_vec();
+  while not pool.running.is_empty() {
+    let (at, status) = wait_any@std/os/exec(&pool.running.map(|j| j.child)).unwrap();
+    let ended = pool.running.at(at);
+    done = done.push(Finished(index: ended.index, result: CommandResult(meta: ended.meta, status: status)));
+    pool = PoolState(waiting: pool.waiting, running: pool.running.without_item(at)).fill_pool(jobs, most);
+  }
+  done.sort_by(|e| e.index).map(|e| e.result)
 }

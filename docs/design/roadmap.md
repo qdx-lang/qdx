@@ -43,7 +43,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **`Vec` everywhere (`S1`, `library.md`).** The lists that are left in `tasks/` and `std/` move to `Vec` and `&[T]`. What stays linked in `compiler/` waits for `O1`, and `List` itself for `A1`. A record that still holds one only grows when `O1` stores records inline, so none of it holds `O1` back.
+1. **`Vec` everywhere (`S1`, `library.md`).** Built, but for its last step. What stays linked in `compiler/` waits for `O1`, and `List` itself for `A1`. A record that still holds one only grows when `O1` stores records inline, so none of it holds `O1` back.
 2. **Ownership and memory (`O1`).** The representation first, which puts records side by side in memory, then the allocator, written modes and lifetimes, which `&[T]` takes too, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `Rc[T]`/`Arc[T]`. Comes right after step 1 and waits for nothing else. New ideas get a row in the table above and are built later. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Fixed arrays (`A1`), owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`. Records inside a `Vec` come with it.
 3. **A faster compiler.** None of these waits for `O1`, and `O1` does not wait for them. They come after it, since it changes what is measured.
    1. **Parsing once for every OS (`I1`, `incremental.md`).** Parsing and checking are most of the build of a small program.

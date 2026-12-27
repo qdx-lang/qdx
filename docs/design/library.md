@@ -1,6 +1,6 @@
 # `Vec` in place of the linked list (`S1`)
 
-Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the hash `Map` are built and documented in `docs/content/reference/library/` and `docs/content/internals/`. Much of what `compiler/` builds for itself is a `Vec`, and many walks through its other lists use `fold`, `map`, `filter`, `any` and `all`. What is left is below. The collections themselves are in `collections.md`.
+Status: 27 December 2026. The layout of `std`, the prelude, `std/hash` and the hash `Map` are built and documented in `docs/content/reference/library/` and `docs/content/internals/`. Much of what `compiler/` builds for itself is a `Vec`, and many walks through its other lists use `fold`, `map`, `filter`, `any` and `all`. What is left is below. The collections themselves are in `collections.md`.
 
 ## The two types
 
@@ -9,7 +9,7 @@ Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the h
 
 ## The first item and the rest
 
-Counted on 27 December 2026 by a search of the text, 419 lines name a linked list, 266 in `compiler/`, 77 in `std/` and 76 in `tasks/`. Almost all of `compiler/` that can move before `O1` has moved, and what stays there is listed below. In `std/` the processes, the command lines, the tests and benchmarks and `std/reflect` have moved, and most of what is left is the code of `List` itself. `tasks/` is still to do. A function that only reads takes a `&[T]`, called as `&[a, b]` or `&items`, which is documented in `docs/content/reference/language/lists.md`.
+Almost everything that can move before `O1` has moved, in `compiler/`, `std/` and `tasks/`. Counted on 27 December 2026 by a search of the text, 337 lines still name a linked list, 264 of them in `compiler/`, where what stays is listed below, and 72 in `std/`, which are the code of `List` itself, its tests and the constants of `sha256`. A function that only reads takes a `&[T]`, called as `&[a, b]` or `&items`, which is documented in `docs/content/reference/language/lists.md`.
 
 **Moving the rest saves nothing today.** Measured on 27 December 2026 on the program the compiler reads to build itself, all these lists take 2.6 MB linked and would take 2.7 MB as a `Vec`, because most are empty or hold one item. Moving parameters and fields changed neither the time nor the memory of a build. The reason left to move them is `O1`, where a record stored inline would hold the first item of a chain.
 
@@ -28,7 +28,7 @@ Counted on 27 December 2026 by a search of the text, 419 lines name a linked lis
 
 ## Order of work
 
-Step 1 is built.
+Steps 1 and 2 are built.
 
 1. `&[T]` and `[first, ..rest]`.
 2. The lists that are left, one kind at a time.
