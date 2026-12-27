@@ -96,7 +96,7 @@ In `std/collections/slice/`. `&[T]` is a view of the items of a `Vec[T]`, made w
 | `s.any(holds: fn(T) -> bool)`, `s.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | Stops at the item that decides it. |
 | `s.first_where(holds: fn(T) -> bool)` | `Option[T]` | The first item satisfying `holds`, or `None()`. | |
 
-`&v` stands for `slice_of(v)`.
+`&v` stands for `slice_of(v)`, and `&[a, b]` for `slice_of_list([a, b])`.
 
 ## Results
 

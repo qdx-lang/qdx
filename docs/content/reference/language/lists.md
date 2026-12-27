@@ -48,7 +48,7 @@ A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, a
 
 ## Slices
 
-`&[T]` is a slice, a view of the items of a `Vec[T]`. `&v` makes one, and it copies no item.
+`&[T]` is a slice, a view of the items of a `Vec[T]`. `&v` makes one, and it copies no item. `&[1, 2, 3]` makes one from items written in place.
 
 ```qdx
 fn total(items: &[i64], sum: i64) -> i64 {
@@ -81,8 +81,8 @@ fn describe(words: &[string]) -> string {
 }
 
 fn main() -> i64 {
-  print("{}", describe(&["salt", "pepper"].to_vec()));
-  print("{}", describe(&["salt", "pepper", "oil"].to_vec()));
+  print("{}", describe(&["salt", "pepper"]));
+  print("{}", describe(&["salt", "pepper", "oil"]));
   0
 }
 ```
