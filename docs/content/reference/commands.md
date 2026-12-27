@@ -99,20 +99,21 @@ A build without the flag holds no symbol table and writes no database, so the co
 bootstrap/qdx build <program> [-o <output>] --stats
 ```
 
-`--stats` may be given with any other option, and the executable is the same as without it. When the build is done, the compiler writes to standard error how long each phase took, the most memory it used at once and how many copies of generic functions it made. This shortened report leaves out most of the optimiser's steps:
+`--stats` may be given with any other option, and the executable is the same as without it. When the build is done, the compiler writes to standard error how long each phase took, the most memory the compiler had used at once by the end of it, and how many copies of generic functions it made. This shortened report leaves out most of the optimiser's steps:
 
 ```text
-read 0.031 s
-check 0.044 s
-other systems 0.052 s
-optimise 0.012 s
-  lower 0.001 s
-  inline 0.002 s
-generate 0.009 s
-total 0.148 s
-memory 78 MB
+read 0.031 s, 41 MB
+check 0.044 s, 66 MB
+other systems 0.052 s, 78 MB
+optimise 0.012 s, 78 MB
+  lower 0.001 s, 78 MB
+  inline 0.002 s, 78 MB
+generate 0.009 s, 78 MB
+total 0.148 s, 78 MB
 copies 63
 ```
+
+The memory never goes down from one line to the next, so the phase that needs the most is the last one where it rises.
 
 - **`read`** loads and parses the source and finds what each name means.
 - **`check`** finds the types, makes the copies of generic functions and runs the macros.
