@@ -59,6 +59,7 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `cases_of[T]()` | `List[Case[T]]` | The cases of `T`, which is a union, a record or a tuple. The last two have one case. In an `impl` for `Function` it can also be a function type. |
+| `case_of[T]()` | `Case[T]` | The only case of `T`, for a record or a tuple. Any other type stops the macro. |
 | `is_record[T]()` | `bool` | Whether `T` is a record, and not a union or a tuple. |
 | `by_case(value: Code[T], arm: fn(Case[T], Held[T]) -> Code[R])` | `Code[R]` | A `match` on `value` with the code `arm` gives for each case. |
 | `if_case(value: Code[T], c: Case[T], then: fn(Held[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `then` gives when `value` is of the case `c`, and `other` when it is not. |
@@ -68,7 +69,7 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `has_fields[T]()` | `bool` | Whether any case of `T` has a field. |
 | `case_place(value: Code[T])` | `Code[i64]` | The code for what `case_index` gives for `value`, seen through its view when `T` is opaque. |
 | `by_view[T](seen: fn[V: C](View[T, V]) -> R, plain: fn() -> R)` | `R` | What `seen` gives for the view of `T` when `T` is an [opaque type]({{< relref "/reference/language/macros#opaque-types" >}}) of another directory, and what `plain` gives otherwise. |
-| `view.look(value: Code[T])` | `Code[V]` | The code of the value that stands for `value`. |
+| `view.of(value: Code[T])` | `Code[V]` | The code of the value that stands for `value`. |
 | `view.gives_order()` | `bool` | Whether the type is `ordered as` its view. |
 | `by_items[T](some: fn[E: C](Items[T, E]) -> R, other: fn() -> R)` | `R` | What `some` gives for the items when `T` is a `Vec[E]`, and what `other` gives otherwise. |
 | `items.as_vec(value: Code[T])` | `Code[Vec[E]]` | The code of `value`, known to be a `Vec[E]`. |
@@ -84,7 +85,7 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `left.next(none: fn() -> R, some: fn[F: C](Field[T, F], FieldsLeft[T]) -> R)` | `R` | What `some` gives for the first field and the ones after it, or what `none` gives when no field is left. |
 | `held.get(f: Field[T, F])` | `Code[F]` | The code that reads the field `f`. |
 | `piece.as_code[X]()` | `Option[Code[X]]` | The code `piece` when its type is `X`, and `None()` when it is not. It asks about a piece what `as_field` asks about a field. |
-| `f.with(piece: Code[F])` | `Made[T]` | The field `f` with the code for its value. |
+| `f.set(piece: Code[F])` | `Made[T]` | The field `f` with the code for its value. |
 | `held.keep(f: FieldInfo)` | `Made[T]` | The field `f` with the value it has. |
 | `c.make(pieces: List[Made[T]])` | `Code[T]` | A value of the case `c`, with one piece for each field. |
 | `c.try_make(step: fn[F: C](Field[T, F]) -> Code[Result[F, E]])` | `Code[Result[T, E]]` | A value of the case `c`, whose fields are made one after the other by the code `step` returns. The first error ends it and is the result. It is in `std/reflect/make/`. |
@@ -108,9 +109,9 @@ Such a walk is a trait. Its default body opens the fields that can hold the type
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `fold_holding[X](value: Code[T], start: Code[S], step: fn[F: C](Code[S], Code[F]) -> Code[S])` | `Code[S]` | What `step` gives for the last field of `value` that can hold an `X`, where each call gets what the one before gave, and the first gets `start`. |
-| `map_holding[X](value: Code[T], step: fn[F: C](Code[F]) -> Code[F])` | `Code[T]` | `value` with each such field replaced by what `step` gives for it. |
-| `map_holding_with[X](value: Code[T], start: Code[S], step: fn[F: C](Code[S], Code[F]) -> Code[Part[F, S]])` | `Code[Part[T, S]]` | The same, where each call also gets the state the one before gave, and the first gets `start`. The result holds the new value and the last state. |
+| `fold_fields[X](value: Code[T], start: Code[S], step: fn[F: C](Code[S], Code[F]) -> Code[S])` | `Code[S]` | What `step` gives for the last field of `value` that can hold an `X`, where each call gets what the one before gave, and the first gets `start`. |
+| `map_fields[X](value: Code[T], step: fn[F: C](Code[F]) -> Code[F])` | `Code[T]` | `value` with each such field replaced by what `step` gives for it. |
+| `map_fields_with[X](value: Code[T], start: Code[S], step: fn[F: C](Code[S], Code[F]) -> Code[Part[F, S]])` | `Code[Part[T, S]]` | The same, where each call also gets the state the one before gave, and the first gets `start`. The result holds the new value and the last state. |
 
 ```qdx
 union Kind { Name(name: string), Choose(from: Tree, arms: List[Arm]) }
@@ -121,7 +122,7 @@ record Arm { binds: string, body: Tree }
 
 trait Free {
   fn free(self, bound: List[string], found: List[string]) -> List[string] {
-    $(fold_holding[Tree](code { self }, code { found }, fn[F: Free]|so_far, part| code { $part.free(bound, $so_far) }))
+    $(fold_fields[Tree](code { self }, code { found }, fn[F: Free]|so_far, part| code { $part.free(bound, $so_far) }))
   }
 }
 

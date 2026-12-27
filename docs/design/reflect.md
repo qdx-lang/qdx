@@ -1,6 +1,6 @@
 # Taking types apart (`K3`)
 
-Status: draft of 27 December 2026. `std/reflect` is built and documented in `docs/content/reference/library/reflection.md`. This is a redesign of what a macro writes with it. The foundation stays, which is that every field has its type, that a mistake shows where the macro is written, and that nothing is left at run time.
+Status: 27 December 2026. `as_code`, `holding`, `written`, `try_make`, `case_of`, the folders and the names are built, and the questions as a union are not. `std/reflect` is built and documented in `docs/content/reference/library/reflection.md`. This is a redesign of what a macro writes with it. The foundation stays, which is that every field has its type, that a mistake shows where the macro is written, and that nothing is left at run time.
 
 "Tested" below means it was built in a copy of the project on 27 December 2026. The compiler built itself with it, the 933 unit tests of the copy passed, and reading JSON gave the same values and the same errors on seven documents. The time and the size of the compiler stayed the same. It used 18 MB more while checking and 3 MB more at its peak of 833 MB.
 
@@ -48,14 +48,14 @@ This replaces the recursion in reading JSON. `f.written()` and `c.written()` giv
 
 ## Names
 
-A name is short, says what the call does, and is the word others use where one exists. Proposed and not built, apart from `as_code`, `holding`, `try_make` and `written`.
+A name is short, says what the call does, and is the word others use where one exists. The names on the left are the ones before 27 December 2026.
 
-| Today | Proposed | Why |
+| Before | Now | Why |
 | --- | --- | --- |
 | nothing | `as_code[X]()` | The same question as `as_field`, for a piece. Scala has `asExprOf[X]` for it, which stops the macro where `as_code` returns `None()`. |
 | `fold_holding[X]`, `map_holding[X]`, `map_holding_with[X]` | `fold_fields[X]`, `map_fields[X]`, `map_fields_with[X]` | They go through the fields, or the items of a `Vec`, that can contain an `X`. |
 | `c.choose(\|f\| c.field_holds[X](f))` | `c.holding[X]()` | It is always written this way in `std`. |
-| `f.with(piece)` | `f.set(piece)` | The other half of `held.get(f)`. |
+| `f.with(piece)` | `f.set(piece)` | The other half of `held.get(f)`. `with` already binds an ambient. |
 | `view.look(value)` | `view.of(value)` | The value as its view shows it. |
 | `cases_of[T]()` with a `match` on the list | `case_of[T]()` for a record or a tuple | Next to `cases_of`. Reading JSON and binary both need it. |
 
@@ -104,10 +104,9 @@ std/reflect/
 
 ## Order of work
 
-1. `as_code`, `holding`, `written` and `try_make`, with `fold_parts`, `map_parts`, JSON and `Decode` on them.
-2. The folders and the names, in one change.
-3. The questions as a union.
-4. After `O1`, the modes of `macros.md`, where `Code[&T]` gives `Code[&F]`.
+1. `Decode` on `try_make`, which needs a form that also passes on what is left of the input.
+2. The questions as a union.
+3. After `O1`, the modes of `macros.md`, where `Code[&T]` gives `Code[&F]`.
 
 ## Still to decide
 

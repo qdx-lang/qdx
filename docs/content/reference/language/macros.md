@@ -194,7 +194,7 @@ true false
 
 ## Making a value
 
-`f.with(piece)` pairs a field with the code for it, and `c.make(pieces)` makes a value of the case `c` from one such pair for each field. The pairs can be in any order, and the code runs in the order of the fields.
+`f.set(piece)` pairs a field with the code for it, and `c.make(pieces)` makes a value of the case `c` from one such pair for each field. The pairs can be in any order, and the code runs in the order of the fields.
 
 ```qdx
 trait Start { fn first() -> self }
@@ -204,7 +204,7 @@ impl Start for i64 { fn first() -> i64 { 1 } }
 impl Start for bool { fn first() -> bool { true } }
 
 const fn start_code[T](index: Code[i64], other: Code[T]) -> Code[T] {
-  by_index(index, |c| c.make(c.map(fn[F: Start]|f| f.with(code { first[F]() }))), other)
+  by_index(index, |c| c.make(c.map(fn[F: Start]|f| f.set(code { first[F]() }))), other)
 }
 
 #[derive(Show, Display)]
@@ -309,14 +309,14 @@ fn main() -> i64 {
 
 A macro sees the fields of an [opaque type]({{< relref "/reference/language/modules#opaque-types" >}}) only when it is written in the directory of the type. Elsewhere it sees the value that `compared as` or `ordered as` gives, and it cannot make one.
 
-`by_view[T](seen, plain)` tells the two apart. It calls `seen` with the view when the macro cannot see the fields of `T`, and `plain` otherwise. The view `v` gives `v.look(value)`, the code of the value that stands for `value`, and `v.gives_order()`, which is `true` for `ordered as`.
+`by_view[T](seen, plain)` tells the two apart. It calls `seen` with the view when the macro cannot see the fields of `T`, and `plain` otherwise. The view `v` gives `v.of(value)`, the code of the value that stands for `value`, and `v.gives_order()`, which is `true` for `ordered as`.
 
 ```qdx
 trait Listed { fn listed(self) -> string { $(listed_code(code { self })) } }
 
 const fn listed_code[T](value: Code[T]) -> Code[string] {
   by_view[T](fn[V: Show]|v| {
-    let seen = v.look(value);
+    let seen = v.of(value);
     code { "seen as " ++ $seen.show() }
   }, || code { "open" })
 }
