@@ -27,12 +27,19 @@ const most_bytes_used: i64 = 2
 const bytes_kept: i64 = 3
 
 #[derive(Equal)]
-pub union Measure { Unmeasured(), CountTotals(), WriteProfile(path: string) }
+pub union Measure { Unmeasured(), CountTotals(), WriteProfile(path: string), WriteMarks(path: string, marks: i64) }
 
 pub fn counts_regions(self: Measure) -> bool {
   match self {
     WriteProfile(_) => true,
-    Unmeasured() | CountTotals() => false
+    Unmeasured() | CountTotals() | WriteMarks(..) => false
+  }
+}
+
+pub fn written_before_exit(self: Measure) -> Code@compiler/x86[Destination@compiler/destination] {
+  match self {
+    WriteProfile(_) | WriteMarks(..) => CCall(to: ToWriteCounters()),
+    Unmeasured() | CountTotals() => CEmpty()
   }
 }
 
@@ -103,7 +110,8 @@ pub fn counters_made(self: Counters) -> Code@compiler/x86[Destination@compiler/d
   match self.measure {
     Unmeasured() => start,
     CountTotals() => start.seq(zeros_pushed(totals_count)),
-    WriteProfile(_) => start.seq3(zeros_pushed(self.words_counted()), counters_from_rsp())
+    WriteProfile(_) => start.seq3(zeros_pushed(self.words_counted()), counters_from_rsp()),
+    WriteMarks(_, marks) => start.seq3(zeros_pushed(marks), counters_from_rsp())
   }
 }
 
@@ -118,18 +126,22 @@ fn block_at_rsi_written(target: Target@compiler/target, size: i64) -> Code@compi
   mov_edx_imm32@compiler/x86(size).seq(block_written@compiler/runtime/start(target))
 }
 
-pub fn profile_written(self: Counters, target: Target@compiler/target) -> Code@compiler/x86[Destination@compiler/destination] {
+fn file_written(target: Target@compiler/target, path: string, header: bytes, words: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  push_rax@compiler/x86().seq7(file_opened@compiler/runtime/start(target, path),
+    header.data_at_rsi@compiler/runtime/start(), block_at_rsi_written(target, header.len()),
+    load@compiler/x86(register_rsi@compiler/x86, register_r13@compiler/x86, counters_at),
+    block_at_rsi_written(target, word * words), pop_rax@compiler/x86().seq(ret@compiler/x86()))
+}
+
+pub fn write_counters_parts(self: Counters, target: Target@compiler/target) -> List[CodePart@compiler/destination] {
   match self.measure {
-    Unmeasured() | CountTotals() => CEmpty(),
-    WriteProfile(path) => {
-      let header = self.header_of();
-      push_rax@compiler/x86().seq7(file_opened@compiler/runtime/start(target, path),
-        header.data_at_rsi@compiler/runtime/start(), block_at_rsi_written(target, header.len()),
-        load@compiler/x86(register_rsi@compiler/x86, register_r13@compiler/x86, counters_at),
-        block_at_rsi_written(target, word * self.words_counted()), pop_rax@compiler/x86())
-    }
+    Unmeasured() | CountTotals() => [],
+    WriteProfile(path) => [CodePart(to: ToWriteCounters(), body: file_written(target, path, self.header_of(), self.words_counted()))],
+    WriteMarks(path, marks) => [CodePart(to: ToWriteCounters(), body: file_written(target, path, marks_mark, marks))]
   }
 }
+
+pub const marks_mark: bytes = "qdxmark1"
 
 const word: i64 = word_size@std/arch
 

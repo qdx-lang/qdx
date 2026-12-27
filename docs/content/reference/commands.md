@@ -40,7 +40,7 @@ Windows starts a program only from a file, so for `x86_64-windows` the result is
 bootstrap/qdx run <program> --profile [-- <argument>...]
 ```
 
-The program runs as it would without `--profile`, only more slowly. When `main` returns, `qdx` writes to standard error how many machine instructions each function ran and how much memory each [region]({{< relref "/reference/language/regions" >}}) used, the largest first:
+The program runs as it would without `--profile`, only more slowly. When it ends, `qdx` writes to standard error how many machine instructions each function ran and how much memory each [region]({{< relref "/reference/language/regions" >}}) used, the largest first:
 
 ```text
 instructions 3782
@@ -64,7 +64,7 @@ regions
 
 **A region** is named by the position of its `region` keyword. `bytes used` is the sum of all its runs, and `kept` is what its values took out of it. What an inner region keeps counts toward the outer region's use, while what it freed does not. A region whose `kept` is close to its `bytes used` copies most of what it makes, and may not be worth having.
 
-The counts are the same on every run with the same arguments and input, and on every machine with the same OS, so a change to a program shows exactly what it saved or cost. They are not a time, because they do not see memory caches, branch prediction or page faults. A program that ends through `halt`, `panic` or a runtime error leaves no report. On Linux, `arg(0)` is `image` while a program runs this way.
+The counts are the same on every run with the same arguments and input, and on every machine with the same OS, so a change to a program shows exactly what it saved or cost. They are not a time, because they do not see memory caches, branch prediction or page faults. A program that ends through `halt`, `panic` or a runtime error is reported too, and only one that is killed or runs out of stack leaves no report. On Linux, `arg(0)` is `image` while a program runs this way.
 
 ### Profile an executable
 
@@ -73,7 +73,7 @@ bootstrap/qdx build <program> -o <output> --profile
 bootstrap/qdx profile <file> [--all]
 ```
 
-`--profile` with `qdx build` makes an executable that writes its counts to a file when `main` returns. The file is written to the directory the program runs in, and has the executable's name with `.profile` added. `qdx profile` prints the report from that file. It shows the 30 largest functions and regions, and `--all` shows every one that ran.
+`--profile` with `qdx build` makes an executable that writes its counts to a file when it ends. The file is written to the directory the program runs in, and has the executable's name with `.profile` added. `qdx profile` prints the report from that file. It shows the 30 largest functions and regions, and `--all` shows every one that ran.
 
 ## Name the functions
 
@@ -184,7 +184,20 @@ Builds the program's tests, then runs each one, or only the one named, or only t
 
 With `--mutants [<program> [<function>]]`, the runner mutates one operator, comparison, boolean or branch at a time in the checked tree of `<function>` (or every tested function in `<program>`, or every directory with tests in the workspace when `<program>` is omitted). It skips equivalent mutants whose post-optimisation machine code is identical, along with condition-proven non-zero boundary checks, then runs each function's tests against the remaining mutants. Both passing and killed outcomes are cached by BLAKE3 hash in `build/test/results.bin` and `build/test/mutants.bin`, and infinite-loop mutants are killed on timeout. Each surviving mutant is printed with its source position, and the command exits with 0 only when every mutant is killed.
 
-With `--coverage [<program> [<function>]]`, the compiler statically classifies functions by OS-primitive reachability and test reachability: tested pure functions, untested pure functions (`PURE  <pos> <fn>`), functions mixing OS calls with logic (`MIXED <pos> <fn> (<via>)`), and thin I/O shells. With no `<program>`, it prints a summary line for every directory that holds a `.qdx` file, whether or not it has tests, and then the workspace total, so code no test reaches is never left out. A directory that does not compile is printed as `FAIL` with its error and left out of the total, and the command then ends with the number of such directories and exits with 1.
+With `--coverage [<program> [<function>]]`, the runner runs every test and records which functions and which branches of an `if` or a `match` they reach. It names each function no test reached, each branch not reached in a function that was, and then the share of both:
+
+```text
+NOT REACHED main.qdx:23:1 alone
+NOT REACHED main.qdx:2:3 pick, 'else' branch
+NOT REACHED main.qdx:7:3 value, arm 2
+coverage: 5/7 functions (71%), 4/12 branches (33%)
+```
+
+- A branch is named by the place of its `if` or `match`, and an arm by its number from the top. An `if` without an `else` still has an `else` branch, which is reached when the condition is false.
+- All copies of a generic function count as one function, and a closure counts as part of the function around it.
+- Only the program's own directory counts, and only what runs in the tests. A `const fn` that runs only in the compiler is not reached.
+- With no `<program>`, it prints one line for every directory that holds a `.qdx` file, whether or not it has tests, and then the total, so code no test reaches is never left out.
+- A failing test is reported as `qdx test` does. A directory that does not compile is printed as `FAIL` with its error and left out of the total. In both cases the command exits with 1.
 
 With `--target`, the tests are built for that target and run on this machine, which must be able to run them. Under WSL, `--target x86_64-windows` builds a Windows test executable, writes it to `build/test/<program>/.tests.exe`, since Windows runs a program only from a file, and runs each test through Windows, so the tests in `windows` branches of `target os` blocks run too. Each target keeps its own cached results, and `--target` cannot be given with `--mutants` or `--coverage`, which build for the machine qdx runs on.
 
