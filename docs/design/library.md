@@ -9,7 +9,9 @@ Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the h
 
 ## The first item and the rest
 
-About 300 places in the checker and the resolver take the parsed program, the types and names apart as a first item and the rest. They move to `&[T]` and its pattern `[first, ..rest]`, which are built and documented in `docs/content/reference/language/lists.md`. The tokens have moved, so the lexer makes a `Vec` and each function of the parser takes a slice of it. The declarations of a parsed program have moved too, and so have parameters and fields. Constraints come next, then types and expressions.
+About 300 places in the checker and the resolver take the parsed program, the types and names apart as a first item and the rest. They move to `&[T]` and its pattern `[first, ..rest]`, which are built and documented in `docs/content/reference/language/lists.md`. The tokens have moved, so the lexer makes a `Vec` and each function of the parser takes a slice of it. The declarations of a parsed program have moved too, and so have parameters and fields. Constraints, types and expressions are left, and they wait until `O1` needs them.
+
+**Moving the rest saves nothing today.** Measured on 27 December 2026 on the program the compiler reads to build itself, all these lists take 2.6 MB linked and would take 2.7 MB as a `Vec`, because most are empty or hold one item. Moving parameters and fields changed neither the time nor the memory of a build. The reason left to move them is `O1`, where a record stored inline would hold the first item of a chain.
 
 - **A slice is the `Vec` and where it starts,** a record of `std/collections/slice`. It is read-only and has no lifetimes, since no value changes before `O1`. `O1` adds them, and makes a slice the address of its first item and a length.
 - **It costs no more than the linked list.** Measured on 26 December 2026 in instructions an item, a sum takes 0.8 as a slice and 6.0 as a list, since it becomes a vector loop. A sum over records takes 9.1 and 10.1, and a function that is not a loop 17.1 and 16.1, in slightly less time.

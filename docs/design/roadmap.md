@@ -42,8 +42,8 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 ## Suggested order
 
 1. **`Vec` everywhere (`S1`, `library.md`).** What `compiler/` builds for itself has moved, and the walks through its other lists are written with `fold`, `map`, `filter`, `any` and `all`, which read a `Vec` too. About 300 places in the checker and the resolver still take the parsed program, the types and names apart as a first item and the rest. In this order, each depends on nothing later:
-   1. **The 300 places** move to `&[T]` and the pattern `[first, ..rest]`, once. Both are built, read-only for now and without lifetimes, since no value changes.
-   2. **Parsing once for every OS (`I1`, `incremental.md`).** After the 300 places, which change the parsed program. Parsing and checking are most of the build of a small program.
+   1. **The 300 places** move to `&[T]` and the pattern `[first, ..rest]`, once. Both are built, read-only for now and without lifetimes, since no value changes. Tokens, declarations, parameters and fields have moved. The rest saves no time or memory by itself (`library.md`), so it can wait until just before `O1`.
+   2. **Parsing once for every OS (`I1`, `incremental.md`).** Parsing and checking are most of the build of a small program.
    3. **Cheaper copies of generic functions (`I3`, `incremental.md`).** The number of copies the compiler makes of `std` functions for itself went from 115 to 5,241 in December, and the steps that handle each copy took the time the build gained since 23 December.
    4. **Numbers for local names (`I2`, `names.md`),** which is the first step of that design and needs no shared table.
    5. **The collections of step 5** that do not wait for `O1`.
