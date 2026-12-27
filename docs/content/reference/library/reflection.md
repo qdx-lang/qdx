@@ -17,7 +17,7 @@ pub record Note { name: string, value: NoteValue }
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `find_case[T](name: string)` | `Option[i64]` | The number of the case of `T` called `name`, counted from 0, or `None()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
-| `notes.has_note(name: string)` | `bool` | Whether `notes` (`List[Note]`) contains a note named `name`. | Grows with the length. |
+| `notes.has_note(name: string)` | `bool` | Whether `notes` (`Vec[Note]`) contains a note named `name`. | Grows with the length. |
 | `notes.note_of(name: string)` | `Option[NoteValue]` | `Some` with the first value for `name`, or `None()`. | Grows with the length. |
 | `notes.note_text_of(name: string)` | `Option[string]` | `Some` with the text value of the first `NoteText` named `name`, or `None()`. | Grows with the length. |
 | `notes.note_int_of(name: string)` | `Option[i64]` | `Some` with the `i64` value of the first `NoteInt` named `name`, or `None()`. | Grows with the length. |
@@ -40,8 +40,8 @@ Names of fields and cases go into JSON and command lines as they are written in 
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `written_name(name: string, notes: List[Note], of_type: List[Note])` | `string` | `name` as the notes beside it and the notes of its type spell it. A library that writes names calls this, so that it follows the same two notes. |
-| `rename_problem(name: string, notes: List[Note], of_type: List[Note])` | `string` | What is wrong with the two notes, or an empty string. |
+| `written_name(name: string, notes: Vec[Note], of_type: Vec[Note])` | `string` | `name` as the notes beside it and the notes of its type spell it. A library that writes names calls this, so that it follows the same two notes. |
+| `rename_problem(name: string, notes: Vec[Note], of_type: Vec[Note])` | `string` | What is wrong with the two notes, or an empty string. |
 
 ## Types in the compiler
 
@@ -49,16 +49,16 @@ In `std/reflect/core/`, for [macros]({{< relref "/reference/language/macros#goin
 
 ```text
 pub record Place { file: string, line: i64, column: i64 }
-pub record Case[T] { name: string, index: i64, notes: List[Note], at: Place, fields: List[FieldInfo], ... }
-pub record FieldInfo { name: string, index: i64, notes: List[Note], at: Place }
-pub record Field[T, F] { name: string, index: i64, notes: List[Note], at: Place, ... }
+pub record Case[T] { name: string, index: i64, notes: Vec[Note], at: Place, fields: Vec[FieldInfo], ... }
+pub record FieldInfo { name: string, index: i64, notes: Vec[Note], at: Place }
+pub record Field[T, F] { name: string, index: i64, notes: Vec[Note], at: Place, ... }
 ```
 
 Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of type `F` in a `T`, and a `FieldInfo` tells the same about a field without its type. The code for the fields of one case is a `Held[T]`, the code for one field of a new value is a `Made[T]`, and the fields a macro has not opened yet are a `FieldsLeft[T]`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `cases_of[T]()` | `List[Case[T]]` | The cases of `T`, which is a union, a record or a tuple. The last two have one case. In an `impl` for `Function` it can also be a function type. |
+| `cases_of[T]()` | `Vec[Case[T]]` | The cases of `T`, which is a union, a record or a tuple. The last two have one case. In an `impl` for `Function` it can also be a function type. |
 | `case_of[T]()` | `Case[T]` | The only case of `T`, for a record or a tuple. Any other type stops the macro. |
 | `is_record[T]()` | `bool` | Whether `T` is a record, and not a union or a tuple. |
 | `by_case(value: Code[T], arm: fn(Case[T], Held[T]) -> Code[R])` | `Code[R]` | A `match` on `value` with the code `arm` gives for each case. |
@@ -76,7 +76,7 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `items.whole(value: Code[Vec[E]])` | `Code[T]` | The code of a `Vec[E]`, known to be a `T`. |
 | `items.as_items[X]()` | `Option[Items[T, X]]` | The items when their type is `X`, and `None()` when it is not. |
 | `c.fold(start: S, step: fn[F: C](S, Field[T, F]) -> S)` | `S` | What `step` gives for the last field, where each call gets what the one before gave, and the first gets `start`. |
-| `c.map(step: fn[F: C](Field[T, F]) -> R)` | `List[R]` | What `step` gives for each field. |
+| `c.map(step: fn[F: C](Field[T, F]) -> R)` | `Vec[R]` | What `step` gives for each field. |
 | `c.left()` | `FieldsLeft[T]` | All the fields of the case `c`, with none opened. |
 | `c.choose(keep: fn(FieldInfo) -> bool)` | `FieldsLeft[T]` | The fields of the case `c` for which `keep` holds, with none opened. They have `fold` and `map` as `c` does. |
 | `c.field_holds[X](f: FieldInfo)` | `bool` | Whether a value of the field's type can have an `X` in it, or is one. |
@@ -87,7 +87,7 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `piece.as_code[X]()` | `Option[Code[X]]` | The code `piece` when its type is `X`, and `None()` when it is not. It asks about a piece what `as_field` asks about a field. |
 | `f.set(piece: Code[F])` | `Made[T]` | The field `f` with the code for its value. |
 | `held.keep(f: FieldInfo)` | `Made[T]` | The field `f` with the value it has. |
-| `c.make(pieces: List[Made[T]])` | `Code[T]` | A value of the case `c`, with one piece for each field. |
+| `c.make(pieces: Vec[Made[T]])` | `Code[T]` | A value of the case `c`, with one piece for each field. |
 | `c.try_make(step: fn[F: C](Field[T, F]) -> Code[Result[F, E]])` | `Code[Result[T, E]]` | A value of the case `c`, whose fields are made one after the other by the code `step` returns. The first error ends it and is the result. It is in `std/reflect/make/`. |
 | `f.written()`, `c.written()` | `string` | The name of a field or a case as the notes `rename` and `rename_all` spell it. It is in `std/reflect/name/`. |
 | `fail_at(at: Place, message: string)` | `never` | Fails the build with `message` at a place in the source, such as `f.at`. |

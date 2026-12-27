@@ -333,7 +333,7 @@ A few functions tell what a type or a value of any type is, and they work in eve
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `type_name[T]()` | `string` | The name of `T` without its directory. |
-| `type_notes[T]()` | `List[Note]` | The [notes](#notes) of `T`. |
+| `type_notes[T]()` | `Vec[Note]` | The [notes](#notes) of `T`. |
 | `type_holds[A, B]()` | `bool` | Whether a value of `A` can contain a value of `B`, because `A` is `B` or a field of `A` can reach `B` through any field type, type argument or field of an opaque type. A function type holds nothing, since the values a closure captures are not fields. |
 | `value.case_index()` | `i64` | The number of the case that `value` holds, counted from 0. It is 0 for a type that is not a union. |
 | `value.case_number()` | `i64` | The number that `value` is stored as, which costs nothing to read. |
@@ -344,7 +344,7 @@ A few functions tell what a type or a value of any type is, and they work in eve
 
 ### Notes
 
-A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `string`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, `type_notes[T]()` gives those of a type as a `List[Note]` (`std/reflect/`), and a [macro]({{< relref "/reference/language/macros" >}}) reads those of its cases and fields.
+A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `string`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, `type_notes[T]()` gives those of a type as a `Vec[Note]` (`std/reflect/`), and a [macro]({{< relref "/reference/language/macros" >}}) reads those of its cases and fields.
 
 `#[derive(...)]` before a record or a union [gives it traits](#deriving-traits). It is not a note, so reflection does not list it.
 
