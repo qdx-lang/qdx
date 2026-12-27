@@ -342,6 +342,7 @@ record UniqueFacts {
   unique_param_fields: OrderedMap@std/collections/ordered_map[string, Vec[FieldOwner]],
   fresh_ret: OrderedMap@std/collections/ordered_map[string, bool],
   fresh_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
+  fresh_cases: OrderedMap@std/collections/ordered_map[string, Option[Vec[CaseSlots]]],
   changed: bool,
   callers: OrderedMap@std/collections/ordered_map[string, Vec[string]],
   dirty: OrderedMap@std/collections/ordered_map[string, bool],
@@ -394,11 +395,6 @@ fn with_ownership(self: OrderedMap@std/collections/ordered_map[string, bool], na
   if owned or self.contains(name) { self.with_entry(name, owned) } else { self }
 }
 
-fn with_cases(self: OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]], name: string, cases: Vec[CaseSlots])
-  -> OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]] {
-  if not cases.is_empty() or self.contains(name) { self.with_entry(name, cases) } else { self }
-}
-
 fn with_field_owner(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], name: string, fields: FieldOwner)
   -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
   if not fields.fo_is_none() or self.contains(name) { self.with_entry(name, fields) } else { self }
@@ -410,13 +406,6 @@ fn drop_names_owned(self: OrderedMap@std/collections/ordered_map[string, bool], 
 
 fn count_var_in_placed(self: Vec[PlacedAtom@compiler/ir/tree], name: string) -> i64 {
   self.fold(0, |count, f| if f.value.mentions@compiler/ir/tree(name) { count + 1 } else { count })
-}
-
-#[derive(Equal)]
-record CaseSlots {
-  form: BlockForm@compiler/check/checked,
-  case_index: i64,
-  slots: Vec[bool]
 }
 
 fn place_slot_fresh(all_fields: Vec[PlacedAtom@compiler/ir/tree], slot: i64, owned: OrderedMap@std/collections/ordered_map[string, bool],
@@ -484,63 +473,6 @@ fn bind_slot_fields(self: OrderedMap@std/collections/ordered_map[string, FieldOw
   owned
 }
 
-fn find_case_slots(self: Vec[CaseSlots], ci: i64, form: BlockForm@compiler/check/checked) -> Option[Vec[bool]] {
-  self.first_where(|c| c.case_index == ci and c.form == form).map(|c| c.slots)
-}
-
-fn merge_one_case(self: Vec[CaseSlots], item: CaseSlots) -> Vec[CaseSlots] {
-  let mut at = 0;
-  while at < self.len() and not (self.at(at).case_index == item.case_index and self.at(at).form == item.form) { at = at + 1; }
-  if at == self.len() { self.push(item) }
-  else {
-    let mut merged = self.at(at);
-    merged.slots = merged.slots.both_true@compiler/ir/tree(item.slots);
-    self.with_at(at, merged)
-  }
-}
-
-fn merge_cases(a: Vec[CaseSlots], b: Vec[CaseSlots]) -> Vec[CaseSlots] { b.fold(a, |a, item| a.merge_one_case(item)) }
-
-fn arm_case_owned(base: OrderedMap@std/collections/ordered_map[string, bool], arm: IrArm@compiler/ir/tree, cs: Vec[CaseSlots]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  let known = if arm.cases.len() == 1 { cs.find_case_slots(arm.cases.at(0).case_index, arm.cases.at(0).form) } else { None() };
-  match known {
-    Some(flags) => base.bind_fresh_fields(arm.cases.at(0).binders, flags),
-    None() => base.drop_names_owned(arm.bound_names())
-  }
-}
-
-fn drop_atom_cases(self: OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]], a: Atom@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]] {
-  match a.kind {
-    AVar(name) => if self.contains(name) { self.with_entry(name, empty_vec()) } else { self },
-    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
-  }
-}
-
-fn drop_atoms_cases(self: OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]], args: Vec[Atom@compiler/ir/tree]) -> OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]] {
-  args.fold(self, |owned, a| owned.drop_atom_cases(a))
-}
-
-fn drop_placed_cases(self: OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]], fields: Vec[PlacedAtom@compiler/ir/tree]) -> OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]] {
-  fields.fold(self, |owned, f| owned.drop_atom_cases(f.value))
-}
-
-fn drop_names_cases(self: OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]], names: Vec[string]) -> OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]] {
-  names.fold(self, |owned, name| owned.with_cases(name, empty_vec()))
-}
-
-fn switch_cases_for(scrutinee: Atom@compiler/ir/tree, owned_cases: OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]],
-  after: After, outer_read: List[After]) -> Vec[CaseSlots] {
-  match scrutinee.kind {
-    AVar(name) => match owned_cases.value_of(name) {
-      None() => empty_vec(),
-      Some(cs) =>
-        if outer_read.read_later(name) or after.reads(name) { empty_vec() }
-        else { cs }
-    },
-    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => empty_vec()
-  }
-}
-
 fn intersect_owned(a: OrderedMap@std/collections/ordered_map[string, bool], b: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   a.entries().intersect_entries(b)
 }
@@ -550,22 +482,12 @@ self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if e.value 
 }
 
 fn collect_after_reads(outer: List[After], owned: OrderedMap@std/collections/ordered_map[string, bool],
-  owned_cases: OrderedMap@std/collections/ordered_map[string, Vec[CaseSlots]], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
+  owned_cases: OrderedMap@std/collections/ordered_map[string, KnownCases], owned_fields: OrderedMap@std/collections/ordered_map[string, FieldOwner],
   after: After) -> List[After] {
   if not after.is_nothing() and (not owned.is_empty() or not owned_cases.is_empty() or not owned_fields.is_empty()) { Cons(head: after, tail: outer) } else { outer }
 }
 
 fn read_later(self: List[After], name: string) -> bool { self.any(|after| after.reads(name)) }
-
-fn bind_fresh_fields(self: OrderedMap@std/collections/ordered_map[string, bool], names: Vec[string], flags: Vec[bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  let mut owned = self;
-  let mut at = 0;
-  for name in names {
-    owned = owned.with_ownership(name, flags.flag_at@compiler/ir/tree(at));
-    at = at + 1;
-  }
-  owned
-}
 
 fn params_owned(params: Vec[string], flags: Vec[bool], acc: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   let mut owned = acc;
