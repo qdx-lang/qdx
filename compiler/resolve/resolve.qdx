@@ -279,7 +279,7 @@ impl Resolves for Expr@compiler/source {
     self.with_kind(match self.kind {
       EVar(name) => EVar(name: r.resolve_variable(at, name, bound)),
       EMut(name) => EMut(name: r.resolve_variable(at, name, bound)),
-      EFnRef(name, type_args) => EFnRef(name: r.resolve_variable(at, name, bound), type_args: r.types.resolve_type_args(at, type_args)),
+      EFnRef(name, type_args) => EFnRef(name: r.resolve_variable(at, name, bound), type_args: r.types.resolve_type_args(at, &type_args)),
       EBinary(op, left, right) => EBinary(op: r.resolve_op(at, op), left: left.resolve_by(r, bound), right: right.resolve_by(r, bound)),
       ECall(name, type_args, args, dotted, lookup) => {
         let is_local = lookup.calls_local(dotted, name, bound);
@@ -290,7 +290,7 @@ impl Resolves for Expr@compiler/source {
             Some(index) => args.args_with_names(index)
           }
         };
-        ECall(name: called, type_args: r.types.resolve_type_args(at, type_args), args: given.resolve_by(r, bound), dotted: dotted,
+        ECall(name: called, type_args: r.types.resolve_type_args(at, &type_args), args: given.resolve_by(r, bound), dotted: dotted,
           lookup: if dotted and lookup == ByName() { ByType() } else { lookup })
       },
       EClosure(types, params, body, _) => {
@@ -298,7 +298,7 @@ impl Resolves for Expr@compiler/source {
         EClosure(types: r.types.resolve_closure_types(at, types), params: params, body: resolved_body, captures: resolved_body.captures_of(params, bound))
       },
       EMake(name, type_args, inits) =>
-        EMake(name: r.resolve_name(at, name), type_args: r.types.resolve_type_args(at, type_args), inits: inits.resolve_by(r, bound)),
+        EMake(name: r.resolve_name(at, name), type_args: r.types.resolve_type_args(at, &type_args), inits: inits.resolve_by(r, bound)),
       EList(items, empty, item) => EList(items: items.resolve_by(r, bound), empty: r.resolve_name(at, empty), item: r.resolve_name(at, item)),
       EFor(items, body, reads, empty, item) => {
         let inside = walked_names@compiler/source() ++ bound;
@@ -401,32 +401,32 @@ fn resolve_consts(self: Resolver, consts: &[ConstDecl@compiler/source]) -> Vec[C
 
 fn use_private_type(self: Resolver, owner_module: string, t: Ty@compiler/source) -> string {
   match t {
-    TRecord(name, args) | TUnion(name, args) => self.find_private(owner_module, name, args),
-    TFn(params, ret, _) | TPolyFn(_, _, params, ret, _) => self.private_in_types(owner_module, Cons(head: ret, tail: params)),
-    TVec(elem) => self.private_in_types(owner_module, [elem]),
-    TTuple(items) => self.private_in_types(owner_module, items),
+    TRecord(name, args) | TUnion(name, args) => self.find_private(owner_module, name, &args),
+    TFn(params, ret, _) | TPolyFn(_, _, params, ret, _) => self.private_in_types(owner_module, &([ret].to_vec() ++ params)),
+    TVec(elem) => self.private_in_types(owner_module, &[elem].to_vec()),
+    TTuple(items) => self.private_in_types(owner_module, &items),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TSimd(_) => ""
   }
 }
 
-fn find_private(self: Resolver, owner_module: string, name: string, args: List[Ty@compiler/source]) -> string {
+fn find_private(self: Resolver, owner_module: string, name: string, args: &[Ty@compiler/source]) -> string {
   match self.find_place(name, owner_module) {
     Some(value) => if value.public { self.private_in_types(owner_module, args) } else { name },
     None() => self.private_in_types(owner_module, args)
   }
 }
 
-fn private_in_types(self: Resolver, owner_module: string, types: List[Ty@compiler/source]) -> string {
+fn private_in_types(self: Resolver, owner_module: string, types: &[Ty@compiler/source]) -> string {
   match types {
-    Nil() => "",
-    Cons(head, tail) => {
+    [] => "",
+    [head, ..tail] => {
       let here = self.use_private_type(owner_module, head);
       if here.len() > 0 { here } else { self.private_in_types(owner_module, tail) }
     }
   }
 }
 
-fn no_private_types(self: Resolver, at: Pos@compiler/source, owner: string, types: List[Ty@compiler/source]) -> i64 {
+fn no_private_types(self: Resolver, at: Pos@compiler/source, owner: string, types: &[Ty@compiler/source]) -> i64 {
   let used = self.private_in_types(at.file.module_of@compiler/source(), types);
   if used.len() == 0 { 0 }
   else {
@@ -437,35 +437,32 @@ fn no_private_types(self: Resolver, at: Pos@compiler/source, owner: string, type
 
 fn check_public_funcs(self: Resolver, prog: Program@compiler/source, funcs: &[Func@compiler/source]) -> i64 {
   for f in funcs {
-    if prog.is_public(f.name) { self.no_private_types(f.at, f.name, Cons(head: f.ret, tail: f.params.param_types@compiler/source())); }
+    if prog.is_public(f.name) { self.no_private_types(f.at, f.name, &([f.ret].to_vec() ++ f.params.param_types@compiler/source())); }
   }
   0
 }
 
 fn check_public_records(self: Resolver, prog: Program@compiler/source, records: &[RecordDecl@compiler/source]) -> i64 {
   for r in records {
-    if prog.is_public(r.name) and not r.hidden.opaque { self.no_private_types(r.at, r.name, r.fields.param_types@compiler/source()); }
+    if prog.is_public(r.name) and not r.hidden.opaque { self.no_private_types(r.at, r.name, &r.fields.param_types@compiler/source()); }
   }
   0
 }
 
-fn case_field_types(self: List[CaseDecl@compiler/source]) -> List[Ty@compiler/source] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => head.fields.param_types@compiler/source() ++ tail.case_field_types()
-  }
+fn case_field_types(self: List[CaseDecl@compiler/source]) -> Vec[Ty@compiler/source] {
+  self.fold(empty_vec(), |types, c| c.fields.fold(types, |all, p| all.push(p.type)))
 }
 
 fn check_public_unions(self: Resolver, prog: Program@compiler/source, unions: &[UnionDecl@compiler/source]) -> i64 {
   for u in unions {
-    if prog.is_public(u.name) and not u.hidden.opaque { self.no_private_types(u.at, u.name, u.cases.case_field_types()); }
+    if prog.is_public(u.name) and not u.hidden.opaque { self.no_private_types(u.at, u.name, &u.cases.case_field_types()); }
   }
   0
 }
 
 fn check_public_ambients(self: Resolver, prog: Program@compiler/source, ambients: &[AmbientDecl@compiler/source]) -> i64 {
   for a in ambients {
-    if prog.is_public(a.name) { self.no_private_types(a.at, a.name, [a.type]); }
+    if prog.is_public(a.name) { self.no_private_types(a.at, a.name, &[a.type].to_vec()); }
   }
   0
 }
@@ -473,7 +470,7 @@ fn check_public_ambients(self: Resolver, prog: Program@compiler/source, ambients
 fn check_public_consts(self: Resolver, prog: Program@compiler/source, consts: &[ConstDecl@compiler/source]) -> i64 {
   for c in consts {
     match c.type {
-      Some(written) => if prog.is_public(c.name) { self.no_private_types(c.at, c.name, [written]) } else { 0 },
+      Some(written) => if prog.is_public(c.name) { self.no_private_types(c.at, c.name, &[written].to_vec()) } else { 0 },
       None() => 0
     };
   }
@@ -558,16 +555,13 @@ test program_suggestions_indexes_unique_public_items {
     and sug.value_of("secret") == None()
 }
 
-fn trait_func_types(self: List[TraitFunc@compiler/source]) -> List[Ty@compiler/source] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => Cons(head: head.ret, tail: head.params.param_types@compiler/source()) ++ tail.trait_func_types()
-  }
+fn trait_func_types(self: List[TraitFunc@compiler/source]) -> Vec[Ty@compiler/source] {
+  self.fold(empty_vec(), |types, f| f.params.fold(types.push(f.ret), |all, p| all.push(p.type)))
 }
 
 fn check_public_traits(self: Resolver, prog: Program@compiler/source, traits: &[TraitDecl@compiler/source]) -> i64 {
   for t in traits {
-    if prog.is_public(t.name) { self.no_private_types(t.at, t.name, t.funcs.trait_func_types()); }
+    if prog.is_public(t.name) { self.no_private_types(t.at, t.name, &t.funcs.trait_func_types()); }
   }
   0
 }
@@ -622,7 +616,7 @@ fn view_records(self: Resolver, records: &[RecordDecl@compiler/source]) -> Vec[R
     let here = self.in_module(r.at.file.module_of@compiler/source());
     let mut updated = r;
     updated.fields = here.resolve_fields_notes(&r.fields);
-    updated.hidden = self.resolve_view(r.hidden, TRecord(name: r.name, args: []));
+    updated.hidden = self.resolve_view(r.hidden, TRecord(name: r.name, args: empty_vec()));
     updated.notes = here.resolve_notes(r.notes);
     updated
   })
@@ -633,7 +627,7 @@ fn view_unions(self: Resolver, unions: &[UnionDecl@compiler/source]) -> Vec[Unio
     let here = self.in_module(u.at.file.module_of@compiler/source());
     let mut updated = u;
     updated.cases = here.resolve_cases_notes(u.cases);
-    updated.hidden = self.resolve_view(u.hidden, TUnion(name: u.name, args: []));
+    updated.hidden = self.resolve_view(u.hidden, TUnion(name: u.name, args: empty_vec()));
     updated.notes = here.resolve_notes(u.notes);
     updated
   })

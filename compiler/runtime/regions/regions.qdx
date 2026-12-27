@@ -79,7 +79,7 @@ pub fn closure_fresh() -> Code@compiler/x86[Destination@compiler/destination] {
     .seq(add_r11_rcx@compiler/x86().seq(mov_rax_rdx@compiler/x86()))
 }
 
-pub fn closure_scan_routine(self: Shapes@compiler/check/checked, captures: List[Ty@compiler/source]) -> Code@compiler/x86[Destination@compiler/destination] {
+pub fn closure_scan_routine(self: Shapes@compiler/check/checked, captures: &[Ty@compiler/source]) -> Code@compiler/x86[Destination@compiler/destination] {
   let layout = self.closure_block_layout(captures);
   push_rdx@compiler/x86().seq4(self.scan_layout_fields(layout.fields)
     .seq(mov_eax_imm32@compiler/x86(layout.size)), pop_rdx@compiler/x86(), ret@compiler/x86())
@@ -120,7 +120,7 @@ pub fn block_size_in_rcx(self: Shapes@compiler/check/checked, t: Ty@compiler/sou
     TPointer() => panic("a pointer reached a region copy"),
     TTraits(_) => panic("a set of traits reached a region copy"),
     TRecord(name, args) => mov_ecx_imm32@compiler/x86(self.record_block_layout(name, args).size),
-    TTuple(items) => mov_ecx_imm32@compiler/x86(self.tuple_block_layout(items).size),
+    TTuple(items) => mov_ecx_imm32@compiler/x86(self.tuple_block_layout(&items).size),
     TParam(_) => panic("a type parameter reached a region copy"),
     TFn(..) | TPolyFn(..) => panic("a function reached a region copy"),
     TSimd(_) => panic("a simd vector reached a region copy"),
@@ -165,7 +165,7 @@ fn blocks_of(self: Shapes@compiler/check/checked, t: Ty@compiler/source) -> List
   }
 }
 
-fn block_cases(self: Shapes@compiler/check/checked, name: string, args: List[Ty@compiler/source]) -> List[BlockCase] {
+fn block_cases(self: Shapes@compiler/check/checked, name: string, args: Vec[Ty@compiler/source]) -> List[BlockCase] {
   self.block_cases_from(self.cases_of(name, args), 0, self.numbering_of(name, args))
 }
 
@@ -212,7 +212,7 @@ pub fn scan_body(self: Shapes@compiler/check/checked, t: Ty@compiler/source) -> 
         .seq(mov_eax_imm32@compiler/x86(layout.size))
     },
     TTuple(items) => {
-      let layout = self.tuple_block_layout(items);
+      let layout = self.tuple_block_layout(&items);
       self.scan_layout_fields(layout.fields)
         .seq(mov_eax_imm32@compiler/x86(layout.size))
     },
@@ -277,11 +277,11 @@ pub fn evacuate_routine() -> Code@compiler/x86[Destination@compiler/destination]
   setup.seq5(root, scan, move_down, clear_rest)
 }
 
-pub fn with_type(self: List[Ty@compiler/source], t: Ty@compiler/source) -> List[Ty@compiler/source] {
-  if self.contains(t) { self } else { Cons(head: t, tail: self) }
+pub fn with_type(self: Vec[Ty@compiler/source], t: Ty@compiler/source) -> Vec[Ty@compiler/source] {
+  if self.contains(t) { self } else { self.push(t) }
 }
 
-pub fn types_to_copy(self: Code@compiler/x86[Destination@compiler/destination], acc: List[Ty@compiler/source]) -> List[Ty@compiler/source] {
+pub fn types_to_copy(self: Code@compiler/x86[Destination@compiler/destination], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
   match self {
     CSeq(_, first, second) => second.types_to_copy(first.types_to_copy(acc)),
     CCall(to) | CRip(_, to) | CRel64(to) | CAddress(to) => to.with_type_to_copy(acc),
@@ -291,7 +291,7 @@ pub fn types_to_copy(self: Code@compiler/x86[Destination@compiler/destination], 
   }
 }
 
-pub fn with_type_to_copy(self: Destination@compiler/destination, acc: List[Ty@compiler/source]) -> List[Ty@compiler/source] {
+pub fn with_type_to_copy(self: Destination@compiler/destination, acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
   match self {
     ToCopy(type) => acc.with_type(type),
     ToEntry() | ToAlloc() | ToNewBytes() | ToRuntimeError() | ToFunction(_)
@@ -301,36 +301,39 @@ pub fn with_type_to_copy(self: Destination@compiler/destination, acc: List[Ty@co
   }
 }
 
-pub fn types_to_copy_in(self: List[CodePart@compiler/destination], acc: List[Ty@compiler/source]) -> List[Ty@compiler/source] {
+pub fn types_to_copy_in(self: List[CodePart@compiler/destination], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
   self.fold(acc, |acc, item| item.body.types_to_copy(acc))
 }
 
-pub fn field_types_to_copy(self: Shapes@compiler/check/checked, fields: &[Param@compiler/source], acc: List[Ty@compiler/source]) -> List[Ty@compiler/source] {
-  fields.fold(acc, |acc, p| if self.moves_blocks@compiler/places(p.type) { Cons(head: p.type, tail: acc) } else { acc })
+pub fn field_types_to_copy(self: Shapes@compiler/check/checked, fields: &[Param@compiler/source], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
+  fields.fold(acc, |acc, p| if self.moves_blocks@compiler/places(p.type) { acc.push(p.type) } else { acc })
 }
 
-pub fn shape_types_to_copy(self: Shapes@compiler/check/checked, shape: List[Vec[Param@compiler/source]], acc: List[Ty@compiler/source]) -> List[Ty@compiler/source] {
+pub fn shape_types_to_copy(self: Shapes@compiler/check/checked, shape: List[Vec[Param@compiler/source]], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
   shape.fold(acc, |acc, items| self.field_types_to_copy(&items, acc))
 }
 
-pub fn copy_types(self: Shapes@compiler/check/checked, pending: List[Ty@compiler/source],
-  seen: Map[string, bool], done: List[Ty@compiler/source]) -> List[Ty@compiler/source] {
-  match pending {
-    Nil() => done,
-    Cons(head, tail) => {
-      let label = head.type_name();
-      if seen.contains(label) { self.copy_types(tail, seen, done) } else {
-        self.copy_types(self.shape_types_to_copy(self.shape_of(head), tail),
-          seen.with_entry(label, true), Cons(head: head, tail: done))
-      }
+pub fn copy_types(self: Shapes@compiler/check/checked, wanted: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
+  let mut pending = wanted;
+  let mut seen: Map[string, bool] = empty_map();
+  let mut done: Vec[Ty@compiler/source] = empty_vec();
+  while not pending.is_empty() {
+    let t = pending.at(pending.len() - 1);
+    let label = t.type_name();
+    pending = pending.without_last();
+    if not seen.contains(label) {
+      pending = self.shape_types_to_copy(self.shape_of(t), pending);
+      seen = seen.with_entry(label, true);
+      done = done.push(t);
     }
   }
+  done.reverse()
 }
 
-pub fn routine_parts(self: Shapes@compiler/check/checked, types: List[Ty@compiler/source], later: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
+pub fn routine_parts(self: Shapes@compiler/check/checked, types: &[Ty@compiler/source], later: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
   match types {
-    Nil() => later,
-    Cons(head, tail) => Cons(head: CodePart(to: ToCopy(type: head), body: self.copy_routine(head)),
+    [] => later,
+    [head, ..tail] => Cons(head: CodePart(to: ToCopy(type: head), body: self.copy_routine(head)),
       tail: if head.is_fn_copy() { self.routine_parts(tail, later) } else {
         Cons(head: CodePart(to: ToScan(type: head), body: self.scan_routine(head)),
           tail: self.routine_parts(tail, later))
@@ -339,12 +342,9 @@ pub fn routine_parts(self: Shapes@compiler/check/checked, types: List[Ty@compile
 }
 
 pub fn region_parts(self: Shapes@compiler/check/checked, funcs: List[CodePart@compiler/destination]) -> List[CodePart@compiler/destination] {
-  let copied = self.copy_types(funcs.types_to_copy_in([]), empty_map(), []);
-  match copied {
-    Nil() => funcs,
-    Cons(..) => Cons(head: CodePart(to: ToEvacuate(), body: evacuate_routine()),
-      tail: self.routine_parts(copied, funcs))
-  }
+  let copied = self.copy_types(funcs.types_to_copy_in(empty_vec()));
+  if copied.is_empty() { funcs }
+  else { Cons(head: CodePart(to: ToEvacuate(), body: evacuate_routine()), tail: self.routine_parts(&copied, funcs)) }
 }
 
 pub fn case_fields(self: List[CaseDecl@compiler/source]) -> List[Vec[Param@compiler/source]] { self.map(|c| c.fields) }
@@ -375,13 +375,13 @@ pub fn scan_vec_body(self: Shapes@compiler/check/checked, elem: Ty@compiler/sour
   }
 }
 
-pub fn tuple_shape_params(items: List[Ty@compiler/source]) -> Vec[Param@compiler/source] { items.to_vec().map(|t| plain_param@compiler/source("", t)) }
+pub fn tuple_shape_params(items: &[Ty@compiler/source]) -> Vec[Param@compiler/source] { items.to_vec().map(|t| plain_param@compiler/source("", t)) }
 
 pub fn shape_of(self: Shapes@compiler/check/checked, t: Ty@compiler/source) -> List[Vec[Param@compiler/source]] {
   match t {
     TParam(_) => panic("a type parameter reached a region shape"),
     TRecord(name, args) => [self.fields_of(name, args)],
-    TTuple(items) => [tuple_shape_params(items)],
+    TTuple(items) => [tuple_shape_params(&items)],
     TUnion(name, args) => self.cases_of(name, args).case_fields(),
     TVec(elem) => [[plain_param@compiler/source("", elem)].to_vec()],
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TSimd(_) => []

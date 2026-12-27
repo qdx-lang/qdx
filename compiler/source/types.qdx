@@ -330,66 +330,46 @@ pub fn type_name(self: Ty) -> string {
     TTraits(traits) => trait_set_text(&traits),
     TRecord(name, args) | TUnion(name, args) => if name == slice_type { "&" } else { name } ++ args.type_args_text(),
     TParam(name) => name.shown_param(),
-    TFn(params, ret, modes) => "fn(" ++ params.param_type_names(&modes, 0).join(", ") ++ ") -> " ++ ret.type_name(),
+    TFn(params, ret, modes) => "fn(" ++ params.param_type_names(&modes).join(", ") ++ ") -> " ++ ret.type_name(),
     TPolyFn(type_params, constraints, params, ret, modes) =>
       "fn[" ++ type_params.poly_param_texts(&constraints).join(", ") ++ "]("
-        ++ params.param_type_names(&modes, 0).join(", ") ++ ") -> " ++ ret.type_name(),
+        ++ params.param_type_names(&modes).join(", ") ++ ") -> " ++ ret.type_name(),
     TVec(elem) => "Vec[" ++ elem.type_name() ++ "]",
     TSimd(elem) => elem.lane_kind_name(),
-    TTuple(items) => match items {
-      Nil() => "()",
-      Cons(only, rest) => match rest {
-        Nil() => "(" ++ only.type_name() ++ ",)",
-        Cons(..) => "(" ++ items.reverse_type_names([]).reverse().join(", ") ++ ")"
-      }
-    }
+    TTuple(items) => if items.len() == 1 { "(" ++ items.at(0).type_name() ++ ",)" } else { "(" ++ items.map(|t| t.type_name()).join(", ") ++ ")" }
   }
 }
 
 test type_name_shows_a_slice_as_it_is_written {
-  TRecord(name: slice_type, args: [t_i64()]).type_name() == "&[i64]"
+  TRecord(name: slice_type, args: [t_i64()].to_vec()).type_name() == "&[i64]"
 }
 
-fn type_args_text(self: List[Ty]) -> string {
-  match self {
-    Nil() => "",
-    Cons(..) => "[" ++ self.reverse_type_names([]).reverse().join(", ") ++ "]"
-  }
+fn type_args_text(self: Vec[Ty]) -> string {
+  if self.is_empty() { "" } else { "[" ++ self.map(|t| t.type_name()).join(", ") ++ "]" }
 }
 
 pub const mut_mark: string = "&mut "
 
-fn param_type_names(self: List[Ty], modes: &[ParamMode], index: i64) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let mark = if modes.mode_at(index) == ModeMut() { mut_mark } else { "" };
-      Cons(head: mark ++ head.type_name(), tail: tail.param_type_names(modes, index + 1))
-    }
-  }
+fn param_type_names(self: Vec[Ty], modes: &[ParamMode]) -> Vec[string] {
+  self.fold(empty_vec(), |names, t| names.push((if modes.mode_at(names.len()) == ModeMut() { mut_mark } else { "" }) ++ t.type_name()))
 }
 test param_type_names_marks_each_mut_parameter {
-  [t_i64(), TBool()].param_type_names(&[ModeValue(), ModeMut()].to_vec(), 0) == ["i64", "&mut bool"]
-    and [t_i64()].param_type_names(&empty_vec(), 0) == ["i64"]
+  [t_i64(), TBool()].to_vec().param_type_names(&[ModeValue(), ModeMut()].to_vec()) == ["i64", "&mut bool"].to_vec()
+    and [t_i64()].to_vec().param_type_names(&empty_vec()) == ["i64"].to_vec()
 }
 
-fn reverse_type_names(self: List[Ty], done: List[string]) -> List[string] { self.fold(done, |done, t| Cons(head: t.type_name(), tail: done)) }
-
-pub fn instance_label(self: string, args: List[Ty]) -> string {
-  match args {
-    Nil() => self,
-    Cons(..) => self ++ args.type_args_text()
-  }
+pub fn instance_label(self: string, args: Vec[Ty]) -> string {
+  self ++ args.type_args_text()
 }
 
-pub fn bindings_of(self: List[string], args: List[Ty]) -> Map[string, Ty] {
-  match self {
-    Nil() => empty_map(),
-    Cons(head, tail) => match args {
-      Nil() => empty_map(),
-      Cons(arg, later) => tail.bindings_of(later).with_entry(head, arg)
-    }
+pub fn bindings_of(self: List[string], args: Vec[Ty]) -> Map[string, Ty] {
+  let mut bindings: Map[string, Ty] = empty_map();
+  let mut i = 0;
+  for name in self {
+    if i < args.len() { bindings = bindings.with_first_entry(name, args.at(i)); }
+    i = i + 1;
   }
+  bindings
 }
 
 pub fn substitute(self: Ty, bindings: Map[string, Ty]) -> Ty {
@@ -416,10 +396,10 @@ pub fn substitute(self: Ty, bindings: Map[string, Ty]) -> Ty {
 test substitute_replaces_type_parameters_recursively {
   let empty: Map[string, Ty] = empty_map();
   let bindings = empty.with_entry("T", t_i64());
-  TUnion(name: "List", args: [TParam(name: "T")]).substitute(bindings).type_name() == "List[i64]"
+  TUnion(name: "List", args: [TParam(name: "T")].to_vec()).substitute(bindings).type_name() == "List[i64]"
 }
 
-pub fn substitute_all(self: List[Ty], bindings: Map[string, Ty]) -> List[Ty] { self.map(|t| t.substitute(bindings)) }
+pub fn substitute_all(self: Vec[Ty], bindings: Map[string, Ty]) -> Vec[Ty] { self.map(|t| t.substitute(bindings)) }
 
 pub fn substitute_fields(self: &[Param], bindings: Map[string, Ty]) -> Vec[Param] {
   self.map(|p| { let mut updated = p; updated.type = p.type.substitute(bindings); updated })
@@ -438,7 +418,7 @@ pub fn shown_trait(self: TypeConstraint) -> string {
   else { self.trait ++ (if self.args.all(|a| a == TParam(name: self.param)) { "" } else { self.args.type_args_text() }) }
 }
 test shown_trait_leaves_out_arguments_that_are_the_type_itself {
-  let on: fn(Ty) -> TypeConstraint = |arg| TypeConstraint(param: "T", trait: "Add", args: [arg]);
+  let on: fn(Ty) -> TypeConstraint = |arg| TypeConstraint(param: "T", trait: "Add", args: [arg].to_vec());
   on(TParam(name: "T")).shown_trait() == "Add" and on(t_i64()).shown_trait() == "Add[i64]"
 }
 
@@ -459,9 +439,9 @@ pub fn substitute_cases(self: List[CaseDecl], bindings: Map[string, Ty]) -> List
 }
 test substitute_cases_replaces_case_field_types {
   let at = Pos(file: "a.qdx", line: 1, col: 1);
-  let bindings = ["T"].bindings_of([t_i64()]);
+  let bindings = ["T"].bindings_of([t_i64()].to_vec());
   let c = CaseDecl(at: at, name: "some", fields: [plain_param("v", TParam(name: "T"))].to_vec(), notes: []);
   let sub = [c].substitute_cases(bindings);
   sub == [CaseDecl(at: at, name: "some", fields: [plain_param("v", t_i64())].to_vec(), notes: [])]
-    and "f".instance_label([]) == "f" and "f".instance_label([t_i64()]) == "f[i64]"
+    and "f".instance_label(empty_vec()) == "f" and "f".instance_label([t_i64()].to_vec()) == "f[i64]"
 }
