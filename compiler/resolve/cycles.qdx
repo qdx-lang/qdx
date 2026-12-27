@@ -79,7 +79,7 @@ impl Uses for ExprKind@compiler/source {}
 
 impl Uses for Init@compiler/source {}
 
-impl[T: Uses] Uses for List[T] {}
+impl[T: Uses] Uses for Vec[T] {}
 
 impl Uses for Expr@compiler/source {
   fn uses_in(self: Expr@compiler/source, bound: List[string], w: Walk) -> Walk {
@@ -123,19 +123,22 @@ fn uses_in_annotation(self: Walk, at: Pos@compiler/source, annotation: Option[Ty
 
 impl Uses for Block@compiler/source {
   fn uses_in(self: Block@compiler/source, bound: List[string], w: Walk) -> Walk {
-    match self.stmts {
-      Nil() => self.result.uses_in(bound, w),
-      Cons(head, tail) => {
-        let rest = { let mut updated = self; updated.stmts = tail; updated };
-        match head {
-          SLet(at, name, annotation, value) | SLetMut(at, name, annotation, value) =>
-            rest.uses_in(Cons(head: name, tail: bound), value.uses_in(bound, w.uses_in_annotation(at, annotation))),
-          SLetTuple(at, pat, annotation, value) =>
-            rest.uses_in(bound.bind_names@compiler/source(&pat.let_pattern_names()), value.uses_in(bound, w.uses_in_annotation(at, annotation))),
-          SExpr(value) | SBlock(value) => rest.uses_in(bound, value.uses_in(bound, w))
-        }
+    let mut names = bound;
+    let mut found = w;
+    for s in self.stmts {
+      match s {
+        SLet(at, name, annotation, value) | SLetMut(at, name, annotation, value) => {
+          found = value.uses_in(names, found.uses_in_annotation(at, annotation));
+          names = Cons(head: name, tail: names);
+        },
+        SLetTuple(at, pat, annotation, value) => {
+          found = value.uses_in(names, found.uses_in_annotation(at, annotation));
+          names = names.bind_names@compiler/source(&pat.let_pattern_names());
+        },
+        SExpr(value) | SBlock(value) => { found = value.uses_in(names, found); }
       }
     }
+    self.result.uses_in(names, found)
   }
 }
 
@@ -184,24 +187,21 @@ fn uses_in_consts(self: Walk, consts: &[ConstDecl@compiler/source]) -> Walk {
   consts.fold(self, |w, c| c.value.uses_in([], w.walk_from(c.at).uses_in_annotation(c.at, c.type)))
 }
 
-fn uses_in_notes(self: Walk, notes: List[NoteDecl@compiler/source]) -> Walk {
-  match notes {
-    Nil() => self,
-    Cons(head, tail) => match head.kind {
-      NkExpr(value) => value.uses_in([], self).uses_in_notes(tail),
-      NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => self.uses_in_notes(tail)
-    }
-  }
+fn uses_in_notes(self: Walk, notes: &[NoteDecl@compiler/source]) -> Walk {
+  notes.fold(self, |w, n| match n.kind {
+    NkExpr(value) => value.uses_in([], w),
+    NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => w
+  })
 }
 
 fn uses_in_field_notes(self: Walk, fields: &[Param@compiler/source]) -> Walk {
-  fields.fold(self, |w, f| w.uses_in_notes(f.notes))
+  fields.fold(self, |w, f| w.uses_in_notes(&f.notes))
 }
 
 fn uses_in_records(self: Walk, records: &[RecordDecl@compiler/source]) -> Walk {
   records.fold(self, |w, r| w.walk_from(r.at)
     .uses_in_types(r.at, &r.fields.param_types@compiler/source())
-    .uses_in_notes(r.notes)
+    .uses_in_notes(&r.notes)
     .uses_in_field_notes(&r.fields))
 }
 
@@ -209,14 +209,14 @@ fn uses_in_cases(self: Walk, cases: List[CaseDecl@compiler/source]) -> Walk {
   match cases {
     Nil() => self,
     Cons(head, tail) => self.uses_in_types(head.at, &head.fields.param_types@compiler/source())
-      .uses_in_notes(head.notes)
+      .uses_in_notes(&head.notes)
       .uses_in_field_notes(&head.fields)
       .uses_in_cases(tail)
   }
 }
 
 fn uses_in_unions(self: Walk, unions: &[UnionDecl@compiler/source]) -> Walk {
-  unions.fold(self, |w, u| w.walk_from(u.at).uses_in_notes(u.notes).uses_in_cases(u.cases))
+  unions.fold(self, |w, u| w.walk_from(u.at).uses_in_notes(&u.notes).uses_in_cases(u.cases))
 }
 
 fn in_key_order(self: Map[string, Use], later: List[Use]) -> List[Use] {

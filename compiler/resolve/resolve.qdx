@@ -271,7 +271,7 @@ impl Resolves for ExprKind@compiler/source {}
 
 impl Resolves for Init@compiler/source {}
 
-impl[T: Resolves] Resolves for List[T] {}
+impl[T: Resolves] Resolves for Vec[T] {}
 
 impl Resolves for Expr@compiler/source {
   fn resolve_by(self: Expr@compiler/source, r: Resolver, bound: List[string]) -> Expr@compiler/source {
@@ -327,7 +327,7 @@ impl Resolves for Arm@compiler/source {
 
 impl Resolves for Block@compiler/source {
   fn resolve_by(self: Block@compiler/source, r: Resolver, bound: List[string]) -> Block@compiler/source {
-    r.resolve_stmts(bound, self.stmts, [], self.result)
+    r.resolve_stmts(bound, &self.stmts, self.result)
   }
 }
 
@@ -358,26 +358,28 @@ fn resolve_trait_funcs(self: Resolver, funcs: List[TraitFunc@compiler/source]) -
   }
 }
 
-fn resolve_stmts(self: Resolver, bound: List[string], remaining: List[Stmt@compiler/source],
-  done: List[Stmt@compiler/source], result: Expr@compiler/source) -> Block@compiler/source {
-  match remaining {
-    Nil() => Block(stmts: done.reverse(), result: result.resolve_by(self, bound)),
-    Cons(head, tail) => match head {
-      SLet(at, name, annotation, value) => self.resolve_stmts(Cons(head: name, tail: bound), tail,
-        Cons(head: SLet(at: at, name: name, annotation: self.types.resolve_opt_type(at, annotation),
-          value: value.resolve_by(self, bound)), tail: done), result),
-      SLetMut(at, name, annotation, value) => self.resolve_stmts(Cons(head: name, tail: bound), tail,
-        Cons(head: SLetMut(at: at, name: name, annotation: self.types.resolve_opt_type(at, annotation),
-          value: value.resolve_by(self, bound)), tail: done), result),
-      SLetTuple(at, pat, annotation, value) => self.resolve_stmts(bound.bind_names@compiler/source(&pat.let_pattern_names()), tail,
-        Cons(head: SLetTuple(at: at, pat: pat, annotation: self.types.resolve_opt_type(at, annotation),
-          value: value.resolve_by(self, bound)), tail: done), result),
-      SExpr(value) => self.resolve_stmts(bound, tail,
-        Cons(head: SExpr(value: value.resolve_by(self, bound)), tail: done), result),
-      SBlock(value) => self.resolve_stmts(bound, tail,
-        Cons(head: SBlock(value: value.resolve_by(self, bound)), tail: done), result)
+fn resolve_stmts(self: Resolver, bound: List[string], stmts: &[Stmt@compiler/source], result: Expr@compiler/source) -> Block@compiler/source {
+  let mut names = bound;
+  let mut done: Vec[Stmt@compiler/source] = empty_vec();
+  for s in stmts {
+    match s {
+      SLet(at, name, annotation, value) => {
+        done = done.push(SLet@compiler/source(at: at, name: name, annotation: self.types.resolve_opt_type(at, annotation), value: value.resolve_by(self, names)));
+        names = Cons(head: name, tail: names);
+      },
+      SLetMut(at, name, annotation, value) => {
+        done = done.push(SLetMut@compiler/source(at: at, name: name, annotation: self.types.resolve_opt_type(at, annotation), value: value.resolve_by(self, names)));
+        names = Cons(head: name, tail: names);
+      },
+      SLetTuple(at, pat, annotation, value) => {
+        done = done.push(SLetTuple@compiler/source(at: at, pat: pat, annotation: self.types.resolve_opt_type(at, annotation), value: value.resolve_by(self, names)));
+        names = names.bind_names@compiler/source(&pat.let_pattern_names());
+      },
+      SExpr(value) => { done = done.push(SExpr@compiler/source(value: value.resolve_by(self, names))); },
+      SBlock(value) => { done = done.push(SBlock@compiler/source(value: value.resolve_by(self, names))); }
     }
   }
+  Block(stmts: done, result: result.resolve_by(self, names))
 }
 
 fn resolve_funcs(self: Resolver, funcs: &[Func@compiler/source]) -> Vec[Func@compiler/source] {
@@ -583,30 +585,28 @@ fn resolve_view(self: Resolver, hidden: Hiding@compiler/source, t: Ty@compiler/s
   }
 }
 
-fn resolve_notes(self: Resolver, notes: List[NoteDecl@compiler/source]) -> List[NoteDecl@compiler/source] {
-  notes.map(|n| NoteDecl@compiler/source(at: n.at, name: n.name, kind: match n.kind {
+fn resolve_note(self: Resolver, n: NoteDecl@compiler/source) -> NoteDecl@compiler/source {
+  NoteDecl@compiler/source(at: n.at, name: n.name, kind: match n.kind {
     NkExpr(value) => NkExpr(value: value.resolve_by(self, [])),
     NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => n.kind
-  }))
+  })
 }
 
-fn resolve_main_notes(self: Resolver, notes: List[NoteDecl@compiler/source]) -> List[NoteDecl@compiler/source] {
-  match notes {
-    Nil() => [],
-    Cons(head, tail) => self.in_module(head.at.file.module_of@compiler/source()).resolve_notes([head])
-      ++ self.resolve_main_notes(tail)
-  }
+fn resolve_notes(self: Resolver, notes: &[NoteDecl@compiler/source]) -> Vec[NoteDecl@compiler/source] { notes.map(|n| self.resolve_note(n)) }
+
+fn resolve_main_notes(self: Resolver, notes: &[NoteDecl@compiler/source]) -> Vec[NoteDecl@compiler/source] {
+  notes.map(|n| self.in_module(n.at.file.module_of@compiler/source()).resolve_note(n))
 }
 
 fn resolve_fields_notes(self: Resolver, fields: &[Param@compiler/source]) -> Vec[Param@compiler/source] {
-  fields.map(|p| { let mut updated = p; updated.notes = self.resolve_notes(p.notes); updated })
+  fields.map(|p| { let mut updated = p; updated.notes = self.resolve_notes(&p.notes); updated })
 }
 
 fn resolve_cases_notes(self: Resolver, cases: List[CaseDecl@compiler/source]) -> List[CaseDecl@compiler/source] {
   cases.map(|c| {
     let mut updated = c;
     updated.fields = self.resolve_fields_notes(&c.fields);
-    updated.notes = self.resolve_notes(c.notes);
+    updated.notes = self.resolve_notes(&c.notes);
     updated
   })
 }
@@ -617,7 +617,7 @@ fn view_records(self: Resolver, records: &[RecordDecl@compiler/source]) -> Vec[R
     let mut updated = r;
     updated.fields = here.resolve_fields_notes(&r.fields);
     updated.hidden = self.resolve_view(r.hidden, TRecord(name: r.name, args: empty_vec()));
-    updated.notes = here.resolve_notes(r.notes);
+    updated.notes = here.resolve_notes(&r.notes);
     updated
   })
 }
@@ -628,7 +628,7 @@ fn view_unions(self: Resolver, unions: &[UnionDecl@compiler/source]) -> Vec[Unio
     let mut updated = u;
     updated.cases = here.resolve_cases_notes(u.cases);
     updated.hidden = self.resolve_view(u.hidden, TUnion(name: u.name, args: empty_vec()));
-    updated.notes = here.resolve_notes(u.notes);
+    updated.notes = here.resolve_notes(&u.notes);
     updated
   })
 }
@@ -667,7 +667,7 @@ pub fn resolve_names(self: Program@compiler/source, program_module: string) -> N
     updated.funcs = r.resolve_funcs(&typed.funcs);
     updated.consts = r.resolve_consts(&typed.consts);
     updated.traits = r.resolve_traits(&typed.traits);
-    updated.main_notes = r.resolve_main_notes(typed.main_notes);
+    updated.main_notes = r.resolve_main_notes(&typed.main_notes);
     updated
   };
   Named(program: resolved, layers: region { r.check_no_cycles(resolved) })

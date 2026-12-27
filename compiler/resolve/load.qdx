@@ -139,7 +139,7 @@ fn with_opt_type(self: DepWalk, t: Option[Ty@compiler/source], at: Pos@compiler/
   }
 }
 
-fn with_notes(self: DepWalk, notes: List[NoteDecl@compiler/source]) -> DepWalk {
+fn with_notes(self: DepWalk, notes: &[NoteDecl@compiler/source]) -> DepWalk {
   notes.fold(self, |now, n| {
     let next = match n.kind {
       NkExpr(value) => value.deps_in([], now),
@@ -151,7 +151,7 @@ fn with_notes(self: DepWalk, notes: List[NoteDecl@compiler/source]) -> DepWalk {
 
 fn with_params(self: DepWalk, params: &[Param@compiler/source]) -> DepWalk {
   params.fold(self, |now, p| {
-    let with_t = now.with_type(p.type, p.at).with_notes(p.notes);
+    let with_t = now.with_type(p.type, p.at).with_notes(&p.notes);
     let with_p = if p.passing == ByTemplate@compiler/source() {
       with_t.with_mod("std/fmt", p.at).with_names(&["fill", "to_text", "append"].to_vec())
     } else if p.passing == ByRest@compiler/source() { with_t.with_mod(tuple_module@compiler/source, p.at) }
@@ -178,7 +178,7 @@ impl Deps for ExprKind@compiler/source {}
 
 impl Deps for Init@compiler/source {}
 
-impl[T: Deps] Deps for List[T] {}
+impl[T: Deps] Deps for Vec[T] {}
 
 impl Deps for Expr@compiler/source {
   fn deps_in(self: Expr@compiler/source, bound: List[string], w: DepWalk) -> DepWalk {
@@ -240,27 +240,33 @@ impl Deps for Block@compiler/source {
   fn deps_in(self: Block@compiler/source, bound: List[string], w: DepWalk) -> DepWalk { self.stmts.deps_in_stmts(bound, self.result, w) }
 }
 
-fn deps_in_stmts(self: List[Stmt@compiler/source], bound: List[string], result: Expr@compiler/source, w: DepWalk) -> DepWalk {
-  match self {
-    Nil() => result.deps_in(bound, w),
-    Cons(head, tail) => match head {
-      SLet(at, name, annotation, value) | SLetMut(at, name, annotation, value) =>
-        tail.deps_in_stmts(Cons(head: name, tail: bound), result, value.deps_in(bound, w.with_opt_type(annotation, at))),
-      SLetTuple(at, pat, annotation, value) =>
-        tail.deps_in_stmts(bound.bind_names@compiler/source(&pat.let_pattern_names()), result, value.deps_in(bound, w.with_opt_type(annotation, at))),
-      SExpr(value) | SBlock(value) => tail.deps_in_stmts(bound, result, value.deps_in(bound, w))
+fn deps_in_stmts(self: &[Stmt@compiler/source], bound: List[string], result: Expr@compiler/source, w: DepWalk) -> DepWalk {
+  let mut names = bound;
+  let mut found = w;
+  for s in self {
+    match s {
+      SLet(at, name, annotation, value) | SLetMut(at, name, annotation, value) => {
+        found = value.deps_in(names, found.with_opt_type(annotation, at));
+        names = Cons(head: name, tail: names);
+      },
+      SLetTuple(at, pat, annotation, value) => {
+        found = value.deps_in(names, found.with_opt_type(annotation, at));
+        names = names.bind_names@compiler/source(&pat.let_pattern_names());
+      },
+      SExpr(value) | SBlock(value) => { found = value.deps_in(names, found); }
     }
   }
+  result.deps_in(names, found)
 }
 
 fn deps_in_records(self: &[RecordDecl@compiler/source], w: DepWalk) -> DepWalk {
-  self.fold(w, |w, r| w.with_params(&r.fields).with_hiding(r.hidden).with_notes(r.notes))
+  self.fold(w, |w, r| w.with_params(&r.fields).with_hiding(r.hidden).with_notes(&r.notes))
 }
 
-fn deps_in_cases(self: List[CaseDecl@compiler/source], w: DepWalk) -> DepWalk { self.fold(w, |w, c| w.with_params(&c.fields).with_notes(c.notes)) }
+fn deps_in_cases(self: List[CaseDecl@compiler/source], w: DepWalk) -> DepWalk { self.fold(w, |w, c| w.with_params(&c.fields).with_notes(&c.notes)) }
 
 fn deps_in_unions(self: &[UnionDecl@compiler/source], w: DepWalk) -> DepWalk {
-  self.fold(w, |w, u| u.cases.deps_in_cases(w).with_hiding(u.hidden).with_notes(u.notes))
+  self.fold(w, |w, u| u.cases.deps_in_cases(w).with_hiding(u.hidden).with_notes(&u.notes))
 }
 
 fn deps_in_ambients(self: &[AmbientDecl@compiler/source], w: DepWalk) -> DepWalk { self.fold(w, |w, a| w.with_type(a.type, a.at)) }
@@ -325,7 +331,7 @@ fn module_type_deps(self: Program@compiler/source, prelude: Map[string, string],
   let w3 = self.unions.deps_in_unions(w2);
   let w4 = self.ambients.deps_in_ambients(w3);
   let w5 = self.traits.deps_in_traits(w4);
-  w5.with_notes(self.main_notes)
+  w5.with_notes(&self.main_notes)
 }
 
 fn module_deps(self: Program@compiler/source, prelude: Map[string, string],
@@ -409,8 +415,6 @@ fn merge_elsewhere_map(self: Map[string, Vec[string]], other: Map[string, Vec[st
   other.entries().fold(self, |acc, e| acc.with_entry(e.key, acc.value_of(e.key).unwrap_or(empty_vec()) ++ e.value))
 }
 
-fn prepend_all[T](self: List[T], onto: List[T]) -> List[T] { self.fold(onto, |onto, item| Cons(head: item, tail: onto)) }
-
 fn push_all[T](self: Vec[T], items: &[T]) -> Vec[T] {
   let mut all = self;
   for item in items { all = all.push(item); }
@@ -418,9 +422,9 @@ fn push_all[T](self: Vec[T], items: &[T]) -> Vec[T] {
 }
 
 fn merge_non_body_programs(self: List[Program@compiler/source]) -> Program@compiler/source {
-  let acc = self.fold(
+  self.fold(
     Program@compiler/source(records: empty_vec(), unions: empty_vec(), funcs: empty_vec(), consts: empty_vec(),
-      ambients: empty_vec(), traits: empty_vec(), impls: empty_vec(), public: empty_map(), main_notes: [], elsewhere: empty_map(),
+      ambients: empty_vec(), traits: empty_vec(), impls: empty_vec(), public: empty_map(), main_notes: empty_vec(), elsewhere: empty_map(),
       externs: empty_vec(), library_funcs: empty_vec()),
     |done, p| Program@compiler/source(
       records: done.records.push_all(&p.records),
@@ -431,16 +435,10 @@ fn merge_non_body_programs(self: List[Program@compiler/source]) -> Program@compi
       traits: done.traits.push_all(&p.traits),
       impls: empty_vec(),
       public: done.public.merge_bool_map(p.public),
-      main_notes: p.main_notes.prepend_all(done.main_notes),
+      main_notes: done.main_notes.push_all(&p.main_notes),
       elsewhere: done.elsewhere.merge_elsewhere_map(p.elsewhere),
       externs: done.externs.push_all(&p.externs),
-      library_funcs: done.library_funcs.push_all(&p.library_funcs)));
-  {
-    let mut updated = acc;
-    updated.main_notes = acc.main_notes.reverse();
-    updated.externs = acc.externs;
-    updated
-  }
+      library_funcs: done.library_funcs.push_all(&p.library_funcs)))
 }
 
 fn func_uid(self: Func@compiler/source) -> string {
