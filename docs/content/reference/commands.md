@@ -227,7 +227,7 @@ fn sum_to(n: i64, total: i64) -> i64 {
 }
 
 fn main() -> i64 {
-  let n = chosen_size@std/test/bench([1_000, 10_000]);
+  let n = chosen_size@std/test/bench(&[1_000, 10_000]);
   let total = measure@std/test/bench("sum", "ops", n, || sum_to(n, 0));
   verify@std/test/bench(total == n * (n + 1) / 2)
 }

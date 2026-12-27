@@ -27,7 +27,7 @@ record BenchSnap { insns: i64, push_pop: i64, mem: i64, branch: i64, call: i64, 
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `chosen_size@std/test/bench(sizes: List[i64])` | `i64` | Returns the size requested by `qdx bench`, or the first item of `sizes` when the program is run on its own. Uses `io`. |
+| `chosen_size@std/test/bench(sizes: &[i64])` | `i64` | Returns the size requested by `qdx bench`, or the first item of `sizes` when the program is run on its own. Uses `io`. |
 | `measure@std/test/bench[T](label: string, unit: string, scale: i64, f: fn() -> T)` | `T` | Runs `f` through `opaque`, measures its instruction counts and heap use (or wall-clock samples under `--time`) and returns `f`'s result. Uses `io`. |
 | `verify@std/test/bench(right: bool)` | `i64` | Returns 0 when `right` is true, and stops the program with `the benchmark's result is wrong` otherwise. |
 | `pattern_bytes@std/test/bench(n: i64)` | `bytes` | Deterministic `n`-byte input buffer for benchmarks. |
