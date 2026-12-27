@@ -25,9 +25,10 @@ The compiler built itself in 3.45 s on 5 December and in 9.92 s on 27 December, 
 
 Fewer copies would make programs slower, so each one has to cost less.
 
-1. Print the number of copies and the time of the build in `tasks -- check`, so that a slowdown is seen when it happens.
-2. Build generated programs of growing size there too, since a step that grows faster than the program shows up in them first.
-3. Drop a name from the tables of `unique` after its last read, once `OrderedMap` can remove an entry (`collections.md`). Each branch copies those tables, so one function with 1,600 branches takes more than a gigabyte.
+`tasks -- check` prints the number of copies and the time of the build, so that a slowdown is seen when it happens. That number counts every copy, 29,792 for the compiler on 27 December, and the table above only those of `std` functions.
+
+1. Build generated programs of growing size there too, since a step that grows faster than the program shows up in them first.
+2. Drop a name from the tables of `unique` after its last read, once `OrderedMap` can remove an entry (`collections.md`). Each branch copies those tables, so one function with 1,600 branches takes more than a gigabyte.
 
 ## What it is for
 

@@ -14,11 +14,12 @@ bootstrap/qdx run tasks -- check
 `tasks/` is the project's build program, an ordinary qdx program that the qdx tool knows nothing about. Its first argument picks the task. `check`:
 
 1. Compiles the compiler three times, each build using the one before it.
-2. Stops unless the last two builds are identical, byte for byte.
-3. Runs every test against the last build, and 40 random programs of the compiler's fuzzer.
-4. Compiles and runs `examples/scores`, and builds `tasks/` with the last build so that a seed made from it can still run the build program.
-5. Compiles and runs every example on these pages, compares the results, and checks that the [library]({{< relref "/reference/library" >}}) pages name every checked library item and built-in.
-6. Prints how many checks passed and failed, and exits with 0 only if none failed.
+2. Prints the processor time of a build and the number of [copies]({{< relref "/reference/commands#count-copies" >}}) it made. Compare them with the numbers from before your change to see whether it made the compiler slower to build.
+3. Stops unless the last two builds are identical, byte for byte.
+4. Runs every test against the last build, and 40 random programs of the compiler's fuzzer.
+5. Compiles and runs `examples/scores`, and builds `tasks/` with the last build so that a seed made from it can still run the build program.
+6. Compiles and runs every example on these pages, compares the results, and checks that the [library]({{< relref "/reference/library" >}}) pages name every checked library item and built-in.
+7. Prints how many checks passed and failed, and exits with 0 only if none failed.
 
 `seed` does the same, then replaces `bootstrap/qdx` with the freshly built compiler if everything passed:
 

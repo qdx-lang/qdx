@@ -8,10 +8,38 @@ test status_error_reports_nonzero_status {
     and status_error(1, "bad") == Some(value: "bad")
 }
 
-fn build_stage(compiler: string, output: string) -> i64 using (io) {
+const copies_label: string = "copies "
+
+fn read_copies(written: string) -> i64 { written.trim().slice(copies_label.len(), written.trim().len()).parse().unwrap() }
+test read_copies_takes_the_number_after_the_label {
+  read_copies("copies 29792\n") == 29792
+}
+
+const microseconds_in_second: f64 = 1000000.0
+
+record BuildCost { cpu_microseconds: i64, copies: i64 }
+
+fn cost_line(self: BuildCost) -> string {
+  format("the compiler built itself in {:.1} s of processor time and made {} copies of generic functions",
+    f64(self.cpu_microseconds) / microseconds_in_second, self.copies)
+}
+test cost_line_gives_seconds_and_copies {
+  BuildCost(cpu_microseconds: 7940000, copies: 29792).cost_line()
+    == "the compiler built itself in 7.9 s of processor time and made 29792 copies of generic functions"
+}
+
+fn build_stage(compiler: string, output: string) -> BuildCost using (io) {
   region {
-    let ch = command_of@std/os/exec(compiler, ["build", "compiler", "-o", output]).spawn().unwrap();
-    panic_if_error@tasks/report(status_error(ch.wait().unwrap().code(), format("could not build {output}")))
+    let messages = output ++ ".err";
+    let command = {
+      let mut updated = command_of@std/os/exec(compiler, ["build", "compiler", "-o", output, "--count-copies"]);
+      updated.stderr = File@std/os/exec(path: messages);
+      updated
+    };
+    let usage = command.measure().unwrap();
+    let written = read_file@std/os(messages).unwrap().readable@compiler/report();
+    panic_if_error@tasks/report(status_error(usage.status, format("could not build {output}\n{written}")));
+    BuildCost(cpu_microseconds: usage.cpu_microseconds, copies: read_copies(written))
   }
 }
 
@@ -53,12 +81,12 @@ pub fn prepare_compiler() -> BootstrapPlan using (io) {
   region {
     make_directory@std/os("build");
     let seed = read_file@std/os(committed_compiler).unwrap();
-    build_stage(committed_compiler, "build/qdx1");
+    let seed_cost = build_stage(committed_compiler, "build/qdx1");
     let stage1 = read_file@std/os("build/qdx1").unwrap();
     match stage_after(seed, stage1) {
-      StageFixed() => { publish_compiler(stage1); BootstrapDone() },
+      StageFixed() => { print("{}", seed_cost.cost_line()); publish_compiler(stage1); BootstrapDone() },
       StageContinue() => {
-        build_stage("build/qdx1", "build/qdx2");
+        print("{}", build_stage("build/qdx1", "build/qdx2").cost_line());
         let stage2 = read_file@std/os("build/qdx2").unwrap();
         match stage_after(stage1, stage2) {
           StageFixed() => { publish_compiler(stage2); BootstrapDone() },
