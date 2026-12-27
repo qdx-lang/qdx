@@ -46,18 +46,24 @@ This replaces the recursion in reading JSON. `f.written()` and `c.written()` giv
 
 ## Names
 
-Proposed and not built, apart from `as_code`, `holding`, `try_make` and `written`.
+A name is short, says what the call does, and is the word others use where one exists. Proposed and not built, apart from `as_code`, `holding`, `try_make` and `written`.
 
 | Today | Proposed | Why |
 | --- | --- | --- |
-| `as_field`, `as_items`, `as_vec`, `whole` | `as_code` | One question |
-| `c.choose(\|f\| c.field_holds[X](f))` | `c.holding[X]()` | It is always written this way in `std` |
-| `fold_holding`, `map_holding`, `map_holding_with` | `fold_children`, `map_children`, `map_children_with` | The parts directly inside, next to `fold_parts` for every `X` |
-| `f.with(piece)` | `f.set(piece)` | The field gets this value |
-| `held.keep(f)` | `held.same(f)` | The field stays as it is |
-| `view.look(value)` | `view.of(value)` | The value as its view shows it |
-| `cases_of[T]()` with a `match` on the list | `only_case[T]()` for a record or a tuple | Reading JSON and binary both need it |
-| `find_case`, `if_case`, `note_bool_of` | gone, or kept with a use | No source in `std`, `compiler` or `tasks` calls them, only the tests of the language and the docs |
+| `as_field`, `as_items`, `as_vec`, `whole` | `as_code[X]()` | One question. Scala has `asExprOf[X]` for it, which stops the macro where `as_code` returns `None()`. |
+| `fold_holding[X]`, `map_holding[X]`, `map_holding_with[X]` | `fold_fields[X]`, `map_fields[X]`, `map_fields_with[X]` | They go through the fields, or the items of a `Vec`, that can contain an `X`. |
+| `c.choose(\|f\| c.field_holds[X](f))` | `c.holding[X]()` | It is always written this way in `std`. |
+| `f.with(piece)` | `f.set(piece)` | The other half of `held.get(f)`. |
+| `view.look(value)` | `view.of(value)` | The value as its view shows it. |
+| `cases_of[T]()` with a `match` on the list | `case_of[T]()` for a record or a tuple | Next to `cases_of`. Reading JSON and binary both need it. |
+| `find_case`, `if_case`, `note_bool_of` | gone, or kept with a use | No source in `std`, `compiler` or `tasks` calls them, only the tests of the language and the docs. |
+
+These stay, since they are short and already the common words.
+
+- **`fold`, `map` and `make`.** `synstructure`, which many Rust derives are written with, has `fold`, `each` and `construct` for the same steps.
+- **`cases_of` and `type_notes`.** C++26 has `enumerators_of` and `identifier_of`.
+- **`fold_parts[X]` and `map_parts[X]`.** They find the nearest `X` on each way into a value. Uniplate in Haskell calls these the `children`, so that word is not used here for anything else.
+- **`held.get` and `held.keep`.**
 
 ## Folders
 
@@ -66,12 +72,12 @@ What the compiler knows by name stays in `std/reflect` itself. What is written o
 ```text
 std/reflect/
   code.qdx      Code, as_code, Place, fail_at
-  case.qdx      Case, cases_of, only_case, by_case, by_same_case, by_index
+  case.qdx      Case, cases_of, case_of, by_case, by_same_case, by_index
   field.qdx     Field, FieldInfo, Held, Made, fold, map, next, holding, make
   items.qdx     by_items
   view.qdx      View, by_view
   note.qdx      Note, NoteValue and what reads them
-  walk/         fold_parts, map_parts, fold_children, map_children
+  walk/         fold_parts, map_parts, fold_fields, map_fields
   build/        try_make
   name/         written, rename and rename_all
 ```
@@ -93,6 +99,12 @@ std/reflect/
 
 ## Still to decide
 
-- Whether `f.set`, `held.same` and `view.of` are clearer than what they replace.
 - Whether `FieldInfo`, `Field` and `Made` can be two types. A `FieldInfo` exists so that a list can contain fields of different types.
 - Whether the start of `Equal`, `Order`, `Hash`, `Show`, `Report` and `Encode`, which use the view of an opaque type or else its cases, can be written once.
+
+## Sources
+
+- Uniplate, `children`, `universe`, `transform` and `descend`: <https://hackage.haskell.org/package/uniplate>
+- Scala 3, `asExprOf`: <https://docs.scala-lang.org/scala3/guides/macros/reflection.html>
+- `synstructure`, `each`, `fold` and `construct`: <https://docs.rs/synstructure/latest/synstructure/struct.VariantInfo.html>
+- Reflection for C++26, P2996: <https://open-std.org/JTC1/SC22/WG21/docs/papers/2025/p2996r11.html>
