@@ -132,57 +132,42 @@ test test_cache_key_keeps_a_pass_for_one_target_from_another {
     and test_cache_key("c", "x86_64-linux", "f", None()) == test_cache_key("c", "x86_64-linux", "f", None())
 }
 
-fn merge_sorted_keys(existing: bytes, idx: i64, count: i64, added: List[bytes], out: List[bytes]) -> List[bytes] {
-  match added {
-    Nil() =>
-      if idx >= count { out.reverse() }
-      else {
-        let rest = existing.slice(idx * cache_key_size, count * cache_key_size);
-        Cons(head: rest, tail: out).reverse()
-      },
-    Cons(head, tail) =>
-      if idx >= count {
-        merge_sorted_keys(existing, idx, count, tail, Cons(head: head, tail: out))
-      } else {
-        let at = idx * cache_key_size;
-        let cur = existing.slice(at, at + cache_key_size);
-        if cur < head {
-          merge_sorted_keys(existing, idx + 1, count, added, Cons(head: cur, tail: out))
-        } else if head < cur {
-          merge_sorted_keys(existing, idx, count, tail, Cons(head: head, tail: out))
-        } else {
-          merge_sorted_keys(existing, idx + 1, count, tail, Cons(head: cur, tail: out))
-        }
-      }
+fn merge_sorted_keys(existing: bytes, count: i64, added: Vec[bytes]) -> Vec[bytes] {
+  let mut merged = vec_with_capacity(count + added.len());
+  let mut at = 0;
+  for key in added {
+    while at < count and existing.cache_key(at) < key {
+      merged = merged.push(existing.cache_key(at));
+      at = at + 1;
+    }
+    if at < count and existing.cache_key(at) == key { at = at + 1; }
+    merged = merged.push(key);
   }
+  merged.push(existing.slice(at * cache_key_size, count * cache_key_size))
 }
 
-fn dedup_sorted_bytes(self: List[bytes], prev: Option[bytes]) -> List[bytes] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) =>
-      if Some(value: head) == prev { tail.dedup_sorted_bytes(prev) }
-      else { Cons(head: head, tail: tail.dedup_sorted_bytes(Some(value: head))) }
-  }
+fn cache_key(self: bytes, index: i64) -> bytes { self.slice(index * cache_key_size, (index + 1) * cache_key_size) }
+
+fn dedup_sorted_bytes(self: Vec[bytes]) -> Vec[bytes] {
+  self.fold(empty_vec(), |kept, key| if kept.last() == Some(value: key) { kept } else { kept.push(key) })
 }
 
-fn save_key_cache(self: ResultsCache, new_keys: List[bytes], magic: bytes, tmp_path: string, final_path: string) -> i64 {
-  match new_keys {
-    Nil() => 0,
-    Cons(..) => region {
-      let sorted_new = new_keys.sort_by(|k| k).dedup_sorted_bytes(None());
-      let merged = merge_sorted_keys(self.data, 0, self.count, sorted_new, []).join("");
+fn save_key_cache(self: ResultsCache, new_keys: Vec[bytes], magic: bytes, tmp_path: string, final_path: string) -> i64 {
+  if new_keys.is_empty() { 0 }
+  else {
+    region {
+      let merged = merge_sorted_keys(self.data, self.count, new_keys.sort().dedup_sorted_bytes()).join("");
       let content = encode_cache_header(magic, self.id) ++ merged;
       atomic_write_cache(tmp_path, final_path, content)
     }
   }
 }
 
-pub fn save_results_cache(self: ResultsCache, new_keys: List[bytes]) -> i64 using (io) {
+pub fn save_results_cache(self: ResultsCache, new_keys: Vec[bytes]) -> i64 using (io) {
   self.save_key_cache(new_keys, results_magic, results_cache_tmp, results_cache_path)
 }
 
-pub fn save_mutants_cache(self: ResultsCache, new_keys: List[bytes]) -> i64 using (io) {
+pub fn save_mutants_cache(self: ResultsCache, new_keys: Vec[bytes]) -> i64 using (io) {
   self.save_key_cache(new_keys, mutants_magic, mutants_cache_tmp, mutants_cache_path)
 }
 
@@ -197,97 +182,101 @@ pub record DirManifest {
   program: string,
   target: string,
   passed: i64,
-  dirs: List[DirFingerprint],
-  files: List[FileFingerprint]
+  dirs: Vec[DirFingerprint],
+  files: Vec[FileFingerprint]
 }
 
-pub record DirsCache { id: CompilerId, entries: List[DirManifest] }
+pub record DirsCache { id: CompilerId, entries: Vec[DirManifest] }
 
 pub fn load_dirs_cache() -> DirsCache using (io) {
   let st = current_exe_stat();
   match read_file@std/os(dirs_cache_path) {
     Ok(buf) => match header_compiler_hash(buf, dirs_magic, st) {
-      Some(h) => match buf.slice(cache_header_size, buf.len()).decode_value[List[DirManifest]]() {
+      Some(h) => match buf.slice(cache_header_size, buf.len()).decode_value[Vec[DirManifest]]() {
         Ok(entries) => DirsCache(id: CompilerId(exe_stat: st, hash: h), entries: entries),
-        Err(_) => DirsCache(id: CompilerId(exe_stat: st, hash: h), entries: [])
+        Err(_) => DirsCache(id: CompilerId(exe_stat: st, hash: h), entries: empty_vec())
       },
-      None() => DirsCache(id: CompilerId(exe_stat: st, hash: current_compiler_hash()), entries: [])
+      None() => DirsCache(id: CompilerId(exe_stat: st, hash: current_compiler_hash()), entries: empty_vec())
     },
-    Err(_) => DirsCache(id: CompilerId(exe_stat: st, hash: current_compiler_hash()), entries: [])
+    Err(_) => DirsCache(id: CompilerId(exe_stat: st, hash: current_compiler_hash()), entries: empty_vec())
   }
 }
 
-fn dirs_valid(self: List[DirFingerprint]) -> bool {
-  match self {
-    Nil() => true,
-    Cons(head, tail) => match stat_file@std/os(head.path) {
-      Err(_) => false,
-      Ok(st) => st.mtime_sec == head.mtime_sec and st.mtime_nsec == head.mtime_nsec and tail.dirs_valid()
-    }
+fn dir_valid(self: DirFingerprint) -> bool {
+  match stat_file@std/os(self.path) {
+    Err(_) => false,
+    Ok(st) => st.mtime_sec == self.mtime_sec and st.mtime_nsec == self.mtime_nsec
   }
 }
 
-fn files_valid(self: List[FileFingerprint]) -> bool {
-  match self {
-    Nil() => true,
-    Cons(head, tail) => match stat_file@std/os(head.path) {
-      Err(_) => false,
-      Ok(st) =>
-        if st.size != head.size { false }
-        else if st.mtime_sec == head.mtime_sec and st.mtime_nsec == head.mtime_nsec { tail.files_valid() }
-        else {
-          let same = region {
-            match read_file@std/os(head.path) {
-              Err(_) => false,
-              Ok(content) => content.blake3@std/crypto/blake3() == head.hash
-            }
-          };
-          same and tail.files_valid()
+fn dirs_valid(self: Vec[DirFingerprint]) -> bool {
+  let mut at = 0;
+  while at < self.len() and self.at(at).dir_valid() { at = at + 1; }
+  at == self.len()
+}
+
+fn file_valid(self: FileFingerprint) -> bool {
+  match stat_file@std/os(self.path) {
+    Err(_) => false,
+    Ok(st) =>
+      if st.size != self.size { false }
+      else if st.mtime_sec == self.mtime_sec and st.mtime_nsec == self.mtime_nsec { true }
+      else {
+        region {
+          match read_file@std/os(self.path) {
+            Err(_) => false,
+            Ok(content) => content.blake3@std/crypto/blake3() == self.hash
+          }
         }
-    }
+      }
   }
+}
+
+fn files_valid(self: Vec[FileFingerprint]) -> bool {
+  let mut at = 0;
+  while at < self.len() and self.at(at).file_valid() { at = at + 1; }
+  at == self.len()
 }
 
 pub fn manifest_valid(self: DirManifest) -> bool using (io) {
   self.dirs.dirs_valid() and self.files.files_valid()
 }
 
-pub fn find_manifest(self: List[DirManifest], program: string, target: string) -> Option[DirManifest] {
+pub fn find_manifest(self: Vec[DirManifest], program: string, target: string) -> Option[DirManifest] {
   self.first_where(|m| m.program == program and m.target == target)
 }
 test find_manifest_finds_a_directory_s_pass_only_for_its_target {
-  let linux_pass = DirManifest(program: "std", target: "x86_64-linux", passed: 3, dirs: [], files: []);
-  [linux_pass].find_manifest("std", "x86_64-linux") == Some(value: linux_pass)
-    and [linux_pass].find_manifest("std", "x86_64-windows") == None()
+  let linux_pass = DirManifest(program: "std", target: "x86_64-linux", passed: 3, dirs: empty_vec(), files: empty_vec());
+  [linux_pass].to_vec().find_manifest("std", "x86_64-linux") == Some(value: linux_pass)
+    and [linux_pass].to_vec().find_manifest("std", "x86_64-windows") == None()
 }
 
-fn dir_fingerprints_of(self: &[string]) -> List[DirFingerprint] {
-  match self {
-    [] => [],
-    [head, ..tail] => match stat_file@std/os(head) {
-      Err(_) => tail.dir_fingerprints_of(),
-      Ok(st) => Cons(
-        head: DirFingerprint(path: head, mtime_sec: st.mtime_sec, mtime_nsec: st.mtime_nsec),
-        tail: tail.dir_fingerprints_of())
+fn dir_fingerprints_of(self: &[string]) -> Vec[DirFingerprint] {
+  let mut found = empty_vec();
+  for path in self {
+    match stat_file@std/os(path) {
+      Err(_) => {},
+      Ok(st) => { found = found.push(DirFingerprint(path: path, mtime_sec: st.mtime_sec, mtime_nsec: st.mtime_nsec)); }
     }
   }
+  found
 }
 
-fn collect_known_files(self: List[DirManifest], acc: Map[string, FileFingerprint]) -> Map[string, FileFingerprint] {
+fn collect_known_files(self: Vec[DirManifest], acc: Map[string, FileFingerprint]) -> Map[string, FileFingerprint] {
   self.fold(acc, |acc, item| item.files.insert_file_fps(acc))
 }
 
-fn insert_file_fps(self: List[FileFingerprint], acc: Map[string, FileFingerprint]) -> Map[string, FileFingerprint] {
+fn insert_file_fps(self: Vec[FileFingerprint], acc: Map[string, FileFingerprint]) -> Map[string, FileFingerprint] {
   self.fold(acc, |acc, item| acc.with_entry(item.path, item))
 }
 
-fn file_fingerprints_of(self: &[string], known: Map[string, FileFingerprint]) -> List[FileFingerprint] {
-  match self {
-    [] => [],
-    [head, ..tail] => match stat_file@std/os(head) {
-      Err(_) => tail.file_fingerprints_of(known),
+fn file_fingerprints_of(self: &[string], known: Map[string, FileFingerprint]) -> Vec[FileFingerprint] {
+  let mut found = empty_vec();
+  for path in self {
+    match stat_file@std/os(path) {
+      Err(_) => {},
       Ok(st) => {
-        let reused: Option[bytes] = match known.value_of(head) {
+        let reused: Option[bytes] = match known.value_of(path) {
           None() => None(),
           Some(prev) =>
             if prev.size == st.size and prev.mtime_sec == st.mtime_sec and prev.mtime_nsec == st.mtime_nsec {
@@ -297,21 +286,20 @@ fn file_fingerprints_of(self: &[string], known: Map[string, FileFingerprint]) ->
         let h = match reused {
           Some(prev_h) => prev_h,
           None() => region {
-            match read_file@std/os(head) {
+            match read_file@std/os(path) {
               Err(_) => "",
               Ok(content) => content.blake3@std/crypto/blake3()
             }
           }
         };
-        Cons(
-          head: FileFingerprint(path: head, size: st.size, mtime_sec: st.mtime_sec, mtime_nsec: st.mtime_nsec, hash: h),
-          tail: tail.file_fingerprints_of(known))
+        found = found.push(FileFingerprint(path: path, size: st.size, mtime_sec: st.mtime_sec, mtime_nsec: st.mtime_nsec, hash: h));
       }
     }
   }
+  found
 }
 
-fn without_manifest(self: List[DirManifest], program: string, target: string) -> List[DirManifest] {
+fn without_manifest(self: Vec[DirManifest], program: string, target: string) -> Vec[DirManifest] {
   self.filter(|m| m.program != program or m.target != target)
 }
 
@@ -326,7 +314,7 @@ pub fn save_dir_manifest(id: CompilerId, program: string, target: string, passed
       passed: passed,
       dirs: dirs.dir_fingerprints_of(),
       files: files.file_fingerprints_of(known));
-    let updated = Cons(head: manifest, tail: existing.entries.without_manifest(program, target));
+    let updated = [manifest].to_vec() ++ existing.entries.without_manifest(program, target);
     let content = encode_cache_header(dirs_magic, id) ++ updated.encode_value();
     atomic_write_cache(dirs_cache_tmp, dirs_cache_path, content)
   }
