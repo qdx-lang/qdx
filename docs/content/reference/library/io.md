@@ -210,6 +210,7 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 | `img.exec(arguments: List[string])` | `IoError@std/os` | Replaces this program with `img`, returning only if that fails. |
 | `own_path@std/os()` | `Result[string, IoError@std/os]` | The path of this program's own executable. |
 | `own_id@std/os()` | `i64` | This program's process id. |
+| `own_peak_memory@std/os()` | `i64` | The most memory this program has used at once so far, in bytes. |
 | `current_directory@std/os()` | `Result[string, IoError@std/os]` | This program's current working directory. |
 | `set_current_directory@std/os(path: string)` | `Result[(), IoError@std/os]` | Changes this program's current working directory to `path`. |
 | `exit@std/os(code: i64)` | `never` | Exits this program immediately with `code`. |

@@ -1,16 +1,48 @@
-pub fn emit_from_checked(checked: Program@compiler/check/checked, hashes: FunctionHashes@compiler/check/hash,
-  target: Target@compiler/target, profile: bool, counting: bool, symbols_for: Option[string], layout_seed: Option[i64])
-  -> ExecutableFiles@compiler/binary {
-  let through_ir = checked.optimise@compiler/ir(hashes);
-  let image = through_ir.emit_program(target, profile, counting, symbols_for != None(), layout_seed);
+fn files_of(self: IrProgram@compiler/ir/tree, checked: Program@compiler/check/checked, target: Target@compiler/target, profile: bool,
+  counting: bool, symbols_for: Option[string], layout_seed: Option[i64]) -> ExecutableFiles@compiler/binary {
+  let image = self.emit_program(target, profile, counting, symbols_for != None(), layout_seed);
   executable@compiler/binary(target, image.code, image.links, image.symbols, image.imports, checked.package, checked.icon, symbols_for)
 }
 
-pub record Compiled { files: ExecutableFiles@compiler/binary, copies: i64 }
+pub fn emit_from_checked(checked: Program@compiler/check/checked, hashes: FunctionHashes@compiler/check/hash,
+  target: Target@compiler/target, profile: bool, counting: bool, symbols_for: Option[string], layout_seed: Option[i64])
+  -> ExecutableFiles@compiler/binary {
+  checked.optimise@compiler/ir(hashes).files_of(checked, target, profile, counting, symbols_for, layout_seed)
+}
+
+pub record Compiled { files: ExecutableFiles@compiler/binary, stats: BuildStats }
+
+record TimedIr { program: IrProgram@compiler/ir/tree, phase: Phase }
+
+fn optimise_timed(stage: CheckedStage@compiler/check/context) -> TimedIr using (io) {
+  let start = monotonic_nanoseconds@std/os/sys/clock();
+  let mut program = region { stage.checked.lower@compiler/ir/lower(stage.hashes) };
+  let mut last = monotonic_nanoseconds@std/os/sys/clock();
+  let mut steps = [phase("lower", start, last)].to_vec();
+  for pass in passes@compiler/ir() {
+    program = region { (pass.run)(program) };
+    let now = monotonic_nanoseconds@std/os/sys/clock();
+    steps = steps.push(phase(pass.name, last, now));
+    last = now;
+  }
+  TimedIr(program: program, phase: Phase(name: "optimise", nanoseconds: last - start, steps: steps))
+}
 
 pub fn compile(program_path: string, target: Target@compiler/target, profile: bool, counting: bool,
   symbols_for: Option[string], layout_seed: Option[i64], root: string) -> Compiled using (bundled_root@compiler/workspace, io) {
-  let stage = check_and_hash@compiler/check(program_path, root, target.os());
-  Compiled(files: emit_from_checked(stage.checked, stage.hashes, target, profile, counting, symbols_for, layout_seed),
-    copies: stage.checked.copies)
+  let start = monotonic_nanoseconds@std/os/sys/clock();
+  let found = find_program_at@compiler/check(program_path, root, target.os());
+  let read = monotonic_nanoseconds@std/os/sys/clock();
+  let stage = found.check_stage_of(root, "");
+  let checked = monotonic_nanoseconds@std/os/sys/clock();
+  check_other_oses@compiler/check(program_path, target.os(), root);
+  let others = monotonic_nanoseconds@std/os/sys/clock();
+  let ir = optimise_timed(stage);
+  let optimised = monotonic_nanoseconds@std/os/sys/clock();
+  let files = ir.program.files_of(stage.checked, target, profile, counting, symbols_for, layout_seed);
+  let written = monotonic_nanoseconds@std/os/sys/clock();
+  Compiled(files: files, stats: BuildStats(
+    phases: [phase("read", start, read), phase("check", read, checked), phase("other systems", checked, others), ir.phase,
+      phase("generate", optimised, written)].to_vec(),
+    peak_memory: own_peak_memory@std/os(), copies: stage.checked.copies))
 }

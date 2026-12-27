@@ -41,7 +41,7 @@ bootstrap/qdx build <program> [-o <output>] --profile-regions
 bootstrap/qdx run <program> --profile-regions [-- <argument>...]
 ```
 
-`--profile-regions` may appear anywhere before `--`, and cannot be given with `--count-instructions`, `--symbols` or `--count-copies`. The program it makes counts, for each [region]({{< relref "/reference/language/regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
+`--profile-regions` may appear anywhere before `--`, and cannot be given with `--count-instructions` or `--symbols`. The program it makes counts, for each [region]({{< relref "/reference/language/regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
 
 ```text
 game.qdx:9:5: region runs 3, bytes used 960, most at once 480, kept 0
@@ -59,7 +59,7 @@ bootstrap/qdx build <program> [-o <output>] --count-instructions
 bootstrap/qdx run <program> --count-instructions [-- <argument>...]
 ```
 
-`--count-instructions` may appear anywhere before `--`, and cannot be given with `--profile-regions`, `--symbols` or `--count-copies`. The program it makes counts every machine instruction it runs from the start of `main` until `main` returns, including the library and the runtime's own routines. A repeated string instruction, which copies, fills, compares or searches bytes, counts once for each byte it handles. When `main` returns, it writes the count to standard error:
+`--count-instructions` may appear anywhere before `--`, and cannot be given with `--profile-regions` or `--symbols`. The program it makes counts every machine instruction it runs from the start of `main` until `main` returns, including the library and the runtime's own routines. A repeated string instruction, which copies, fills, compares or searches bytes, counts once for each byte it handles. When `main` returns, it writes the count to standard error:
 
 ```text
 instructions 6
@@ -76,7 +76,7 @@ The program does the same as without the flag and gives the same output and exit
 bootstrap/qdx build <program> [-o <output>] --symbols
 ```
 
-`--symbols` may appear anywhere before `--`, and cannot be given with `--profile-regions`, `--count-instructions` or `--count-copies`. The program it makes runs exactly as it would without the flag, and on Linux its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
+`--symbols` may appear anywhere before `--`, and cannot be given with `--profile-regions` or `--count-instructions`. The program it makes runs exactly as it would without the flag, and on Linux its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
 
 ```sh
 bootstrap/qdx build --symbols compiler -o build/qdx_named
@@ -93,19 +93,33 @@ The same program builds to the same executable and database every time, since th
 
 A build without the flag holds no symbol table and writes no database, so the committed compiler and every program stay as small as they were.
 
-## Count copies
+## See what a build costs
 
 ```sh
-bootstrap/qdx build <program> [-o <output>] --count-copies
+bootstrap/qdx build <program> [-o <output>] --stats
 ```
 
-`--count-copies` may appear anywhere, and cannot be given with `--profile-regions`, `--count-instructions` or `--symbols`. A generic function is compiled once for each set of type arguments and for each closure it is given, and each of these copies takes time to build. The compiler writes the number of copies it made to standard error:
+`--stats` may be given with any other option, and the executable is the same as without it. When the build is done, the compiler writes to standard error how long each phase took, the most memory it used at once and how many copies of generic functions it made. This shortened report leaves out most of the optimiser's steps:
 
 ```text
-copies 2
+read 0.031 s
+check 0.044 s
+other systems 0.052 s
+optimise 0.012 s
+  lower 0.001 s
+  inline 0.002 s
+generate 0.009 s
+total 0.148 s
+memory 78 MB
+copies 63
 ```
 
-The number includes copies that only macros run and copies that end up inside their callers, so it says how much work the build was and not how large the program is. The executable is the same as without the flag.
+- **`read`** loads and parses the source and finds what each name means.
+- **`check`** finds the types, makes the copies of generic functions and runs the macros.
+- **`other systems`** checks the program for every OS it is not built for.
+- **`optimise`** runs the optimiser. The lines below it are its steps, in the order they run.
+- **`generate`** writes the machine code and the executable.
+- **`copies`** counts each generic function once for every set of type arguments and every closure it is given. It includes copies that only macros run and copies that end up inside their callers, so it says how much work the build was and not how large the program is.
 
 ## Test executables
 
