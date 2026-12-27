@@ -40,8 +40,8 @@ Names of fields and cases go into JSON and command lines as they are written in 
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `written_name(name: string, notes: Vec[Note], of_type: Vec[Note])` | `string` | `name` as the notes beside it and the notes of its type spell it. A library that writes names calls this, so that it follows the same two notes. |
-| `rename_problem(name: string, notes: Vec[Note], of_type: Vec[Note])` | `string` | What is wrong with the two notes, or an empty string. |
+| `written_name(name: string, notes: &[Note], of_type: &[Note])` | `string` | `name` as the notes beside it and the notes of its type spell it. A library that writes names calls this, so that it follows the same two notes. |
+| `rename_problem(name: string, notes: &[Note], of_type: &[Note])` | `string` | What is wrong with the two notes, or an empty string. |
 
 ## Types in the compiler
 
