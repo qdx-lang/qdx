@@ -145,6 +145,31 @@ fn main() -> i64 {
 8
 ```
 
+### Fields of one type
+
+`f.as_field[X]()` returns the field when its type is `X`, and `None()` when it is not. It needs no trait and no value, so a macro can also use it to look at a type alone.
+
+```qdx
+const fn count_fields[T]() -> i64 {
+  cases_of[T]().fold(0, |sum, c| c.fold(sum, fn[F]|count, f| match f.as_field[i64]() {
+    Some(_) => count + 1,
+    None() => count
+  }))
+}
+
+record User { age: i64, name: string, score: i64 }
+
+fn main() -> i64 { print("{}", $(count_fields[User]())) }
+```
+
+```output
+2
+```
+
+A piece of code has the same question, `piece.as_code[X]()`. The [library]({{< relref "/reference/library/reflection#types-in-the-compiler" >}}) lists every function for macros.
+
+### Two values at once
+
 `by_same_case` takes two values apart at once. It gives the code of the arm when both are of the same case, and other code when they are not. `if_case` tests one value for one case.
 
 ```qdx
@@ -200,7 +225,7 @@ A piece of the wrong type is an error where the macro is written. A missing or r
 
 ## One field at a time
 
-`c.left()` stands for the fields of `c`, and `next` opens the first of them. It calls its second function with that field and with the fields after it, or its first function when no field is left. A macro that calls itself with the rest can put the code for the later fields inside the code for this one, which is how it stops at the first problem.
+`c.left()` stands for the fields of `c`, and `next` opens the first of them. It calls its second function with that field and with the fields after it, or its first function when no field is left. A macro that calls itself with the rest can put the code for the later fields inside the code for this one, which is how it stops at the first problem. For making a value from fields that can fail, `c.try_make` does this already.
 
 ```qdx
 trait Checked { fn problem(self) -> string }
@@ -236,7 +261,7 @@ fine
 age is negative
 ```
 
-`fold` and `map` are ordinary functions of `std/reflect` over `next`. A library writes its own in the same way, with a [trait parameter]({{< relref "/reference/language/generics#trait-parameters" >}}) for the traits that its callers choose.
+`fold` and `map` are ordinary functions of `std/reflect/core` over `next`. A library writes its own in the same way, with a [trait parameter]({{< relref "/reference/language/generics#trait-parameters" >}}) for the traits that its callers choose.
 
 ## Function values
 

@@ -84,14 +84,14 @@ std/reflect/
     note.qdx    Note, NoteValue and what reads them
     part.qdx    Part
   walk/         fold_parts, map_parts, fold_fields, map_fields
-  build/        try_make
+  make/         try_make
   name/         written, find_case, rename and rename_all
 ```
 
 **Tested** with the names of today. The compiler built itself, the 933 unit tests of the copy passed and JSON read and wrote the same. The compiler changes in three lines, each of which has the path of the folder it knows.
 
 - **The compiler still knows one folder.** It allows `raw_reflect` only in `core/`, so nothing beside it can ask the compiler for something new.
-- **`build/` has to be a folder of its own.** `try_make` uses `Result`, `Result` uses `Show`, and `Show` uses `core/`. In one folder they would depend on each other.
+- **`make/` has to be a folder of its own.** `try_make` uses `Result`, `Result` uses `Show`, and `Show` uses `core/`. In one folder they would depend on each other.
 - **Cases and fields share `core/`.** A case has fields, and going through them needs the case, so two folders would depend on each other.
 - **Programs do not change.** The prelude lists the names of each folder, so they are written bare as today.
 - **It takes two builds.** The compiler of today has the old path in it, so it first builds one that has the new path. That one reads the new folders.

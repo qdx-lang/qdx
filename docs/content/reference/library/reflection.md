@@ -7,7 +7,7 @@ How a program or a macro looks at a type, its cases, its fields and the notes on
 
 ## Cases and notes
 
-In `std/reflect/`, written over the [shape functions]({{< relref "/reference/language/generics#shape-functions" >}}) and [notes]({{< relref "/reference/language/generics#notes" >}}).
+`find_case` is in `std/reflect/name/` and the notes are in `std/reflect/core/`. They are written over the [shape functions]({{< relref "/reference/language/generics#shape-functions" >}}) and [notes]({{< relref "/reference/language/generics#notes" >}}).
 
 ```text
 pub union NoteValue { NoteFlag(), NoteText(value: string), NoteInt(value: i64), NoteBool(value: bool) }
@@ -45,7 +45,7 @@ Names of fields and cases go into JSON and command lines as they are written in 
 
 ## Types in the compiler
 
-In `std/reflect/`, for [macros]({{< relref "/reference/language/macros#going-through-a-type" >}}). These run only in the compiler and cost nothing in the program.
+In `std/reflect/core/`, for [macros]({{< relref "/reference/language/macros#going-through-a-type" >}}). These run only in the compiler and cost nothing in the program.
 
 ```text
 pub record Place { file: string, line: i64, column: i64 }
@@ -79,19 +79,23 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `c.left()` | `FieldsLeft[T]` | All the fields of the case `c`, with none opened. |
 | `c.choose(keep: fn(FieldInfo) -> bool)` | `FieldsLeft[T]` | The fields of the case `c` for which `keep` holds, with none opened. They have `fold` and `map` as `c` does. |
 | `c.field_holds[X](f: FieldInfo)` | `bool` | Whether a value of the field's type can have an `X` in it, or is one. |
+| `c.holding[X]()` | `FieldsLeft[T]` | The fields of the case `c` that can contain an `X`, or are one, with none opened. |
 | `f.as_field[X]()` | `Option[Field[T, X]]` | The field `f` when its type is `X`, and `None()` when it is not. |
 | `left.next(none: fn() -> R, some: fn[F: C](Field[T, F], FieldsLeft[T]) -> R)` | `R` | What `some` gives for the first field and the ones after it, or what `none` gives when no field is left. |
 | `held.get(f: Field[T, F])` | `Code[F]` | The code that reads the field `f`. |
+| `piece.as_code[X]()` | `Option[Code[X]]` | The code `piece` when its type is `X`, and `None()` when it is not. It asks about a piece what `as_field` asks about a field. |
 | `f.with(piece: Code[F])` | `Made[T]` | The field `f` with the code for its value. |
 | `held.keep(f: FieldInfo)` | `Made[T]` | The field `f` with the value it has. |
 | `c.make(pieces: List[Made[T]])` | `Code[T]` | A value of the case `c`, with one piece for each field. |
+| `c.try_make(step: fn[F: C](Field[T, F]) -> Code[Result[F, E]])` | `Code[Result[T, E]]` | A value of the case `c`, whose fields are made one after the other by the code `step` returns. The first error ends it and is the result. It is in `std/reflect/make/`. |
+| `f.written()`, `c.written()` | `string` | The name of a field or a case as the notes `rename` and `rename_all` spell it. It is in `std/reflect/name/`. |
 | `fail_at(at: Place, message: string)` | `never` | Fails the build with `message` at a place in the source, such as `f.at`. |
 
 `C` is a [trait parameter]({{< relref "/reference/language/generics#trait-parameters" >}}), so the closure decides which traits every field has to have.
 
 ## Parts of a value
 
-In `std/reflect/`. These work on any record, union, tuple or `Vec` and find the values of one type inside it. They go through lists, `Vec`s, records and unions, and stop at the first `X` they meet on each way in, so the function they are given decides whether to go on inside it. An [`others` arm]({{< relref "/reference/language/records#the-remaining-cases" >}}) calls them for the cases a walk over a tree does not write out.
+In `std/reflect/walk/`. These work on any record, union, tuple or `Vec` and find the values of one type inside it. They go through lists, `Vec`s, records and unions, and stop at the first `X` they meet on each way in, so the function they are given decides whether to go on inside it. An [`others` arm]({{< relref "/reference/language/records#the-remaining-cases" >}}) calls them for the cases a walk over a tree does not write out.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
