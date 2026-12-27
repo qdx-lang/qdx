@@ -1,0 +1,98 @@
+# Taking types apart (`K3`)
+
+Status: draft of 27 December 2026. `std/reflect` is built and documented in `docs/content/reference/library/reflection.md`. This is a redesign of what a macro writes with it. The foundation stays, which is that every field has its type, that a mistake shows where the macro is written, and that nothing is left at run time.
+
+"Tested" below means it was built in a copy of the project on 27 December 2026. The compiler built itself with it, the 933 unit tests of the copy passed, and reading JSON gave the same values and the same errors on seven documents. The time and the size of the compiler stayed the same. It used 18 MB more while checking and 3 MB more at its peak of 833 MB.
+
+## What is wrong today
+
+- **Building a value that can fail is written by hand.** A `code` block cannot use `?`, since it does not know which function it ends up in. Reading JSON therefore needs five functions that call each other, while writing it needs one. `Decode` opens its fields by hand for the same reason.
+- **One question has four names.** `as_field`, `as_items`, `as_vec` and `whole` all say that something is known to have a type.
+- **Every walk is written twice,** once for fields and once for the items of a `Vec`.
+- **The names hide the difference.** `c.fold` goes through the fields of a case, `fold_holding` through the parts that can contain an `X`, and `fold_parts` through every `X` inside. `left`, `look`, `keep` and `with` say little on their own.
+- **One flat folder cannot use `Result`.** `Result` uses `Show`, and `Show` is written with `std/reflect`, so the two would depend on each other.
+- **It holds what is not about types,** such as spelling a name in `camelCase` for JSON and command lines.
+- **`std` asks the compiler with text,** as in `raw_reflect("field as", ...)`. A misspelled question is found when a macro runs it.
+
+## One question about a type
+
+`as_code[X]()` gives a piece as a `Code[X]` when that is its type, and `None()` otherwise. It replaces `as_field`, `as_items`, `as_vec` and `whole`. **Tested.**
+
+```qdx
+const fn fold_code[explicit X, T, S](value: Code[T], start: Code[S], step: Code[fn(S, X) -> S]) -> Code[S] {
+  fold_holding[X](value, start, fn[F]|so_far, part| match part.as_code[X]() {
+    Some(own) => code { $step($so_far, $own) },
+    None() => code { $part.fold_parts[X]($so_far, $step) }
+  })
+}
+```
+
+This is all the code behind `fold_parts`, in 6 lines. Today it takes 33, since it asks the question once for fields and once for items. `map_parts` shrinks in the same way. Only `fold_holding`, `map_holding` and `map_holding_with` still know that a `Vec` is different.
+
+## Making a value that can fail
+
+`c.try_make(step)` makes each field from a `Code[Result[F, E]]` and stops at the first error. **Tested**, and written in 19 lines over what is there.
+
+```qdx
+let made = c.try_make(fn[F: FromJson]|f| {
+  let key = f.written();
+  code { read_member[F]($members, $key) }
+});
+```
+
+This replaces the recursion in reading JSON. `f.written()` and `c.written()` give the name as the notes `rename` and `rename_all` spell it, in place of `written_name(f.name, f.notes, type_notes[T]())`.
+
+**Reading JSON is the test of this design.** It should be as short to read as writing it. With what was tested it is not there yet, since `derive.qdx` went from 264 lines to 254. Two things are left. `read_code` still matches on a `Result` by hand, once for a record and once for a union, and a record has no short way to say that it has one case.
+
+## Names
+
+Proposed and not built, apart from `as_code`, `holding`, `try_make` and `written`.
+
+| Today | Proposed | Why |
+| --- | --- | --- |
+| `as_field`, `as_items`, `as_vec`, `whole` | `as_code` | One question |
+| `c.choose(\|f\| c.field_holds[X](f))` | `c.holding[X]()` | It is always written this way in `std` |
+| `fold_holding`, `map_holding`, `map_holding_with` | `fold_children`, `map_children`, `map_children_with` | The parts directly inside, next to `fold_parts` for every `X` |
+| `f.with(piece)` | `f.set(piece)` | The field gets this value |
+| `held.keep(f)` | `held.same(f)` | The field stays as it is |
+| `view.look(value)` | `view.of(value)` | The value as its view shows it |
+| `cases_of[T]()` with a `match` on the list | `only_case[T]()` for a record or a tuple | Reading JSON and binary both need it |
+| `find_case`, `if_case`, `note_bool_of` | gone, or kept with a use | No source in `std`, `compiler` or `tasks` calls them, only the tests of the language and the docs |
+
+## Folders
+
+What the compiler knows by name stays in `std/reflect` itself. What is written over it gets a folder. That is a rule a reader can check, and it breaks the circle with `Result`.
+
+```text
+std/reflect/
+  code.qdx      Code, as_code, Place, fail_at
+  case.qdx      Case, cases_of, only_case, by_case, by_same_case, by_index
+  field.qdx     Field, FieldInfo, Held, Made, fold, map, next, holding, make
+  items.qdx     by_items
+  view.qdx      View, by_view
+  note.qdx      Note, NoteValue and what reads them
+  walk/         fold_parts, map_parts, fold_children, map_children
+  build/        try_make
+  name/         written, rename and rename_all
+```
+
+- **`build/` was tested** as a folder. In `std/reflect` itself, `try_make` made `std/fmt`, `std/reflect` and `std/result` depend on each other.
+- **`raw_reflect` stays in `std/reflect` itself,** where the compiler allows it, so nothing in the folders below can ask the compiler for something new.
+- **All of it stays in the prelude,** so no program changes. `docs/content/reference/library/reflection.md` gets the same order, and the page on macros a section on fields of one type.
+
+## Questions as a union
+
+`raw_reflect` takes a case of a union in place of text, so a question that does not exist is an error when `std` is compiled. The arguments still have no types of their own. Proposed and not built.
+
+## Order of work
+
+1. `as_code`, `holding`, `written` and `try_make`, with `fold_parts`, `map_parts`, JSON and `Decode` on them.
+2. The folders and the names, in one change.
+3. The questions as a union.
+4. After `O1`, the modes of `macros.md`, where `Code[&T]` gives `Code[&F]`.
+
+## Still to decide
+
+- Whether `f.set`, `held.same` and `view.of` are clearer than what they replace.
+- Whether `FieldInfo`, `Field` and `Made` can be two types. A `FieldInfo` exists so that a list can contain fields of different types.
+- Whether the start of `Equal`, `Order`, `Hash`, `Show`, `Report` and `Encode`, which use the view of an opaque type or else its cases, can be written once.
