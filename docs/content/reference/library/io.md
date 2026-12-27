@@ -246,6 +246,8 @@ In `std/cli/cli.qdx`. Declares the `CommandLine` trait (over `CliField`, `CliOpt
 
 The type of the command line lists the trait, as in `#[derive(CommandLine@std/cli/derive)]`. A union without fields that is a group of flags, as in `measure: Option[Measure]`, lists `CliOptionValue@std/cli/derive`.
 
+A field of type `Vec[string]` or `Vec[i64]` holds any number of words. With `#[positional]` it takes the rest of the positional words, and with `#[after_dash]` a `Vec[string]` takes everything after `--`.
+
 Subcommands, options and the words of a union without fields are named as they are in the source. `#[rename_all = "kebab-case"]` on a type turns `LayoutSeed` and `layout_seed` into `layout-seed`, and `#[rename = "..."]` on a field or a case gives it a name of its own. JSON reads the same two notes, and [names in text]({{< relref "/reference/library/reflection#names-in-text" >}}) lists the styles.
 
 ```text
@@ -255,7 +257,7 @@ pub union CliOutcome { CliHelp(text: string), CliError(text: string) }
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `parse_command@std/cli[T](program_name: string)` | `T` | Parses `arg(1)` onward into `T`. Prints `--help` and exits with 0, or prints an error and exits with 2. |
-| `try_parse_command@std/cli[T](program_name: string, arguments: List[string])` | `Result[T, CliOutcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `CliHelp` / `CliError`. |
+| `try_parse_command@std/cli[T](program_name: string, arguments: &[string])` | `Result[T, CliOutcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `CliHelp` / `CliError`. |
 | `help_text@std/cli[T](program_name: string)` | `string` | The compact `--help` overview for `T` (or the full help of a single-command record). |
 | `help_all_text@std/cli[T](program_name: string)` | `string` | The full `--help-all` reference listing every subcommand and option of `T`. |
 | `usage_line@std/cli[T](program_name: string, command: string)` | `string` | The `usage:` line of the command named `command`, or of the one command a record declares. |
