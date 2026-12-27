@@ -24,9 +24,9 @@ A declaration is private to its directory unless `pub` comes before it. `pub` go
 
 ```text
 arena/                 a program
-  main.qdx             fn main() -> i64 { area@arena/shapes(Box(width: 2, height: 3)) }
+  main.qdx             fn main() -> i64 { area@arena/shapes(Rect(width: 2, height: 3)) }
   shapes/
-    shapes.qdx         pub union Shape { Circle(radius: i64), Box(width: i64, height: i64) }
+    shapes.qdx         pub union Shape { Circle(radius: i64), Rect(width: i64, height: i64) }
                        pub fn area(s: Shape) -> i64 { ... }
                        fn rounded(value: i64) -> i64 { ... }
 ```
@@ -35,7 +35,7 @@ arena/                 a program
 - The modules every program has are part of the language, so the names the prelude lists for them are always written bare and `Hasher@std/hash` is refused. Together they are also the directory of the integer types, `bool`, `string`, `char` and `bytes` for [dot calls]({{< relref "/reference/language/functions#calls-with-self" >}}).
 - The rest of `std` (`std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/encoding/json`, `std/os`, `std/os/syscall/linux`, `std/os/exec`, `std/os/sys/clock`, `std/os/sys/fs`, `std/os/sys/process`, `std/test`) is ordinary modules, loaded only when a program addresses them, as `read_file@std/os(path)`. `std` is always the one beside the compiler, and a directory of that name in the workspace is not read.
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
-- A record or case being made is found in the type its position expects, so `Box(width: 2, height: 3)` needs no address where a `Shape@arena/shapes` is expected. That type comes before a case of the file's own directory, so a program with a case `None` of its own still writes `None()` where an `Option` is expected. With no expected type, write `Box@arena/shapes(width: 2, height: 3)`.
+- A record or case being made is found in the type its position expects, so `Rect(width: 2, height: 3)` needs no address where a `Shape@arena/shapes` is expected. That type comes before a case of the file's own directory, so a program with a case `None` of its own still writes `None()` where an `Option` is expected. It comes before a name of the prelude in the same way. With no expected type, write `Rect@arena/shapes(width: 2, height: 3)`.
 - Two directories can declare the same name without a collision, because every reference from one to the other carries the path.
 - Every function in the program's own directory, and in the directories inside it that the program uses, is checked whether anything calls it or not. A function in any other directory is checked when the program reaches it, from `main`, a test or another function being checked, so a large library costs only what is used.
 - No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.

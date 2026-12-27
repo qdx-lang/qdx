@@ -59,7 +59,9 @@ let t = Node(left: box(Leaf()), right: box(Leaf()));
 ```
 
 - **Making one** is written `box(x)`, because it allocates.
-- **Reading one** needs no mark, because it allocates nothing. Fields, methods and `match` reach through it.
+- **Reading one** needs no mark, because it allocates nothing. Fields, methods and `match` reach through it, and it is accepted where a `T` is asked for.
+
+Built on 27 December 2026, ahead of inline values. Every record is still behind a pointer, so a box is that same pointer. `without_boxes` in `compiler/check/checked` takes boxes out of the finished program, and inline values will give them a block of their own there. A type that contains itself is refused without a `Box` once values are inline.
 
 ## Modes
 
@@ -299,7 +301,7 @@ Steps 1 and 2 are built.
 
 1. **Plain verb names.** Rename the past-participle functions in `std/` (`pushed` to `push`, `truncated` to `truncate`, `reversed` to `reverse`, `sorted` to `sort`, `sorted_by` to `sort_by`, `joined` to `join`, `filtered` to `filter`, `folded` to `fold`, `mapped` to `map`, `mapped_err` to `map_err`), keep `self`-function families apart from type names in the symbol table, and update callers and docs.
 2. **Audit `compiler/` and `std/`.** The section above holds the result.
-3. **Representation.** After `Vec` has taken the place of the linked list (`library.md`), make records, tuples and unions of every size inline, add `Box[T]` and write it in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
+3. **Representation.** After `Vec` has taken the place of the linked list (`library.md`), make records, tuples and unions of every size inline, write `Box[T]`, which is built, in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
 4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
 5. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away. `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` would end.
 6. **Drop and lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower `&mut` parameters and returned `&mut` as addresses, lower closures and two-word slices, free `Vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.

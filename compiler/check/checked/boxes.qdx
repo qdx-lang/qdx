@@ -1,0 +1,76 @@
+pub record BoxNames { type: string, maker: string }
+
+fn boxed_type(self: Ty@compiler/source, box: BoxNames) -> Option[Ty@compiler/source] {
+  match self {
+    TRecord(name, args) => if name == box.type { Some(value: args.at(0)) } else { None() },
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_) | TFn(..)
+      | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
+  }
+}
+
+fn type_inside_boxes(self: Ty@compiler/source, box: BoxNames) -> Ty@compiler/source {
+  match self.boxed_type(box) {
+    Some(inside) => inside.type_inside_boxes(box),
+    None() => self.map_parts[Ty@compiler/source](|t| t.type_inside_boxes(box))
+  }
+}
+test type_inside_boxes_takes_every_box_away {
+  let boxed: fn(Ty@compiler/source) -> Ty@compiler/source = |t| TRecord@compiler/source(name: "Box", args: [t].to_vec());
+  TVec@compiler/source(elem: boxed(boxed(TString@compiler/source()))).type_inside_boxes(BoxNames(type: "Box", maker: "box")) == TVec@compiler/source(elem: TString@compiler/source())
+    and boxed(TBool@compiler/source()).type_inside_boxes(BoxNames(type: "Other", maker: "other")) == boxed(TBool@compiler/source())
+}
+
+fn value_inside_boxes(self: Expr, box: BoxNames) -> Expr {
+  match self.kind {
+    KMake(of, _, fields) => if of.boxed_type(box) != None() { fields.at(0).value.value_inside_boxes(box) } else { self.parts_inside_boxes(box) },
+    KGet(target, _, of) => if of.boxed_type(box) != None() { target.value_inside_boxes(box) } else { self.parts_inside_boxes(box) },
+    KCall(name, type_args, args) => if name == box.maker { args.at(0).value_inside_boxes(box) } else {
+      self.with_kind(KCall(name: name.instance_label@compiler/source(type_args), type_args: empty_vec(), args: args)).parts_inside_boxes(box)
+    },
+    KFn(name, type_args, fn_type, captures) =>
+      self.with_kind(KFn(name: name.instance_label@compiler/source(type_args), type_args: empty_vec(), fn_type: fn_type, captures: captures)).parts_inside_boxes(box),
+    others => self.parts_inside_boxes(box)
+  }
+}
+
+fn parts_inside_boxes(self: Expr, box: BoxNames) -> Expr { self.map_parts[Expr](|e| e.value_inside_boxes(box)) }
+
+fn types_inside_boxes(self: Map[string, Ty@compiler/source], box: BoxNames) -> Map[string, Ty@compiler/source] {
+  self.entries().fold(self, |all, e| all.with_entry(e.key, e.value.type_inside_boxes(box)))
+}
+
+fn func_inside_boxes(self: Func, box: BoxNames) -> Func {
+  let mut updated = self;
+  updated.param_types = self.param_types.map(|t| t.type_inside_boxes(box));
+  updated.ret = self.ret.type_inside_boxes(box);
+  updated.bindings = self.bindings.types_inside_boxes(box);
+  updated.assigned_types = self.assigned_types.types_inside_boxes(box);
+  updated.body = self.body.map_parts[Expr](|e| e.value_inside_boxes(box)).map_parts[Ty@compiler/source](|t| t.type_inside_boxes(box));
+  updated
+}
+
+fn params_inside_boxes(self: Vec[Param@compiler/source], box: BoxNames) -> Vec[Param@compiler/source] {
+  self.map(|p| { let mut updated = p; updated.type = p.type.type_inside_boxes(box); updated })
+}
+
+pub record Unboxed { shapes: Shapes, funcs: Vec[Func] }
+
+pub fn without_boxes(self: Shapes, funcs: Vec[Func], box: BoxNames) -> Unboxed {
+  if not self.records.contains(box.type) { Unboxed(shapes: self, funcs: funcs) }
+  else {
+    let records = self.records.entries().fold(self.records, |all, e| {
+      let mut updated = e.value;
+      updated.fields = e.value.fields.params_inside_boxes(box);
+      all.with_entry(e.key, updated)
+    });
+    let unions = self.unions.entries().fold(self.unions, |all, e| {
+      let mut updated = e.value;
+      updated.cases = e.value.cases.map(|c| { let mut changed = c; changed.fields = c.fields.params_inside_boxes(box); changed });
+      all.with_entry(e.key, updated)
+    });
+    let mut shapes = self;
+    shapes.records = records;
+    shapes.unions = unions;
+    Unboxed(shapes: shapes, funcs: funcs.map(|f| f.func_inside_boxes(box)))
+  }
+}

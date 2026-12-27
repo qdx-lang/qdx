@@ -125,6 +125,7 @@ fn check_tpat(self: Context@compiler/check/context, p: Pattern@compiler/source, 
         CheckedTpat(pat: TpVar(name: name), bindings: next_bp, state: st)
       },
     PkCase(case_name, args, ignores_all) => {
+      let rt = self.opened_type(col_ty, st);
       let m = self.iunion_at(p.at, st, rt);
       let found = m.name.find_arm_icase(p.at, m.cases, case_name);
       if ignores_all {
@@ -145,14 +146,14 @@ fn check_tpat(self: Context@compiler/check/context, p: Pattern@compiler/source, 
           args: checked_args.pats), bindings: checked_args.bindings, state: checked_args.state)
       }
     },
-    PkTuple(items) => match rt.tuple_items_of() {
+    PkTuple(items) => match self.opened_type(col_ty, st).tuple_items_of() {
       Some(item_types) =>
         if items.len() != item_types.len() {
           fail@compiler/report(p.at, "tuple pattern has " ++ items.len().to_text()
             ++ " item(s) but the tuple has " ++ item_types.len().to_text())
         } else {
           let checked_items = self.check_tpat_list(&items, item_types, CheckedTpats(pats: empty_vec(), bindings: bp, state: st));
-          CheckedTpat(pat: TpTuple(of: rt, item_types: item_types, items: checked_items.pats),
+          CheckedTpat(pat: TpTuple(of: self.opened_type(col_ty, st), item_types: item_types, items: checked_items.pats),
             bindings: checked_items.bindings, state: checked_items.state)
         },
       None() => fail@compiler/report(p.at, "tuple pattern cannot match " ++ st.itype_name@compiler/check/func/unify(rt))
@@ -162,10 +163,12 @@ fn check_tpat(self: Context@compiler/check/context, p: Pattern@compiler/source, 
       CheckedTpat(pat: TpOr(alts: checked.pats), bindings: checked.bindings, state: checked.state)
     },
     PkEmpty() => {
+      let rt = self.opened_type(col_ty, st);
       self.sliced_item(p.at, st, rt);
       CheckedTpat(pat: TpCase(of: rt, case_index: 0, case_name: empty_case, total_cases: 2, args: empty_vec()), bindings: bp, state: st)
     },
     PkFirst(first, rest) => {
+      let rt = self.opened_type(col_ty, st);
       let parts = self.check_tpat_list(&[first, rest].to_vec(), [self.sliced_item(p.at, st, rt), rt].to_vec(), CheckedTpats(pats: empty_vec(), bindings: bp, state: st));
       CheckedTpat(pat: TpCase(of: rt, case_index: 1, case_name: filled_case, total_cases: 2, args: parts.pats), bindings: parts.bindings, state: parts.state)
     }
@@ -221,7 +224,7 @@ fn type_nested_arms(self: Context@compiler/check/context, env: OrderedMap@std/co
     let checked = self.check_or_tpats(&arm.patterns, scrut_ty, no_names, true, state);
     let arm_env = env.with_bound_pattern(&checked.bindings.names, checked.bindings.types);
     let arm_expected = checked.state.arm_expecting(expected, result);
-    let body = self.shadow_locals(&checked.bindings.names).type_expr(arm_env, arm.body, arm_expected, checked.state);
+    let body = self.opened_as(arm_expected, self.shadow_locals(&checked.bindings.names).type_expr(arm_env, arm.body, arm_expected, checked.state));
     let joined = body.state.join_arm(arm, result, body.type);
     result = joined.type;
     state = joined.state;
@@ -590,13 +593,13 @@ fn compile_union_cases(ctx: Context@compiler/check/context, st: Solver@compiler/
   CompiledBranchesRes(branches: branches, next_id: next)
 }
 
-fn project_tuple_cols(at: Pos@compiler/source, tup_var: string, tup_ty: Itype@compiler/check/context, cols: Vec[DtCol]) -> Vec[PStmt@compiler/check/context] {
+fn project_tuple_cols(at: Pos@compiler/source, tuple: PExpr@compiler/check/context, tup_ty: Itype@compiler/check/context, cols: Vec[DtCol]) -> Vec[PStmt@compiler/check/context] {
   let mut stmts = empty_vec();
   let mut index = 0;
   for c in cols {
     if c.var_name != ignored_field@compiler/source {
       stmts = stmts.push(PsBind@compiler/check/context(name: c.var_name, value: PExpr@compiler/check/context(at: at,
-        kind: PeGet@compiler/check/context(target: plain_var(at, tup_var), index: index, of: tup_ty))));
+        kind: PeGet@compiler/check/context(target: tuple, index: index, of: tup_ty))));
     }
     index = index + 1;
   }
@@ -623,7 +626,8 @@ fn compile_dt(ctx: Context@compiler/check/context, st: Solver@compiler/check/con
     let c0 = cols.at(split_idx);
     let rest_cols = cols.with_first(split_idx).past_first();
     let rows_now = expand_or_col0(rows.map(|r| { let mut updated = r; updated.pats = r.pats.with_first(split_idx); updated }));
-    let rt = st.resolve(c0.col_ty);
+    let held = st.resolve(c0.col_ty);
+    let rt = ctx.opened_type(held, st);
     let tuple = rt.tuple_items_of();
     let slice = ctx.slice_item_of(rt);
     let needs_name = c0.direct.map(|_| tuple != None() or slice != None() or col0_is_bound(rows_now)).unwrap_or(false);
@@ -636,13 +640,13 @@ fn compile_dt(ctx: Context@compiler/check/context, st: Solver@compiler/check/con
         let sub_rows = dt_specialize(rows_now, var, |p| p.fields_in_tuple(item_types.len()));
         let fields = make_field_cols(sub_rows, item_types, [var].to_vec().append(live_dt_names(rest_cols, sub_rows)), first_id);
         let sub = compile_dt(ctx, st, at, res_ty, fields.cols.append(rest_cols), sub_rows, bodies, fields.next_id);
-        let stmts = named.append(project_tuple_cols(at, var, rt, fields.cols));
+        let stmts = named.append(project_tuple_cols(at, ctx.opened_value(plain_var(at, var), held, st), rt, fields.cols));
         if stmts.is_empty() { sub } else { DtCompiled(expr: sub.expr.behind_stmts(at, stmts, res_ty), leaf_arm: None(), next_id: sub.next_id) }
       },
       None() => {
         let kept = if slice == None() { empty_vec() } else { [var].to_vec() };
         let compiled = compile_union_cases(ctx, st, at, res_ty, var, rest_cols, rows_now, ctx.cases_at(at, st, rt), bodies, kept, first_id);
-        let scrutinee = if needs_name { plain_var(at, var) } else { value };
+        let scrutinee = ctx.opened_value(if needs_name { plain_var(at, var) } else { value }, held, st);
         let switch = match slice {
           Some(item) => ctx.switch_on_slice(at, item, scrutinee, rt, compiled.branches, res_ty),
           None() => PExpr@compiler/check/context(at: at, kind: PeSwitch@compiler/check/context(

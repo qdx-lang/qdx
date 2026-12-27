@@ -48,6 +48,10 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
    - Not designed yet. One rule to measure first is to copy a function where the numbers written in a call decide its branches, as `move_left(58)` decides all three of its own, since only the arm that runs is left in the copy. It is best measured after step 3 of `O1`, which changes what a call that passes a record costs.
    - *Target:* `f128` operations within reach of gcc's software `__float128`, listed in `docs/bench/floats.md`, with the library unchanged.
 
+5. **`P10l`, cells filled in place only where that pays.**
+   - A function that makes a tree calls itself twice, and filling the last cell in place saves only one of the two calls. Its leaves are then no longer stored as known values, since each one is written into a cell.
+   - Making a tree of 2,097,152 equal leaves took 35.9 ms and 79.9 MiB that way, and 25.2 ms and 48.0 MiB without it. A chain still needs the pass, because it keeps the stack constant.
+
 ### Stage 2, qdx-specific passes beyond what C and Rust can do
 
 Start only after Stage 1 general-purpose opportunities are exhausted:

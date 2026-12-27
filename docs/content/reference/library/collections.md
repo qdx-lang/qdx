@@ -130,6 +130,43 @@ union Option[T] { None(), Some(value: T) }
 | `m.ok_or(error: E)` | `Result[T, E]` | `Ok` with the value of `m`, or `Err` with `error` when `m` is `None`. |
 | `m.map(f: fn(T) -> U)` | `Option[U]` | `Some` with `f(value)`, or `None()`. |
 
+## Boxes
+
+In `std/box/`. A `Box[T]` holds one value of type `T` on the heap. A type that contains itself writes `Box` around the inner one.
+
+```text
+record Box[T] { inside: T }
+```
+
+```qdx
+union Tree { Leaf(n: i64), Node(left: Box[Tree], right: Box[Tree]) }
+
+fn sum(self: Tree) -> i64 {
+  match self {
+    Leaf(n) => n,
+    Node(left, right) => left.sum() + right.sum()
+  }
+}
+
+fn main() -> i64 {
+  let tree = Node(left: box(Leaf(n: 3)), right: box(Node(left: box(Leaf(n: 4)), right: box(Leaf(n: 5)))));
+  print("{}", tree.sum())
+}
+```
+
+```output
+12
+```
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `box(value: T)` | `Box[T]` | A box that holds `value`. | One allocation, for a value that is not on the heap already. |
+
+- **Reading needs no mark.** A field, a function after a dot and a `match` reach what is inside, and so does a pattern within a pattern. A box is also accepted where a `T` is expected, as an argument, a field, a result or the value of a `let` with a type.
+- **Making one is always written.** A `T` is never put in a box without `box(...)`.
+- **A name keeps the box.** After `let same = left`, `same` is a `Box[Tree]` too. `same.inside` gives the `Tree`.
+- **It is compared, ordered, hashed, shown and encoded as what is inside.**
+
 ## Maps
 
 A map holds values by key. There are two kinds, and neither ever changes: `with_entry` returns a new map and leaves the old one as it was.

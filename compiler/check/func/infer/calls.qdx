@@ -176,7 +176,9 @@ fn resolve_dot_call(self: Context@compiler/check/context, env: OrderedMap@std/co
       Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
-    Some(head) => match self.borrow_receiver(e.at, head_typed, name, addressed, st) {
+    Some(head) => if self.boxed_item(resolved) != None() and not self.has_function_on(resolved, name, addressed, st) {
+      self.resolve_dot_call(env, e, name, type_args, args, addressed, expected, self.opened({ let mut given = head_typed; given.state = st; given }), head_ast, st)
+    } else { match self.borrow_receiver(e.at, head_typed, name, addressed, st) {
       Some(slice) => self.resolve_dot_call(env, e, name, type_args, args, addressed, expected, slice, head_ast, st),
       None() => if addressed {
         let bare = name.bare_name@compiler/source();
@@ -228,7 +230,7 @@ fn resolve_dot_call(self: Context@compiler/check/context, env: OrderedMap@std/co
             }
         }
       }
-    }
+    } }
   }
 }
 
@@ -541,7 +543,7 @@ fn type_indirect_args(self: Context@compiler/check/context, env: OrderedMap@std/
   for index in 0..args.len().min(params.len()) {
     let e = args.at(index);
     let want = params.at(index);
-    let arg = self.type_expr(env, e, state.resolve(want).i_expecting(), state);
+    let arg = self.opened_for(want, self.type_expr(env, e, state.resolve(want).i_expecting(), state));
     state = arg.state.unify_assign@compiler/check/func/unify(e.at, "argument", want, arg.type);
     values = values.push(arg.value);
   }
@@ -781,11 +783,12 @@ fn type_args_after(self: Context@compiler/check/context, env: OrderedMap@std/col
       [] => {},
       [raw, ..later] => {
         let want = raw.substitute_to_itype(bindings);
-        let arg = match first {
+        let given = match first {
           Some(typed) => if values.is_empty() { { let mut updated = typed; updated.state = state; updated } }
             else { self.type_expr(env, e, state.resolve(want).i_expecting(), state) },
           None() => self.type_expr(env, e, state.resolve(want).i_expecting(), state)
         };
+        let arg = self.opened_for(want, given);
         state = arg.state.unify_assign@compiler/check/func/unify(e.at, name.argument_label(), want, arg.type);
         values = values.push(arg.value);
         left = later;
@@ -859,7 +862,7 @@ fn type_inits(self: Context@compiler/check/context, env: OrderedMap@std/collecti
       None() => fail@compiler/report(init.value.at, "'" ++ name ++ "' has no field '" ++ init.name ++ "'"),
       Some(found) => {
         let want = found.type.substitute_to_itype(bindings);
-        let value = self.type_expr(env, init.value, state.resolve(want).i_expecting(), state);
+        let value = self.opened_for(want, self.type_expr(env, init.value, state.resolve(want).i_expecting(), state));
         state = value.state.unify_assign@compiler/check/func/unify(init.value.at, field, want, value.type);
         values = values.push(PPlaced@compiler/check/context(slot: found.index, value: value.value));
       }
@@ -906,7 +909,7 @@ fn type_update_inits(self: Context@compiler/check/context, env: OrderedMap@std/c
     match fields.ifield_position(init.name) {
       None() => fail@compiler/report(init.value.at, "record '" ++ record_label ++ "' has no field '" ++ init.name ++ "'"),
       Some(found) => {
-        let value = self.type_expr(env, init.value, state.resolve(found.type).i_expecting(), state);
+        let value = self.opened_for(found.type, self.type_expr(env, init.value, state.resolve(found.type).i_expecting(), state));
         state = value.state.unify_assign@compiler/check/func/unify(init.value.at, field, found.type, value.type);
         values = values.push(PPlaced@compiler/check/context(slot: found.index, value: value.value));
       }
@@ -941,7 +944,10 @@ fn finish_update(self: Context@compiler/check/context, env: OrderedMap@std/colle
       Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
-    IvRecord(record_name, args) => {
+    IvRecord(record_name, args) => if self.is_box_name(record_name) and not inits.any(|i| i.name == box_field@compiler/source) {
+      let inside = self.finish_update(env, e, base, self.opened({ let mut held = b; held.state = st; held }), inits, st);
+      Typed@compiler/check/context(type: rt, value: inside.value.put_in_box(rt), state: inside.state)
+    } else {
       match self.find_record(record_name) {
         Some(decl) =>
           self.check_representation_visible(e.at, "fields", record_name, decl.at, decl.hidden),
@@ -978,7 +984,9 @@ fn type_update(self: Context@compiler/check/context, env: OrderedMap@std/collect
 fn ifield_of(self: Context@compiler/check/context, at: Pos@compiler/source, target: Expr@compiler/source, rt: Itype@compiler/check/context,
   name: string, st: Solver@compiler/check/context) -> FoundIfield {
   match rt {
-    IvRecord(record_name, args) => {
+    IvRecord(record_name, args) => if self.is_box_name(record_name) and name != box_field@compiler/source {
+      self.ifield_of(at, target, self.opened_type(rt, st), name, st)
+    } else {
       match self.find_record(record_name) {
         Some(decl) =>
           self.check_representation_visible(at, "fields", record_name, decl.at, decl.hidden),
@@ -1008,7 +1016,9 @@ fn finish_field(self: Context@compiler/check/context, at: Pos@compiler/source, t
       Typed@compiler/check/context(type: res_ty, value: PExpr@compiler/check/context(at: at, kind: PeHole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
-    IvRecord(record_name, args) => {
+    IvRecord(record_name, args) => if self.is_box_name(record_name) and name != box_field@compiler/source {
+      self.finish_field(at, target_expr, self.opened(t), name)
+    } else {
       match self.find_record(record_name) {
         Some(decl) =>
           self.check_representation_visible(at, "fields", record_name, decl.at, decl.hidden),
@@ -1077,7 +1087,9 @@ fn finish_match(self: Context@compiler/check/context, env: OrderedMap@std/collec
       Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
-    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => {
+    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => if self.boxed_item(rt) != None() {
+      self.finish_match(env, e, scrutinee, self.opened({ let mut held = s; held.state = st; held }), given, expected, st)
+    } else {
       let arms = if given.any(|a| a.is_rest_arm()) { given.fill_rest_arm(self.iunion_of(scrutinee, st, rt).cases) } else { given };
       if not arms.is_flat_arms@compiler/source() {
         self.finish_nested_match(env, e, s, rt, &arms, expected, st)
@@ -1251,7 +1263,7 @@ fn type_arm(self: Context@compiler/check/context, env: OrderedMap@std/collection
   let empty = BoundPattern(names: empty_vec(), types: empty_ordered_map@std/collections/ordered_map());
   let checked = check_arm_patterns(m, &a.patterns, seen, "", empty, empty_vec(), st);
   let arm_env = env.with_bound_pattern(&checked.bindings.names, checked.bindings.types);
-  let body = self.shadow_locals(&checked.bindings.names).type_expr(arm_env, a.body, expected, checked.state);
+  let body = self.opened_as(expected, self.shadow_locals(&checked.bindings.names).type_expr(arm_env, a.body, expected, checked.state));
   TypedArm(type: body.type, seen: checked.seen,
     value: PArm@compiler/check/context(cases: checked.cases, body: body.value), state: body.state)
 }
