@@ -332,119 +332,70 @@ fn resolve_impl_funcs(self: TypeResolver, trait: TypeFound, for_type: Ty@compile
   }
 }
 
-record ResolvedImpls { impls: List[ImplDecl@compiler/source], renames: Map[string, ImplRename] }
+record ResolvedImpls { impls: Vec[ImplDecl@compiler/source], renames: Map[string, ImplRename] }
 
-fn resolve_impls_types(self: TypeResolver, impls: List[ImplDecl@compiler/source],
+fn resolve_impls_types(self: TypeResolver, impls: &[ImplDecl@compiler/source],
   renames: Map[string, ImplRename]) -> ResolvedImpls {
-  match impls {
-    Nil() => ResolvedImpls(impls: [], renames: renames),
-    Cons(head, tail) => {
-      let here = self.in_type_module(head.at.file.module_of@compiler/source());
-      let trait = here.resolve_trait(head.at, head.trait);
-      let for_type = here.resolve_type(head.at, head.for_type);
-      let constraints = here.resolve_constraints(head.at, head.constraints);
-      let trait_args = here.fill_args(head.at, trait.identity, here.resolve_type_args(head.at, head.trait_args), for_type);
-      let inputs = self.trait_params.value_of(trait.identity).unwrap_or([]).input_args@compiler/source(trait_args);
-      let parts = here.resolve_impl_funcs(trait, for_type, inputs, head.funcs, renames);
-      let more = self.resolve_impls_types(tail, parts.renames);
-      ResolvedImpls(
-        impls: Cons(head: {
-          let mut updated = head;
-          updated.trait = trait.identity;
-          updated.trait_args = trait_args;
-          updated.constraints = constraints;
-          updated.for_type = for_type;
-          updated.funcs = parts.funcs;
-          updated
-        }, tail: more.impls),
-        renames: more.renames)
-    }
+  let mut made = empty_vec();
+  let mut known = renames;
+  for i in impls {
+    let here = self.in_type_module(i.at.file.module_of@compiler/source());
+    let trait = here.resolve_trait(i.at, i.trait);
+    let for_type = here.resolve_type(i.at, i.for_type);
+    let constraints = here.resolve_constraints(i.at, i.constraints);
+    let trait_args = here.fill_args(i.at, trait.identity, here.resolve_type_args(i.at, i.trait_args), for_type);
+    let inputs = self.trait_params.value_of(trait.identity).unwrap_or([]).input_args@compiler/source(trait_args);
+    let parts = here.resolve_impl_funcs(trait, for_type, inputs, i.funcs, known);
+    let mut updated = i;
+    updated.trait = trait.identity;
+    updated.trait_args = trait_args;
+    updated.constraints = constraints;
+    updated.for_type = for_type;
+    updated.funcs = parts.funcs;
+    made = made.push(updated);
+    known = parts.renames;
   }
+  ResolvedImpls(impls: made, renames: known)
 }
 
-record ResolvedFuncsState {
-  funcs: List[Func@compiler/source], public: Map[string, bool], renamed: Map[string, string]
-}
+record ResolvedFuncs { funcs: Vec[Func@compiler/source], public: Map[string, bool] }
 
-fn resolve_funcs_types(self: TypeResolver, funcs: List[Func@compiler/source], externs: List[string],
-  impl_renames: Map[string, ImplRename], state: ResolvedFuncsState) -> ResolvedFuncsState {
-  match funcs {
-    Nil() => { let mut updated = state; updated.funcs = state.funcs.reverse(); updated },
-    Cons(head, tail) => {
-      let here = self.in_type_module(head.at.file.module_of@compiler/source());
-      let resolved_constraints = here.resolve_constraints(head.at, head.constraints);
-      let resolved_params = here.resolve_params(head.params);
-      let resolved_ret = here.resolve_type(head.at, head.ret);
-      match head.impl_of {
-        Some(_) => match impl_renames.value_of(head.name) {
-          Some(ren) => self.resolve_funcs_types(tail, externs, impl_renames, {
-            let mut changed = state;
-            changed.funcs = Cons(head: {
-              let mut updated = head;
-              updated.name = ren.name;
-              updated.impl_of = Some(value: ren.trait_id);
-              updated.constraints = resolved_constraints;
-              updated.params = resolved_params;
-              updated.ret = resolved_ret;
-              updated
-            }, tail: state.funcs);
-            changed
-          }),
-          None() => self.resolve_funcs_types(tail, externs, impl_renames, {
-            let mut changed = state;
-            changed.funcs = Cons(head: {
-              let mut updated = head;
-              updated.constraints = resolved_constraints;
-              updated.params = resolved_params;
-              updated.ret = resolved_ret;
-              updated
-            }, tail: state.funcs);
-            changed
-          })
+fn resolve_funcs_types(self: TypeResolver, funcs: &[Func@compiler/source], externs: List[string],
+  impl_renames: Map[string, ImplRename], declared_public: Map[string, bool]) -> ResolvedFuncs {
+  let mut made = empty_vec();
+  let mut public = declared_public;
+  let mut renamed: Map[string, string] = empty_map();
+  for f in funcs {
+    let here = self.in_type_module(f.at.file.module_of@compiler/source());
+    let mut updated = f;
+    updated.constraints = here.resolve_constraints(f.at, f.constraints);
+    updated.params = here.resolve_params(f.params);
+    updated.ret = here.resolve_type(f.at, f.ret);
+    match f.impl_of {
+      Some(_) => match impl_renames.value_of(f.name) {
+        Some(found) => { updated.name = found.name; updated.impl_of = Some(value: found.trait_id); },
+        None() => {}
+      },
+      None() => match f.test {
+        Some(t) => {
+          let mut test_of = t;
+          test_of.subject = renamed.value_of(t.subject).unwrap_or(t.subject);
+          updated.test = Some(value: test_of);
         },
-        None() => match head.test {
-          Some(t) => {
-            let subject = match state.renamed.value_of(t.subject) {
-              Some(s) => s,
-              None() => t.subject
-            };
-            self.resolve_funcs_types(tail, externs, impl_renames, {
-              let mut next_value = state;
-              next_value.funcs = Cons(head: {
-                let mut changed = head;
-                changed.constraints = resolved_constraints;
-                changed.params = resolved_params;
-                changed.ret = resolved_ret;
-                changed.test = Some(value: { let mut updated = t; updated.subject = subject; updated });
-                changed
-              }, tail: state.funcs);
-              next_value
-            })
-          },
-          None() => {
-            let new_name = if externs.contains(head.name) { head.name }
-              else { head.name.unlabell@compiler/source().label_by_self@compiler/source(resolved_params) };
-            let next_public = if new_name != head.name and state.public.value_of(head.name) == Some(value: true) {
-              state.public.with_entry(new_name, true)
-            } else { state.public };
-            let next_renamed = if new_name != head.name {
-              state.renamed.with_entry(head.name, new_name)
-            } else { state.renamed };
-            self.resolve_funcs_types(tail, externs, impl_renames, ResolvedFuncsState(
-              funcs: Cons(head: {
-                let mut updated = head;
-                updated.name = new_name;
-                updated.constraints = resolved_constraints;
-                updated.params = resolved_params;
-                updated.ret = resolved_ret;
-                updated
-              }, tail: state.funcs),
-              public: next_public, renamed: next_renamed))
+        None() => {
+          let new_name = if externs.contains(f.name) { f.name }
+            else { f.name.unlabell@compiler/source().label_by_self@compiler/source(updated.params) };
+          if new_name != f.name {
+            if public.value_of(f.name) == Some(value: true) { public = public.with_entry(new_name, true); }
+            renamed = renamed.with_entry(f.name, new_name);
           }
+          updated.name = new_name;
         }
       }
     }
+    made = made.push(updated);
   }
+  ResolvedFuncs(funcs: made, public: public)
 }
 
 fn with_trait_params(self: TypeResolver, traits: &[TraitDecl@compiler/source]) -> TypeResolver {
@@ -452,9 +403,8 @@ fn with_trait_params(self: TypeResolver, traits: &[TraitDecl@compiler/source]) -
 }
 
 fn resolve_program_types(self: Program@compiler/source, tr: TypeResolver) -> Program@compiler/source {
-  let impls_res = tr.resolve_impls_types(self.impls, empty_map());
-  let funcs_res = tr.resolve_funcs_types(self.funcs, self.externs, impls_res.renames,
-    ResolvedFuncsState(funcs: [], public: self.public, renamed: empty_map()));
+  let impls_res = tr.resolve_impls_types(&self.impls, empty_map());
+  let funcs_res = tr.resolve_funcs_types(&self.funcs, self.externs, impls_res.renames, self.public);
   {
     let mut updated = self;
     updated.records = tr.resolve_records_types(&self.records);
