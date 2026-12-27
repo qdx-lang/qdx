@@ -36,50 +36,46 @@ pub fn push_from(base: i64, disp: i64) -> Code@compiler/x86[Destination@compiler
   (rex ++ push_rm@compiler/x86 ++ u8(rm_frame_base@compiler/x86 | push_rm_reg_bits | (base & register_low_bits@compiler/x86)).byte() ++ sib ++ disp.imm32@compiler/x86()).raw@compiler/x86()
 }
 
-pub fn find_common_prefix(self: List[i64], other: List[i64]) -> i64 {
-  match self {
-    Nil() => 0,
-    Cons(head, tail) => match other {
-      Nil() => 0,
-      Cons(first, later) => if head == first { 1 + tail.find_common_prefix(later) } else { 0 }
-    }
-  }
+pub fn find_common_prefix(self: Vec[i64], other: Vec[i64]) -> i64 {
+  let mut at = 0;
+  while at < self.len() and at < other.len() and self.at(at) == other.at(at) { at = at + 1; }
+  at
 }
 
 pub fn count_common_registers() -> i64 { argument_registers@compiler/places().find_common_prefix(indirect_argument_registers@compiler/places()) }
 
 pub record YmmCapture { register: i64, disp: i64 }
 
-pub record ClosureShape { explicit: i64, total: i64, capture_disps: List[i64], ymm_captures: List[YmmCapture] }
+pub record ClosureShape { explicit: i64, total: i64, capture_disps: Vec[i64], ymm_captures: Vec[YmmCapture] }
 
-pub fn capture_disp(self: ClosureShape, position: i64) -> i64 { self.capture_disps.int_at@compiler/places(position - self.explicit) }
+pub fn capture_disp(self: ClosureShape, position: i64) -> i64 { self.capture_disps.at(position - self.explicit) }
 
 fn count(self: Vec[bool], wanted: bool) -> i64 {
   self.filter(|flag| flag == wanted).len()
 }
 
-fn word_capture_disps(flags: Vec[bool], places: Vec[FieldPlace@compiler/check/checked]) -> List[i64] {
-  let mut disps: List[i64] = [];
+fn word_capture_disps(flags: Vec[bool], places: Vec[FieldPlace@compiler/check/checked]) -> Vec[i64] {
+  let mut disps: Vec[i64] = empty_vec();
   for index in 0..flags.len() {
-    if not flags.at(index) { disps = Cons(head: places.at(index).offset, tail: disps); }
+    if not flags.at(index) { disps = disps.push(places.at(index).offset); }
   }
-  disps.reverse()
+  disps
 }
 
-fn vector_captures(flags: Vec[bool], places: Vec[FieldPlace@compiler/check/checked], first_register: i64) -> List[YmmCapture] {
+fn vector_captures(flags: Vec[bool], places: Vec[FieldPlace@compiler/check/checked], first_register: i64) -> Vec[YmmCapture] {
   if first_register + flags.count(true) > ymm_register_count@compiler/places() {
     panic("a closure passes more than {} vectors, which a call through a function value cannot carry", ymm_register_count@compiler/places())
   } else {
-    let mut captures: List[YmmCapture] = [];
+    let mut captures: Vec[YmmCapture] = empty_vec();
     let mut register = first_register;
     for index in 0..flags.len() {
       if flags.at(index) {
-        captures = Cons(head: YmmCapture(register: ymm_argument_registers@compiler/places().int_at@compiler/places(register),
-          disp: places.at(index).offset), tail: captures);
+        captures = captures.push(YmmCapture(register: ymm_argument_registers@compiler/places().at(register),
+          disp: places.at(index).offset));
         register = register + 1;
       }
     }
-    captures.reverse()
+    captures
   }
 }
 
@@ -91,35 +87,25 @@ pub fn closure_shape_of(explicit_ymm: Vec[bool], capture_ymm: Vec[bool], layout:
     ymm_captures: vector_captures(capture_ymm, places, explicit_ymm.count(true)))
 }
 
-fn load_vector_captures(self: List[YmmCapture]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(head, tail) => vmovdqu_load_mem@compiler/x86[Destination@compiler/destination](head.register, register_rax@compiler/x86, head.disp)
-      .seq(tail.load_vector_captures())
-  }
+fn load_vector_captures(self: Vec[YmmCapture]) -> Code@compiler/x86[Destination@compiler/destination] {
+  self.reverse().fold(CEmpty(), |later, capture|
+    vmovdqu_load_mem@compiler/x86[Destination@compiler/destination](capture.register, register_rax@compiler/x86, capture.disp).seq(later))
 }
 
 pub fn word_count(self: Vec[bool]) -> i64 { self.count(false) }
-
-pub fn register_at(self: List[i64], position: i64) -> i64 {
-  match self {
-    Nil() => panic("a closure entry ran out of registers"),
-    Cons(head, tail) => if position == 0 { head } else { tail.register_at(position - 1) }
-  }
-}
 
 pub fn captures_into_low(self: ClosureShape, position: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   if position >= self.total or position >= count_common_registers() { CEmpty() }
   else if position < self.explicit { self.captures_into_low(position + 1) }
   else {
-    load@compiler/x86(argument_registers@compiler/places().register_at(position), register_rax@compiler/x86, self.capture_disp(position))
+    load@compiler/x86(argument_registers@compiler/places().at(position), register_rax@compiler/x86, self.capture_disp(position))
       .seq(self.captures_into_low(position + 1))
   }
 }
 
 pub fn push_source(self: ClosureShape, position: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   if position >= self.explicit { push_from(register_rax@compiler/x86, self.capture_disp(position)) }
-  else if position < indirect_register_count@compiler/places() { push_register@compiler/x86(indirect_argument_registers@compiler/places().register_at(position)) }
+  else if position < indirect_register_count@compiler/places() { push_register@compiler/x86(indirect_argument_registers@compiler/places().at(position)) }
   else { push_from_rbp@compiler/x86(word * (saved_words_above_frame_base@compiler/places + self.explicit - 1 - position)) }
 }
 
@@ -128,7 +114,7 @@ pub fn push_sources(self: ClosureShape, from: i64, to: i64) -> Code@compiler/x86
 }
 
 pub fn pop_registers(from: i64, to: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  if to <= from { CEmpty() } else { pop_register@compiler/x86(argument_registers@compiler/places().register_at(to - 1)).seq(pop_registers(from, to - 1)) }
+  if to <= from { CEmpty() } else { pop_register@compiler/x86(argument_registers@compiler/places().at(to - 1)).seq(pop_registers(from, to - 1)) }
 }
 
 pub fn closure_entry_code(name: string, shape: ClosureShape) -> Code@compiler/x86[Destination@compiler/destination] {

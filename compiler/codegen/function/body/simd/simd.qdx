@@ -402,21 +402,21 @@ pub fn return_vectors(self: OrderedMap@std/collections/ordered_map[string, Place
   self.vectors_into(atoms, ymm_return_registers@compiler/places())
 }
 
-pub fn vectors_into(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], atoms: Vec[Atom@compiler/ir/tree], targets: List[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
+pub fn vectors_into(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], atoms: Vec[Atom@compiler/ir/tree], targets: Vec[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
   let placed = self.arrange_vectors(atoms, targets);
-  placed.moves.sequence_ymm_moves().seq(placed.loads.fold(CEmpty(), |code, load| code.seq(self.load_ymm(load.target, load.source))))
+  placed.moves.sequence_ymm_moves().seq(placed.loads.reverse().fold(CEmpty(), |code, load| code.seq(self.load_ymm(load.target, load.source))))
 }
 
-fn arrange_vectors(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], atoms: Vec[Atom@compiler/ir/tree], targets: List[i64]) -> Arranged@compiler/places {
+fn arrange_vectors(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], atoms: Vec[Atom@compiler/ir/tree], targets: Vec[i64]) -> Arranged@compiler/places {
   if atoms.len() > targets.len() { panic("there are more vectors than registers to put them in") } else {
-    let mut placed = Arranged@compiler/places(moves: [], loads: []);
+    let mut placed = Arranged@compiler/places(moves: empty_vec(), loads: empty_vec());
     let mut at = 0;
     for target in targets {
       if at == atoms.len() { break; }
       let atom = atoms.at(at);
       match self.vector_register(atom) {
-        Some(number) => if number != target { placed.moves = Cons(head: RegMove@compiler/places(target: target, source: number), tail: placed.moves); },
-        None() => { placed.loads = Cons(head: LoadMove@compiler/places(target: target, source: atom), tail: placed.loads); }
+        Some(number) => if number != target { placed.moves = placed.moves.push(RegMove@compiler/places(target: target, source: number)); },
+        None() => { placed.loads = placed.loads.push(LoadMove@compiler/places(target: target, source: atom)); }
       }
       at = at + 1;
     }
@@ -432,17 +432,16 @@ fn vector_register(self: OrderedMap@std/collections/ordered_map[string, Place@co
   }
 }
 
-pub fn sequence_ymm_moves(self: List[RegMove@compiler/places]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(..) => match self.free_move@compiler/places(self) {
+pub fn sequence_ymm_moves(self: Vec[RegMove@compiler/places]) -> Code@compiler/x86[Destination@compiler/destination] {
+  if self.is_empty() { CEmpty() }
+  else {
+    match self.free_move@compiler/places() {
       Some(free) => vmovdqa_ymm@compiler/x86(free.target, free.source).seq(self.without_move@compiler/places(free).sequence_ymm_moves()),
-      None() => match self {
-        Nil() => CEmpty(),
-        Cons(first, _) => vmovdqa_ymm@compiler/x86(ymm_scratch@compiler/places, first.source)
-          .seq3(vmovdqa_ymm@compiler/x86(first.source, first.target),
-            vmovdqa_ymm@compiler/x86(first.target, ymm_scratch@compiler/places))
-          .seq(self.after_swap@compiler/places(first.target, first.source).sequence_ymm_moves())
+      None() => {
+        let last = self.at(self.len() - 1);
+        vmovdqa_ymm@compiler/x86(ymm_scratch@compiler/places, last.source)
+          .seq3(vmovdqa_ymm@compiler/x86(last.source, last.target), vmovdqa_ymm@compiler/x86(last.target, ymm_scratch@compiler/places))
+          .seq(self.after_swap@compiler/places(last.target, last.source).sequence_ymm_moves())
       }
     }
   }
@@ -483,46 +482,37 @@ pub fn value_returns_ymm_in(self: Value@compiler/ir/tree, sigs: SimdSigs@compile
   }
 }
 
-pub record MixedStackInfo { disps: List[i64], total_bytes: i64 }
+pub record MixedStackInfo { disps: Vec[i64], total_bytes: i64 }
 
-fn mixed_stack_sizes(flags: Vec[bool]) -> List[i64] {
-  let mut sizes: List[i64] = [];
+fn mixed_stack_sizes(flags: Vec[bool]) -> Vec[i64] {
+  let mut sizes: Vec[i64] = vec_with_capacity(flags.len());
   let mut words = 0;
   let mut vectors = 0;
   for is_ymm in flags {
     if is_ymm {
-      sizes = Cons(head: if vectors >= ymm_register_count@compiler/places() { simd_bytes } else { 0 }, tail: sizes);
+      sizes = sizes.push(if vectors >= ymm_register_count@compiler/places() { simd_bytes } else { 0 });
       vectors = vectors + 1;
     } else {
-      sizes = Cons(head: if words >= register_count@compiler/places() { word } else { 0 }, tail: sizes);
+      sizes = sizes.push(if words >= register_count@compiler/places() { word } else { 0 });
       words = words + 1;
     }
   }
-  sizes.reverse()
+  sizes
 }
 
-fn sum_ints(self: List[i64]) -> i64 {
-  match self {
-    Nil() => 0,
-    Cons(head, tail) => head + tail.sum_ints()
+fn disps_from_sizes(self: Vec[i64], total: i64) -> Vec[i64] {
+  let mut disps: Vec[i64] = vec_with_capacity(self.len());
+  let mut left = total;
+  for size in self {
+    left = left - size;
+    disps = disps.push(if size == 0 { 0 } else { word * saved_words_above_frame_base@compiler/places + left });
   }
-}
-
-fn disps_from_sizes(self: List[i64], remaining_bytes: i64) -> List[i64] {
-  match self {
-    Nil() => [],
-    Cons(sz, tail) =>
-      if sz == 0 { Cons(head: 0, tail: tail.disps_from_sizes(remaining_bytes)) }
-      else {
-        let after = remaining_bytes - sz;
-        Cons(head: word * saved_words_above_frame_base@compiler/places + after, tail: tail.disps_from_sizes(after))
-      }
-  }
+  disps
 }
 
 pub fn mixed_param_stack(flags: Vec[bool]) -> MixedStackInfo {
   let sizes = mixed_stack_sizes(flags);
-  let total = sizes.sum_ints();
+  let total = sizes.fold(0, |sum, size| sum + size);
   MixedStackInfo(disps: sizes.disps_from_sizes(total), total_bytes: total)
 }
 

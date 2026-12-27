@@ -1,17 +1,10 @@
 const word: i64 = word_size@std/arch
 
-pub fn stack_slots(self: List[i64], index: i64) -> List[i64] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => if index >= register_count@compiler/places() { self } else { tail.stack_slots(index + 1) }
-  }
-}
-
 pub record SpotMove { target: Spot@compiler/places, source: Spot@compiler/places }
 
 pub record FixedMove { target: Spot@compiler/places, source: Atom@compiler/ir/tree }
 
-pub record TailMoves { moves: List[SpotMove], fixed: List[FixedMove], wide: List[FixedMove] }
+pub record TailMoves { moves: Vec[SpotMove], fixed: Vec[FixedMove], wide: Vec[FixedMove] }
 
 pub fn spot_of(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], a: Atom@compiler/ir/tree) -> Option[Spot@compiler/places] {
   match a.atom_name@compiler/places() {
@@ -44,37 +37,31 @@ pub fn fits_slot(self: Atom@compiler/ir/tree) -> bool {
   }
 }
 
-fn target_at(self: List[i64], index: i64) -> Spot@compiler/places {
-  if index < register_count@compiler/places() { AtRegister@compiler/places(number: argument_registers@compiler/places().int_at@compiler/places(index)) }
-  else {
-    match self {
-      Cons(disp, _) => AtSlot@compiler/places(disp: disp),
-      Nil() => panic("a parameter has no place on the stack")
-    }
-  }
+fn target_at(self: Vec[i64], index: i64) -> Spot@compiler/places {
+  if index < register_count@compiler/places() { AtRegister@compiler/places(number: argument_registers@compiler/places().at(index)) }
+  else { AtSlot@compiler/places(disp: self.at(index)) }
 }
 
-pub fn argument_targets(self: List[i64], index: i64) -> List[Spot@compiler/places] {
-  match self {
-    Nil() => [],
-    Cons(_, tail) => Cons(head: self.target_at(index), tail: tail.argument_targets(index + 1))
-  }
+pub fn argument_targets(self: Vec[i64]) -> Vec[Spot@compiler/places] {
+  let mut targets = vec_with_capacity(self.len());
+  for index in 0..self.len() { targets = targets.push(self.target_at(index)); }
+  targets
 }
 
-pub fn plan_tail(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], targets: List[Spot@compiler/places], args: Vec[Atom@compiler/ir/tree]) -> TailMoves {
+pub fn plan_tail(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], targets: Vec[Spot@compiler/places], args: Vec[Atom@compiler/ir/tree]) -> TailMoves {
   if args.len() > targets.len() { panic("a call to itself passes more than its parameters") } else {
-    let mut plan = TailMoves(moves: [], fixed: [], wide: []);
-    let mut at = targets.len();
-    for target in targets.reverse() {
+    let mut plan = TailMoves(moves: empty_vec(), fixed: empty_vec(), wide: empty_vec());
+    let mut at = args.len();
+    while at > 0 {
       at = at - 1;
-      if at >= args.len() { continue; }
+      let target = targets.at(at);
       let arg = args.at(at);
       match self.spot_of(arg) {
-        Some(source) => if source != target { plan.moves = Cons(head: SpotMove(target: target, source: source), tail: plan.moves); },
+        Some(source) => if source != target { plan.moves = plan.moves.push(SpotMove(target: target, source: source)); },
         None() => {
           let placed = FixedMove(target: target, source: arg);
-          if target.is_register() or arg.fits_slot() { plan.fixed = Cons(head: placed, tail: plan.fixed); }
-          else { plan.wide = Cons(head: placed, tail: plan.wide); }
+          if target.is_register() or arg.fits_slot() { plan.fixed = plan.fixed.push(placed); }
+          else { plan.wide = plan.wide.push(placed); }
         }
       }
     }
@@ -82,19 +69,16 @@ pub fn plan_tail(self: OrderedMap@std/collections/ordered_map[string, Place@comp
   }
 }
 
-fn popped_into_slots(self: List[FixedMove]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(head, tail) => tail.popped_into_slots().seq(match head.target {
-      AtSlot(disp) => pop_frame@compiler/x86(disp),
-      AtRegister(_) => panic("a wide value for a register waits on the stack")
-    })
-  }
+fn popped_into_slots(self: Vec[FixedMove]) -> Code@compiler/x86[Destination@compiler/destination] {
+  self.fold(CEmpty(), |code, move| code.seq(match move.target {
+    AtSlot(disp) => pop_frame@compiler/x86(disp),
+    AtRegister(_) => panic("a wide value for a register waits on the stack")
+  }))
 }
 
-pub fn jump_moves(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], targets: List[Spot@compiler/places], args: Vec[Atom@compiler/ir/tree], depth: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+pub fn jump_moves(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], targets: Vec[Spot@compiler/places], args: Vec[Atom@compiler/ir/tree], depth: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   let plan = self.plan_tail(targets, args);
-  self.push_atoms@compiler/codegen/function/operators(plan.wide.map(|w| w.source).to_vec())
+  self.push_atoms@compiler/codegen/function/operators(plan.wide.reverse().map(|w| w.source))
     .seq4(plan.tail_moves_done(depth), plan.fixed.fixed_done(self), plan.wide.popped_into_slots())
 }
 
@@ -122,23 +106,17 @@ pub fn store_spot(self: Spot@compiler/places, depth: i64) -> Code@compiler/x86[D
   }
 }
 
-pub fn reads_spot(self: List[SpotMove], wanted: Spot@compiler/places) -> bool { self.any(|item| item.source == wanted) }
+pub fn reads_spot(self: Vec[SpotMove], wanted: Spot@compiler/places) -> bool { self.any(|item| item.source == wanted) }
 
-pub fn unread_target(self: List[SpotMove], all: List[SpotMove]) -> Option[SpotMove] {
-  match self {
-    Nil() => None(),
-    Cons(head, tail) => if all.reads_spot(head.target) { tail.unread_target(all) } else { Some(value: head) }
-  }
+pub fn unread_target(self: Vec[SpotMove]) -> Option[SpotMove] {
+  let mut at = self.len() - 1;
+  while at >= 0 and self.reads_spot(self.at(at).target) { at = at - 1; }
+  if at < 0 { None() } else { Some(value: self.at(at)) }
 }
 
-pub fn without_spot_move(self: List[SpotMove], gone: SpotMove) -> List[SpotMove] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => if head.target == gone.target { tail } else { Cons(head: head, tail: tail.without_spot_move(gone)) }
-  }
-}
+pub fn without_spot_move(self: Vec[SpotMove], gone: SpotMove) -> Vec[SpotMove] { self.filter(|move| move.target != gone.target) }
 
-pub fn read_from(self: List[SpotMove], old: Spot@compiler/places, new: Spot@compiler/places) -> List[SpotMove] {
+pub fn read_from(self: Vec[SpotMove], old: Spot@compiler/places, new: Spot@compiler/places) -> Vec[SpotMove] {
   self.map(|item| SpotMove(target: item.target, source: if item.source == old { new } else { item.source }))
 }
 
@@ -149,87 +127,61 @@ pub fn is_register(self: Spot@compiler/places) -> bool {
   }
 }
 
-pub fn all_registers(self: List[Spot@compiler/places]) -> bool { self.all(|item| item.is_register()) }
+pub fn all_registers(self: Vec[Spot@compiler/places]) -> bool { self.all(|item| item.is_register()) }
 
-pub fn targets(self: List[Spot@compiler/places]) -> List[i64] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head {
-      AtRegister(number) => Cons(head: number, tail: tail.targets()),
-      AtSlot(_) => tail.targets()
-    }
-  }
+pub fn targets(self: Vec[Spot@compiler/places]) -> Vec[i64] {
+  self.fold(empty_vec(), |numbers, spot| match spot {
+    AtRegister(number) => numbers.push(number),
+    AtSlot(_) => numbers
+  })
 }
 
-pub fn read_into_registers(self: List[SpotMove], wanted: Spot@compiler/places) -> bool { self.all(|item| (item.source != wanted or item.target.is_register())) }
+pub fn read_into_registers(self: Vec[SpotMove], wanted: Spot@compiler/places) -> bool { self.all(|item| (item.source != wanted or item.target.is_register())) }
 
-pub fn cheapest_to_save(self: List[SpotMove], all: List[SpotMove], first: SpotMove) -> SpotMove {
-  match self {
-    Nil() => first,
-    Cons(head, tail) => if head.target.is_register() and all.read_into_registers(head.target) { head }
-      else { tail.cheapest_to_save(all, first) }
-  }
+pub fn spot_to_save(self: Vec[SpotMove], otherwise: Vec[SpotMove]) -> SpotMove {
+  let mut at = self.len() - 1;
+  while at >= 0 and not (self.at(at).target.is_register() and self.read_into_registers(self.at(at).target)) { at = at - 1; }
+  if at < 0 { otherwise.at(otherwise.len() - 1) } else { self.at(at) }
 }
 
-pub fn writes_spot(self: List[SpotMove], wanted: Spot@compiler/places) -> bool { self.any(|item| item.target == wanted) }
+pub fn writes_spot(self: Vec[SpotMove], wanted: Spot@compiler/places) -> bool { self.any(|item| item.target == wanted) }
 
-pub fn waits(self: SpotMove, all: List[SpotMove]) -> bool {
+pub fn waits(self: SpotMove, all: Vec[SpotMove]) -> bool {
   self.target.is_register() and not self.source.is_register() and not all.reads_spot(self.target)
     and not all.writes_spot(self.source)
 }
 
-pub record SplitMoves { now: List[SpotMove], later: List[SpotMove] }
+pub record SplitMoves { now: Vec[SpotMove], later: Vec[SpotMove] }
 
-pub fn split_waiting(self: List[SpotMove], all: List[SpotMove]) -> SplitMoves {
-  match self {
-    Nil() => SplitMoves(now: [], later: []),
-    Cons(head, tail) => {
-      let rest = tail.split_waiting(all);
-      if head.waits(all) { SplitMoves(now: rest.now, later: Cons(head: head, tail: rest.later)) }
-      else { SplitMoves(now: Cons(head: head, tail: rest.now), later: rest.later) }
-    }
-  }
+pub fn split_waiting(self: Vec[SpotMove]) -> SplitMoves {
+  SplitMoves(now: self.filter(|move| not move.waits(self)), later: self.filter(|move| move.waits(self)))
 }
 
-pub fn targets_of(self: List[SpotMove]) -> List[i64] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head.target {
-      AtRegister(number) => Cons(head: number, tail: tail.targets_of()),
-      AtSlot(_) => tail.targets_of()
-    }
-  }
+pub fn targets_of(self: Vec[SpotMove]) -> Vec[i64] {
+  self.fold(empty_vec(), |numbers, move| match move.target {
+    AtRegister(number) => numbers.push(number),
+    AtSlot(_) => numbers
+  })
 }
 
-pub fn free_fixed_targets(self: List[FixedMove], moves: List[SpotMove]) -> List[i64] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head.target {
-      AtRegister(number) => if moves.reads_spot(head.target) { tail.free_fixed_targets(moves) }
-        else { Cons(head: number, tail: tail.free_fixed_targets(moves)) },
-      AtSlot(_) => tail.free_fixed_targets(moves)
-    }
-  }
+pub fn free_fixed_targets(self: Vec[FixedMove], moves: Vec[SpotMove]) -> Vec[i64] {
+  self.fold(empty_vec(), |numbers, move| match move.target {
+    AtRegister(number) => if moves.reads_spot(move.target) { numbers } else { numbers.push(number) },
+    AtSlot(_) => numbers
+  })
 }
 
-pub fn spot_moves_in_order(self: List[SpotMove]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(head, tail) => move_spot(head.target, head.source).seq(tail.spot_moves_in_order())
-  }
+pub fn spot_moves_in_order(self: Vec[SpotMove]) -> Code@compiler/x86[Destination@compiler/destination] {
+  self.fold(CEmpty(), |later, move| move_spot(move.target, move.source).seq(later))
 }
 
-pub fn register_moves(self: List[SpotMove]) -> List[SpotMove] { self.filter(|item| item.target.is_register()) }
+pub fn register_moves(self: Vec[SpotMove]) -> Vec[SpotMove] { self.filter(|item| item.target.is_register()) }
 
-pub fn unread_registers(self: List[SpotMove], all: List[SpotMove]) -> List[i64] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match head.target {
-      AtRegister(number) => if all.reads_spot(head.target) { tail.unread_registers(all) }
-        else { Cons(head: number, tail: tail.unread_registers(all)) },
-      AtSlot(_) => tail.unread_registers(all)
-    }
-  }
+pub fn unread_registers(self: Vec[SpotMove]) -> Vec[i64] {
+  self.fold(empty_vec(), |numbers, move| match move.target {
+    AtRegister(number) => if self.reads_spot(move.target) { numbers } else { numbers.push(number) },
+    AtSlot(_) => numbers
+  })
 }
 
 pub record SlotCopy { move: SpotMove, target: i64, source: i64 }
@@ -244,51 +196,49 @@ pub fn as_slot_copy(self: SpotMove) -> Option[SlotCopy] {
   }
 }
 
-pub fn unread_slot_copy(self: List[SpotMove], all: List[SpotMove]) -> Option[SlotCopy] {
-  match self {
-    Nil() => None(),
-    Cons(head, tail) => match head.as_slot_copy() {
-      Some(copy) => if all.reads_spot(head.target) { tail.unread_slot_copy(all) } else { Some(value: copy) },
-      None() => tail.unread_slot_copy(all)
+pub fn unread_slot_copy(self: Vec[SpotMove]) -> Option[SlotCopy] {
+  self.fold(None(), |found, move| if self.reads_spot(move.target) { found } else {
+    match move.as_slot_copy() {
+      Some(copy) => Some(value: copy),
+      None() => found
     }
-  }
+  })
 }
 
-pub fn spot_moves_done(self: List[SpotMove], depth: i64, scratch: List[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self.unread_slot_copy(self) {
+pub fn spot_moves_done(self: Vec[SpotMove], depth: i64, scratch: Vec[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
+  match self.unread_slot_copy() {
     Some(copy) => {
       let rest = self.without_spot_move(copy.move);
-      match rest.unread_registers(rest) ++ scratch {
-        Cons(spare, _) => mov_register_from_frame@compiler/x86(spare, copy.source).seq(mov_frame_from_register@compiler/x86(copy.target, spare))
-          .seq(rest.spot_moves_done(depth, scratch)),
-        Nil() => match rest.register_moves() {
-          Cons(first, _) => {
-            let blocked = rest.cheapest_to_save(rest, first).target;
-            let saved = AtSlot@compiler/places(disp: local_disp@compiler/places(depth));
-            blocked.store_spot(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, scratch))
-          },
-          Nil() => self.spot_moves_in_turn(depth, scratch)
-        }
+      let spare = scratch ++ rest.unread_registers();
+      if not spare.is_empty() {
+        let number = spare.at(spare.len() - 1);
+        mov_register_from_frame@compiler/x86(number, copy.source).seq(mov_frame_from_register@compiler/x86(copy.target, number))
+          .seq(rest.spot_moves_done(depth, scratch))
+      }
+      else if rest.register_moves().is_empty() { self.spot_moves_in_turn(depth, scratch) }
+      else {
+        let blocked = rest.spot_to_save(rest.register_moves()).target;
+        let saved = AtSlot@compiler/places(disp: local_disp@compiler/places(depth));
+        blocked.store_spot(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, scratch))
       }
     },
     None() => self.spot_moves_in_turn(depth, scratch)
   }
 }
 
-pub fn spot_moves_in_turn(self: List[SpotMove], depth: i64, scratch: List[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(first, _) => match self.unread_target(self) {
+pub fn spot_moves_in_turn(self: Vec[SpotMove], depth: i64, scratch: Vec[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
+  if self.is_empty() { CEmpty() }
+  else {
+    match self.unread_target() {
       Some(free) => move_spot(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth, scratch)),
       None() => {
-        let blocked = self.cheapest_to_save(self, first).target;
-        match scratch {
-          Cons(spare, others) => move_spot(AtRegister@compiler/places(number: spare), blocked)
-            .seq(self.read_from(blocked, AtRegister@compiler/places(number: spare)).spot_moves_done(depth, others)),
-          Nil() => {
-            let saved = AtSlot@compiler/places(disp: local_disp@compiler/places(depth));
-            blocked.store_spot(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, []))
-          }
+        let blocked = self.spot_to_save(self).target;
+        if scratch.is_empty() {
+          let saved = AtSlot@compiler/places(disp: local_disp@compiler/places(depth));
+          blocked.store_spot(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, empty_vec()))
+        } else {
+          let spare = AtRegister@compiler/places(number: scratch.at(scratch.len() - 1));
+          move_spot(spare, blocked).seq(self.read_from(blocked, spare).spot_moves_done(depth, scratch.without_last()))
         }
       }
     }
@@ -296,25 +246,22 @@ pub fn spot_moves_in_turn(self: List[SpotMove], depth: i64, scratch: List[i64]) 
 }
 
 pub fn tail_moves_done(self: TailMoves, depth: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  let split = self.moves.split_waiting(self.moves);
-  let scratch = split.later.targets_of() ++ self.fixed.free_fixed_targets(split.now);
+  let split = self.moves.split_waiting();
+  let scratch = self.fixed.free_fixed_targets(split.now) ++ split.later.targets_of();
   split.now.spot_moves_done(depth, scratch).seq(split.later.spot_moves_in_order())
 }
 
-pub fn fixed_done(self: List[FixedMove], env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(head, tail) => match head.target {
-      AtRegister(number) => env.load_into@compiler/places(number, head.source),
-      AtSlot(disp) => mov_frame_imm32@compiler/x86(disp, match head.source.kind {
-        AInt(value) => value,
-        ABool(value) => value.bool_value@compiler/places(),
-        ABytes(_) => panic("a text reached a parameter slot of a tail call"),
-        AFn(_) => panic("a function reached a parameter slot of a tail call"),
-        AVar(_) => panic("a name reached a parameter slot as a fixed value")
-      })
-    }.seq(tail.fixed_done(env))
-  }
+pub fn fixed_done(self: Vec[FixedMove], env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places]) -> Code@compiler/x86[Destination@compiler/destination] {
+  self.fold(CEmpty(), |later, move| match move.target {
+    AtRegister(number) => env.load_into@compiler/places(number, move.source),
+    AtSlot(disp) => mov_frame_imm32@compiler/x86(disp, match move.source.kind {
+      AInt(value) => value,
+      ABool(value) => value.bool_value@compiler/places(),
+      ABytes(_) => panic("a text reached a parameter slot of a tail call"),
+      AFn(_) => panic("a function reached a parameter slot of a tail call"),
+      AVar(_) => panic("a name reached a parameter slot as a fixed value")
+    })
+  }.seq(later))
 }
 
 pub fn indirect_entry_into_rcx() -> Code@compiler/x86[Destination@compiler/destination] {

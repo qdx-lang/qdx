@@ -21,18 +21,18 @@ pub fn text_into(self: bytes, target: i64) -> Code@compiler/x86[Destination@comp
   lea_reg_to@compiler/x86(target, ToConst(data: self.len().imm64@compiler/x86() ++ self ++ "\x00"))
 }
 
-pub fn argument_registers() -> List[i64] {
+pub fn argument_registers() -> Vec[i64] {
   [register_rdi@compiler/x86, register_rsi@compiler/x86, register_rdx@compiler/x86, register_r10@compiler/x86, register_r8@compiler/x86, register_r9@compiler/x86, register_rax@compiler/x86, register_rcx@compiler/x86,
-    register_r11@compiler/x86, register_rbx@compiler/x86, register_r12@compiler/x86]
+    register_r11@compiler/x86, register_rbx@compiler/x86, register_r12@compiler/x86].to_vec()
 }
 
 pub fn register_count() -> i64 { argument_registers().len() }
 
 pub fn ymm_register_count() -> i64 { 8 }
 
-pub fn indirect_argument_registers() -> List[i64] {
+pub fn indirect_argument_registers() -> Vec[i64] {
   [register_rdi@compiler/x86, register_rsi@compiler/x86, register_rdx@compiler/x86, register_r10@compiler/x86, register_r8@compiler/x86, register_r9@compiler/x86, register_r11@compiler/x86, register_rbx@compiler/x86,
-    register_r12@compiler/x86]
+    register_r12@compiler/x86].to_vec()
 }
 
 pub fn indirect_register_count() -> i64 { indirect_argument_registers().len() }
@@ -41,19 +41,12 @@ pub record RegMove { target: i64, source: i64 }
 
 pub record LoadMove { target: i64, source: Atom@compiler/ir/tree }
 
-pub record Arranged { moves: List[RegMove], loads: List[LoadMove] }
-
-pub fn int_at(self: List[i64], index: i64) -> i64 {
-  match self {
-    Nil() => panic("no register for an argument"),
-    Cons(head, tail) => if index == 0 { head } else { tail.int_at(index - 1) }
-  }
-}
+pub record Arranged { moves: Vec[RegMove], loads: Vec[LoadMove] }
 
 pub fn call_register(indirect: bool, index: i64) -> i64 {
-  if not indirect { argument_registers().int_at(index) }
+  if not indirect { argument_registers().at(index) }
   else if index == 0 { register_rax@compiler/x86 }
-  else { indirect_argument_registers().int_at(index - 1) }
+  else { indirect_argument_registers().at(index - 1) }
 }
 
 pub fn call_register_count(indirect: bool) -> i64 {
@@ -80,14 +73,14 @@ pub fn arrange_arg(self: OrderedMap@std/collections/ordered_map[string, Place], 
   };
   match source {
     Some(number) => if number == target { done }
-      else { Arranged(moves: Cons(head: RegMove(target: target, source: number), tail: done.moves), loads: done.loads) },
-    None() => Arranged(moves: done.moves, loads: Cons(head: LoadMove(target: target, source: arg), tail: done.loads))
+      else { Arranged(moves: done.moves.push(RegMove(target: target, source: number)), loads: done.loads) },
+    None() => Arranged(moves: done.moves, loads: done.loads.push(LoadMove(target: target, source: arg)))
   }
 }
 
-pub fn arrange_into(self: OrderedMap@std/collections/ordered_map[string, Place], args: Vec[Atom@compiler/ir/tree], targets: List[i64]) -> Arranged {
+pub fn arrange_into(self: OrderedMap@std/collections/ordered_map[string, Place], args: Vec[Atom@compiler/ir/tree], targets: Vec[i64]) -> Arranged {
   if args.len() > targets.len() { panic("there are more values than registers to put them in") } else {
-    let mut placed = Arranged(moves: [], loads: []);
+    let mut placed = Arranged(moves: empty_vec(), loads: empty_vec());
     let mut at = 0;
     for target in targets {
       if at == args.len() { break; }
@@ -98,7 +91,7 @@ pub fn arrange_into(self: OrderedMap@std/collections/ordered_map[string, Place],
   }
 }
 
-pub fn args_in_homes(self: OrderedMap@std/collections/ordered_map[string, Place], args: Vec[Atom@compiler/ir/tree], homes: List[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
+pub fn args_in_homes(self: OrderedMap@std/collections/ordered_map[string, Place], args: Vec[Atom@compiler/ir/tree], homes: Vec[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
   let placed = self.arrange_into(args, homes);
   placed.moves.sequence().seq(self.perform(placed.loads))
 }
@@ -106,53 +99,38 @@ pub fn args_in_homes(self: OrderedMap@std/collections/ordered_map[string, Place]
 #[derive(Equal)]
 pub union Spot { AtRegister(number: i64), AtSlot(disp: i64) }
 
-pub record ParamHomes { gpr: List[Spot], ymm: List[i64] }
+pub record ParamHomes { gpr: Vec[Spot], ymm: Vec[i64] }
 
-pub fn homes_of(self: Vec[string], registers: OrderedMap@std/collections/ordered_map[string, i64]) -> Option[List[i64]] {
-  let mut homes: List[i64] = [];
-  for name in self { homes = Cons(head: registers.value_of(name)?, tail: homes); }
-  Some(value: homes.reverse())
+pub fn homes_of(self: Vec[string], registers: OrderedMap@std/collections/ordered_map[string, i64]) -> Option[Vec[i64]] {
+  let mut homes: Vec[i64] = vec_with_capacity(self.len());
+  for name in self { homes = homes.push(registers.value_of(name)?); }
+  Some(value: homes)
 }
 
-pub fn is_source(self: List[RegMove], number: i64) -> bool {
-  match self {
-    Nil() => false,
-    Cons(head, tail) => head.source == number or tail.is_source(number)
-  }
+pub fn is_source(self: Vec[RegMove], number: i64) -> bool { self.any(|move| move.source == number) }
+
+pub fn free_move(self: Vec[RegMove]) -> Option[RegMove] {
+  let mut at = self.len() - 1;
+  while at >= 0 and self.is_source(self.at(at).target) { at = at - 1; }
+  if at < 0 { None() } else { Some(value: self.at(at)) }
 }
 
-pub fn free_move(self: List[RegMove], all: List[RegMove]) -> Option[RegMove] {
-  match self {
-    Nil() => None(),
-    Cons(head, tail) => if all.is_source(head.target) { tail.free_move(all) } else { Some(value: head) }
-  }
+pub fn without_move(self: Vec[RegMove], gone: RegMove) -> Vec[RegMove] { self.filter(|move| move.target != gone.target) }
+
+pub fn after_swap(self: Vec[RegMove], first: i64, second: i64) -> Vec[RegMove] {
+  self.map(|move| RegMove(target: move.target, source: if move.source == first { second } else if move.source == second { first } else { move.source }))
+    .filter(|move| move.source != move.target)
 }
 
-pub fn without_move(self: List[RegMove], gone: RegMove) -> List[RegMove] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => if head.target == gone.target { tail } else { Cons(head: head, tail: tail.without_move(gone)) }
-  }
-}
-
-pub fn after_swap(self: List[RegMove], first: i64, second: i64) -> List[RegMove] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let source = if head.source == first { second } else if head.source == second { first } else { head.source };
-      if source == head.target { tail.after_swap(first, second) }
-      else { Cons(head: RegMove(target: head.target, source: source), tail: tail.after_swap(first, second)) }
-    }
-  }
-}
-
-pub fn sequence(self: List[RegMove]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(head, _) => match self.free_move(self) {
+pub fn sequence(self: Vec[RegMove]) -> Code@compiler/x86[Destination@compiler/destination] {
+  if self.is_empty() { CEmpty() }
+  else {
+    match self.free_move() {
       Some(free) => mov_registers@compiler/x86(free.target, free.source).seq(self.without_move(free).sequence()),
-      None() => xchg_registers@compiler/x86(head.target, head.source)
-        .seq(self.without_move(head).after_swap(head.target, head.source).sequence())
+      None() => {
+        let last = self.at(self.len() - 1);
+        xchg_registers@compiler/x86(last.target, last.source).seq(self.without_move(last).after_swap(last.target, last.source).sequence())
+      }
     }
   }
 }
@@ -176,11 +154,8 @@ pub fn load_into(self: OrderedMap@std/collections/ordered_map[string, Place], ta
   }
 }
 
-pub fn perform(self: OrderedMap@std/collections/ordered_map[string, Place], loads: List[LoadMove]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match loads {
-    Nil() => CEmpty(),
-    Cons(head, tail) => self.load_into(head.target, head.source).seq(self.perform(tail))
-  }
+pub fn perform(self: OrderedMap@std/collections/ordered_map[string, Place], loads: Vec[LoadMove]) -> Code@compiler/x86[Destination@compiler/destination] {
+  loads.fold(CEmpty(), |later, load| self.load_into(load.target, load.source).seq(later))
 }
 
 pub fn stack_args_from(self: Vec[Atom@compiler/ir/tree], first: i64) -> Vec[Atom@compiler/ir/tree] {
@@ -188,25 +163,18 @@ pub fn stack_args_from(self: Vec[Atom@compiler/ir/tree], first: i64) -> Vec[Atom
 }
 
 pub fn args_in_registers(self: OrderedMap@std/collections/ordered_map[string, Place], args: Vec[Atom@compiler/ir/tree]) -> Code@compiler/x86[Destination@compiler/destination] {
-  let placed = self.arrange_args_into(args, false, 0, Arranged(moves: [], loads: []));
+  let placed = self.arrange_args_into(args, false, 0, Arranged(moves: empty_vec(), loads: empty_vec()));
   placed.moves.sequence().seq(self.perform(placed.loads))
 }
 
 pub fn indirect_args_in_registers(self: OrderedMap@std/collections/ordered_map[string, Place], callee: Atom@compiler/ir/tree, args: Vec[Atom@compiler/ir/tree]) -> Code@compiler/x86[Destination@compiler/destination] {
-  let callee_placed = self.arrange_arg(callee, call_register(true, 0), Arranged(moves: [], loads: []));
+  let callee_placed = self.arrange_arg(callee, call_register(true, 0), Arranged(moves: empty_vec(), loads: empty_vec()));
   let placed = self.arrange_args_into(args, true, 1, callee_placed);
   placed.moves.sequence().seq(self.perform(placed.loads))
 }
 
-pub fn pop_into_slots(self: List[i64]) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self {
-    Nil() => CEmpty(),
-    Cons(head, tail) => pop_rax@compiler/x86().seq3(mov_frame_from_rax@compiler/x86(head), tail.pop_into_slots())
-  }
-}
-
 pub fn pop_registers(count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  if count == 0 { CEmpty() } else { pop_register@compiler/x86(argument_registers().int_at(count - 1)).seq(pop_registers(count - 1)) }
+  if count == 0 { CEmpty() } else { pop_register@compiler/x86(argument_registers().at(count - 1)).seq(pop_registers(count - 1)) }
 }
 
 pub fn ret_removing_words(count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
@@ -334,28 +302,21 @@ pub fn is_known_number(self: PlacedAtom@compiler/ir/tree) -> bool { self.value.c
 
 pub fn packs_in_rcx(self: Vec[PlacedAtom@compiler/ir/tree]) -> bool { self.filter(|f| not f.is_known_number()).len() > 1 }
 
-pub fn return_registers() -> List[i64] {
+pub fn return_registers() -> Vec[i64] {
   [register_rax@compiler/x86, register_rdx@compiler/x86, register_rcx@compiler/x86, register_rsi@compiler/x86, register_rdi@compiler/x86, register_r8@compiler/x86, register_r9@compiler/x86, register_r10@compiler/x86, register_r11@compiler/x86,
-    register_rbx@compiler/x86, register_r12@compiler/x86]
+    register_rbx@compiler/x86, register_r12@compiler/x86].to_vec()
 }
 
-pub fn ymm_return_registers() -> List[i64] { [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }
+pub fn ymm_return_registers() -> Vec[i64] { [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].to_vec() }
 
-pub fn first_registers(self: List[i64], n: i64) -> List[i64] {
-  if n <= 0 { [] } else {
-    match self {
-      Nil() => [],
-      Cons(head, tail) => Cons(head: head, tail: tail.first_registers(n - 1))
-    }
-  }
-}
+pub fn first_registers(self: Vec[i64], n: i64) -> Vec[i64] { self.slice(0, n.min(self.len())) }
 
 pub const ymm_acc: i64 = 0
 
 pub const ymm_scratch: i64 = 15
 
-pub fn ymm_argument_registers() -> List[i64] {
-  [0, 1, 2, 3, 4, 5, 6, 7]
+pub fn ymm_argument_registers() -> Vec[i64] {
+  [0, 1, 2, 3, 4, 5, 6, 7].to_vec()
 }
 
 pub fn local_disp(depth: i64) -> i64 { -(word * (depth + 1)) }
