@@ -63,6 +63,8 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 | The names of the program after every step of the optimiser | A step that mixes up two names, even when the answer is right |
 | Any valid program | A compiler that stops or refuses it |
 
+Two of every eleven programs (`owners.qdx`) share a `Vec` between names, unions, records and calls, change it through one of them and read the others. They find a `Vec` that is changed in place while something else still holds it.
+
 ```sh
 bootstrap/qdx run fuzz/compiler -- --seed 7 --tries 1000
 ```
