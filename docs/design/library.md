@@ -1,6 +1,6 @@
 # `Vec` in place of the linked list (`S1`)
 
-Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the hash `Map` are built and documented in `docs/content/reference/library/` and `docs/content/internals/`. What `compiler/` builds for itself is a `Vec`, and the walks through its other lists use `fold`, `map`, `filter`, `any` and `all`. What is left is below. The collections themselves are in `collections.md`.
+Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the hash `Map` are built and documented in `docs/content/reference/library/` and `docs/content/internals/`. Much of what `compiler/` builds for itself is a `Vec`, and many walks through its other lists use `fold`, `map`, `filter`, `any` and `all`. What is left is below. The collections themselves are in `collections.md`.
 
 ## The two types
 
@@ -9,7 +9,7 @@ Status: 26 December 2026. The layout of `std`, the prelude, `std/hash` and the h
 
 ## The first item and the rest
 
-About 300 places in the checker and the resolver take the parsed program, the types and names apart as a first item and the rest. They move to `&[T]` and its pattern `[first, ..rest]`, which are built and documented in `docs/content/reference/language/lists.md`. The tokens have moved, so the lexer makes a `Vec` and each function of the parser takes a slice of it. The declarations of a parsed program have moved too, and so have parameters and fields. Constraints, types and expressions are left, and they wait until `O1` needs them.
+Counted on 27 December 2026 by a search of the text, about 2,200 functions, records and tests still use a linked list, 1,940 in `compiler/`, 220 in `std/` and 70 in `tasks/`. In 231 records and unions, 408 fields hold one. They move to `&[T]` and its pattern `[first, ..rest]`, which are built and documented in `docs/content/reference/language/lists.md`. The tokens have moved, so the lexer makes a `Vec` and each function of the parser takes a slice of it. The declarations of a parsed program have moved too, and so have parameters and fields. The order for the rest is types and constraints, names, expressions, the checker's own types and the small kinds, then `std/` and `tasks/`. The lists of how parameters are passed are the first part of types, and they have moved.
 
 **Moving the rest saves nothing today.** Measured on 27 December 2026 on the program the compiler reads to build itself, all these lists take 2.6 MB linked and would take 2.7 MB as a `Vec`, because most are empty or hold one item. Moving parameters and fields changed neither the time nor the memory of a build. The reason left to move them is `O1`, where a record stored inline would hold the first item of a chain.
 
@@ -26,5 +26,5 @@ About 300 places in the checker and the resolver take the parsed program, the ty
 Step 1 is built.
 
 1. `&[T]` and `[first, ..rest]`.
-2. The 300 places, once.
+2. The lists that are left, one kind at a time.
 3. The chain moves to `std/collections/linked_list`, `[1, 2, 3]` makes a fixed array, and `List` is gone. This waits for `A1`. Until then `[1, 2, 3]` makes a `List`, so that its meaning changes only once.
