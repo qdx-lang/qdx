@@ -7,7 +7,7 @@ Status: draft of 27 December 2026. `std/reflect` is built and documented in `doc
 ## What is wrong today
 
 - **Building a value that can fail is written by hand.** A `code` block cannot use `?`, since it does not know which function it ends up in. Reading JSON therefore needs five functions that call each other, while writing it needs one. `Decode` opens its fields by hand for the same reason.
-- **One question has four names.** `as_field`, `as_items`, `as_vec` and `whole` all say that something is known to have a type.
+- **There is no way to ask the type of a piece.** `as_field` asks it of a field and `as_items` of the items of a `Vec`, so a walk that meets both asks twice.
 - **Every walk is written twice,** once for fields and once for the items of a `Vec`.
 - **The names hide the difference.** `c.fold` goes through the fields of a case, `fold_holding` through the parts that can contain an `X`, and `fold_parts` through every `X` inside. `left`, `look`, `keep` and `with` say little on their own.
 - **One flat folder cannot use `Result`.** `Result` uses `Show`, and `Show` is written with `std/reflect`, so the two would depend on each other.
@@ -16,7 +16,9 @@ Status: draft of 27 December 2026. `std/reflect` is built and documented in `doc
 
 ## One question about a type
 
-`as_code[X]()` gives a piece as a `Code[X]` when that is its type, and `None()` otherwise. It replaces `as_field`, `as_items`, `as_vec` and `whole`. **Tested.**
+`as_code[X]()` gives a piece as a `Code[X]` when that is its type, and `None()` otherwise. **Tested.**
+
+It is added next to `as_field`, `as_items`, `as_vec` and `whole`, which stay. `as_field` and `as_items` also work where there is only a type and no value, as in a macro that counts the `i64` fields of a type. `as_vec` and `whole` are sure of the type, so they need no `unwrap`.
 
 ```qdx
 const fn fold_code[explicit X, T, S](value: Code[T], start: Code[S], step: Code[fn(S, X) -> S]) -> Code[S] {
@@ -50,7 +52,7 @@ A name is short, says what the call does, and is the word others use where one e
 
 | Today | Proposed | Why |
 | --- | --- | --- |
-| `as_field`, `as_items`, `as_vec`, `whole` | `as_code[X]()` | One question. Scala has `asExprOf[X]` for it, which stops the macro where `as_code` returns `None()`. |
+| nothing | `as_code[X]()` | The same question as `as_field`, for a piece. Scala has `asExprOf[X]` for it, which stops the macro where `as_code` returns `None()`. |
 | `fold_holding[X]`, `map_holding[X]`, `map_holding_with[X]` | `fold_fields[X]`, `map_fields[X]`, `map_fields_with[X]` | They go through the fields, or the items of a `Vec`, that can contain an `X`. |
 | `c.choose(\|f\| c.field_holds[X](f))` | `c.holding[X]()` | It is always written this way in `std`. |
 | `f.with(piece)` | `f.set(piece)` | The other half of `held.get(f)`. |
@@ -65,7 +67,7 @@ These stay, since they are short and already the common words.
 - **`held.get` and `held.keep`.**
 - **`find_case`, `if_case` and `note_bool_of`.** Nothing in `std`, `compiler` or `tasks` calls them, but a library has functions for the programs that use it.
 
-Nothing is taken away. Where a name changes, or one function takes the place of several, everything that could be written before can still be written.
+Nothing is taken away. Where a name changes, everything that could be written before can still be written.
 
 ## Folders
 
@@ -75,8 +77,8 @@ What the compiler knows by name stays in `std/reflect` itself. What is written o
 std/reflect/
   code.qdx      Code, as_code, Place, fail_at
   case.qdx      Case, cases_of, case_of, by_case, by_same_case, by_index
-  field.qdx     Field, FieldInfo, Held, Made, fold, map, next, holding, make
-  items.qdx     by_items
+  field.qdx     Field, FieldInfo, Held, Made, as_field, fold, map, next, holding, make
+  items.qdx     by_items, as_items, as_vec, whole
   view.qdx      View, by_view
   note.qdx      Note, NoteValue and what reads them
   walk/         fold_parts, map_parts, fold_fields, map_fields
