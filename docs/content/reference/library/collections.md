@@ -163,6 +163,7 @@ fn main() -> i64 {
 | `box(value: T)` | `Box[T]` | A box that holds `value`. | One allocation, for a value that is not on the heap already. |
 
 - **Reading needs no mark.** A field, a function after a dot and a `match` reach what is inside, and so does a pattern within a pattern. A box is also accepted where a `T` is expected, as an argument, a field, a result or the value of a `let` with a type.
+- **Traits.** A trait function after a dot is the box's own when `Box` has an `impl` of the trait, and otherwise that of what is inside. A trait whose default body goes through the fields of a type asks each field for the trait, so it needs `impl[T: Named] Named for Box[T] {}`, as it does for `Vec`.
 - **Making one is always written.** A `T` is never put in a box without `box(...)`.
 - **A name keeps the box.** After `let same = left`, `same` is a `Box[Tree]` too. `same.inside` gives the `Tree`.
 - **It is compared, ordered, hashed, shown and encoded as what is inside.**
