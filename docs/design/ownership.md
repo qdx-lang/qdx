@@ -276,7 +276,7 @@ Counted on 25 December 2026 by a program that read every checked function `compi
 
 - **Borrowing is the ordinary case.** Two of three such parameters become `&T`, and 380 functions need a lifetime.
 - **About 3,500 copies would have to be written,** in about 2,500 places. 23% are of program trees such as `Ty` and `Expr`, 20% of lists, 14% of names, 10% of `Pos`, 7% of tables and 5% of state passed along, such as `Context` and `Solver`.
-- **Box.** 52 types contain themselves, and 193 of their fields need a `Box`.
+- **Box.** 52 types contained themselves, through 193 fields. Most are the parts of a syntax tree, whose nodes are all a record of a place and a kind, as in `record Expr { at: Pos, kind: Box[ExprKind] }`. One `Box` around the kind ends every circle through that record, so the five node records (`Expr` of the source and of the checked program, `PExpr`, `Pattern` and `Value`) needed five boxes. A node is then one block, and a child is its place and one word. What this costs next to a `Box` around each child is measured with inline values.
 - **Copy and change.** `let mut updated = self` and its like stand about 600 times. Most of them become a plain assignment through `&mut self`.
 
 ### Sizes
