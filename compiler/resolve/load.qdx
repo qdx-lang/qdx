@@ -92,15 +92,11 @@ fn with_type_refs(self: DepWalk, names: List[string], at: Pos@compiler/source) -
   }
 }
 
-fn with_constraints(self: DepWalk, cs: List[TypeConstraint@compiler/source], at: Pos@compiler/source) -> DepWalk {
-  match cs {
-    Nil() => self,
-    Cons(head, tail) => (if head.trait.is_set_name@compiler/source() { self } else { self.with_type_ref(head.trait, at).with_types(head.args, at) })
-      .with_constraints(tail, at)
-  }
+fn with_constraints(self: DepWalk, cs: &[TypeConstraint@compiler/source], at: Pos@compiler/source) -> DepWalk {
+  cs.fold(self, |done, c| if c.trait.is_set_name@compiler/source() { done } else { done.with_type_ref(c.trait, at).with_types(c.args, at) })
 }
 
-fn with_trait_refs(self: DepWalk, refs: List[TraitRef@compiler/source], at: Pos@compiler/source) -> DepWalk {
+fn with_trait_refs(self: DepWalk, refs: &[TraitRef@compiler/source], at: Pos@compiler/source) -> DepWalk {
   refs.fold(self, |done, r| done.with_type_ref(r.name, at).with_types(r.args, at))
 }
 
@@ -121,9 +117,9 @@ fn with_type(self: DepWalk, t: Ty@compiler/source, at: Pos@compiler/source) -> D
     TString() => self.with_mod("std/text/string", at),
     TChar() => self.with_mod("std/text/char", at),
     TPointer() => self.with_mod("std/ptr", at),
-    TTraits(traits) => self.with_constraints(traits, at),
+    TTraits(traits) => self.with_constraints(&traits, at),
     TFn(params, ret, _) => self.with_types(params, at).with_type(ret, at),
-    TPolyFn(_, cs, params, ret, _) => self.with_constraints(cs, at).with_types(params, at).with_type(ret, at),
+    TPolyFn(_, cs, params, ret, _) => self.with_constraints(&cs, at).with_types(params, at).with_type(ret, at),
     TTuple(items) => self.with_mod(tuple_module@compiler/source, at).with_types(items, at),
     TInt(_) | TBool() | TNever() | TParam(_) => self
   }
@@ -205,7 +201,7 @@ impl Deps for Expr@compiler/source {
       },
       ETuple(items) => items.deps_in(bound, w.with_mod(tuple_module@compiler/source, at)),
       ETry(operand, _) => operand.deps_in(bound, w.with_mod("std/option", at).with_mod("std/result", at)),
-      EClosure(types, params, body, _) => body.deps_in(params ++ bound, w.with_mod("std/function", at).with_constraints(types.constraints, at)),
+      EClosure(types, params, body, _) => body.deps_in(params ++ bound, w.with_mod("std/function", at).with_constraints(&types.constraints, at)),
       EFloat(..) => w.with_mod(number_module, at).with_mod("std/fmt/float", at),
       EBytes(_) => w.with_mod("std/bytes", at).with_mod("std/text/string", at),
       EChar(..) => w.with_mod("std/text/char", at),
@@ -270,7 +266,7 @@ fn deps_in_unions(self: &[UnionDecl@compiler/source], w: DepWalk) -> DepWalk {
 fn deps_in_ambients(self: &[AmbientDecl@compiler/source], w: DepWalk) -> DepWalk { self.fold(w, |w, a| w.with_type(a.type, a.at)) }
 
 fn deps_in_trait_func_sig(self: TraitFunc@compiler/source, w: DepWalk) -> DepWalk {
-  let base = w.with_constraints(self.constraints, self.at).with_params(&self.params)
+  let base = w.with_constraints(&self.constraints, self.at).with_params(&self.params)
     .with_type(self.ret, self.at).with_type_refs(self.ambients, self.at);
   if self.ambients.len() > 0 { base.with_mod("std/os/sys", self.at) } else { base }
 }
@@ -283,12 +279,12 @@ fn deps_in_traits(self: &[TraitDecl@compiler/source], w: DepWalk) -> DepWalk {
       Some(t) => Cons(head: t, tail: found),
       None() => found
     });
-    decl.funcs.deps_in_trait_funcs(w.with_types(decl.members ++ defaults, decl.at).with_trait_refs(decl.asked, decl.at))
+    decl.funcs.deps_in_trait_funcs(w.with_types(decl.members ++ defaults, decl.at).with_trait_refs(&decl.asked, decl.at))
   })
 }
 
 fn deps_in_impls(self: &[ImplDecl@compiler/source], w: DepWalk) -> DepWalk {
-  self.fold(w, |w, i| w.with_type_ref(i.trait, i.at).with_types(i.trait_args, i.at).with_constraints(i.constraints, i.at)
+  self.fold(w, |w, i| w.with_type_ref(i.trait, i.at).with_types(i.trait_args, i.at).with_constraints(&i.constraints, i.at)
   .with_type(i.for_type, i.at))
 }
 
@@ -312,7 +308,7 @@ fn deps_in_func(self: Func@compiler/source, include_tests: bool, w: DepWalk) -> 
   let with_main_res = if self.name == "main" and self.ret.is_result_type() {
     with_sys.with_mod("std/fmt", self.at).with_names(["show", "Show", "print_error"])
   } else { with_sys };
-  let sig = with_main_res.with_constraints(self.constraints, self.at).with_params(&self.params)
+  let sig = with_main_res.with_constraints(&self.constraints, self.at).with_params(&self.params)
     .with_type(self.ret, self.at).with_type_refs(self.ambients, self.at);
   self.body.deps_in(self.params.param_names@compiler/source(), sig)
 }
@@ -360,9 +356,9 @@ fn trait_of_func(self: Func@compiler/source) -> Option[string] {
   let bare = self.name.bare_name@compiler/source();
   if self.impl_of != None() or bare == bare.without_default_mark@compiler/source() { self.impl_of }
   else {
-    match self.constraints {
-      Nil() => panic("a default body has no trait"),
-      Cons(own, _) => Some(value: own.trait)
+    match &self.constraints {
+      [] => panic("a default body has no trait"),
+      [own, ..] => Some(value: own.trait)
     }
   }
 }

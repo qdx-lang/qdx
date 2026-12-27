@@ -7,18 +7,18 @@ record TypeFound { identity: string, kind: TypeKind, public: bool, module: strin
 
 record TypeResolver {
   kinds: Map[string, TypeEntry], module: string, program_module: string, prelude: Map[string, string],
-  trait_params: Map[string, List[TraitParam@compiler/source]]
+  trait_params: Map[string, Vec[TraitParam@compiler/source]]
 }
 
 fn fill_args(self: TypeResolver, at: Pos@compiler/source, trait: string, written: List[Ty@compiler/source], own: Ty@compiler/source)
   -> List[Ty@compiler/source] {
-  let params = self.trait_params.value_of(trait).unwrap_or([]);
+  let params = self.trait_params.value_of(trait).unwrap_or(empty_vec());
   let shown = trait.bare_name@compiler/source();
   if written.len() > params.len() {
     fail@compiler/report(at, "'" ++ shown ++ "' takes " ++ params.len().to_text() ++ " type arguments, but "
       ++ written.len().to_text() ++ " are written")
   } else {
-    match params.map(|p| p.name).wrong_kind@compiler/source(shown, written) {
+    match params.trait_param_names@compiler/source().wrong_kind@compiler/source(shown, written) {
       Some(problem) => fail@compiler/report(at, problem),
       None() => 0
     };
@@ -26,11 +26,11 @@ fn fill_args(self: TypeResolver, at: Pos@compiler/source, trait: string, written
   }
 }
 
-fn fill_from(self: List[TraitParam@compiler/source], at: Pos@compiler/source, shown: string, written: List[Ty@compiler/source],
+fn fill_from(self: &[TraitParam@compiler/source], at: Pos@compiler/source, shown: string, written: List[Ty@compiler/source],
   bindings: Map[string, Ty@compiler/source]) -> List[Ty@compiler/source] {
   match self {
-    Nil() => [],
-    Cons(head, tail) => {
+    [] => [],
+    [head, ..tail] => {
       let arg = match written {
         Cons(given, _) => given,
         Nil() => match head.default {
@@ -48,7 +48,7 @@ fn fill_from(self: List[TraitParam@compiler/source], at: Pos@compiler/source, sh
   }
 }
 
-fn trait_params_table(self: TypeResolver, traits: &[TraitDecl@compiler/source]) -> Map[string, List[TraitParam@compiler/source]] {
+fn trait_params_table(self: TypeResolver, traits: &[TraitDecl@compiler/source]) -> Map[string, Vec[TraitParam@compiler/source]] {
   traits.fold(empty_map(), |table, t| {
     let here = self.in_type_module(t.at.file.module_of@compiler/source());
     table.with_entry(t.name, t.params.map(|p| { let mut param = p; param.default = p.default.map(|d| here.resolve_type_arg(t.at, d)); param }))
@@ -152,7 +152,7 @@ fn resolve_trait(self: TypeResolver, at: Pos@compiler/source, raw: string) -> Ty
   }
 }
 
-fn resolve_trait_refs(self: TypeResolver, at: Pos@compiler/source, refs: List[TraitRef@compiler/source]) -> List[TraitRef@compiler/source] {
+fn resolve_trait_refs(self: TypeResolver, at: Pos@compiler/source, refs: &[TraitRef@compiler/source]) -> Vec[TraitRef@compiler/source] {
   refs.map(|r| {
     let identity = self.resolve_trait(at, r.name).identity;
     TraitRef@compiler/source(name: identity,
@@ -161,19 +161,16 @@ fn resolve_trait_refs(self: TypeResolver, at: Pos@compiler/source, refs: List[Tr
 }
 
 fn resolve_constraints(self: TypeResolver, at: Pos@compiler/source,
-  constraints: List[TypeConstraint@compiler/source]) -> List[TypeConstraint@compiler/source] {
-  match constraints {
-    Nil() => [],
-    Cons(head, tail) => if head.trait.is_set_name@compiler/source() { Cons(head: head, tail: self.resolve_constraints(at, tail)) } else {
-      let identity = self.resolve_trait(at, head.trait).identity;
-      let args = self.fill_args(at, identity, self.resolve_type_args(at, head.args), TParam@compiler/source(name: head.param));
-      Cons(head: TypeConstraint@compiler/source(param: head.param, trait: identity, args: args), tail: self.resolve_constraints(at, tail))
-    }
-  }
+  constraints: &[TypeConstraint@compiler/source]) -> Vec[TypeConstraint@compiler/source] {
+  constraints.map(|c| if c.trait.is_set_name@compiler/source() { c } else {
+    let identity = self.resolve_trait(at, c.trait).identity;
+    let args = self.fill_args(at, identity, self.resolve_type_args(at, c.args), TParam@compiler/source(name: c.param));
+    TypeConstraint@compiler/source(param: c.param, trait: identity, args: args)
+  })
 }
 
 fn resolve_closure_types(self: TypeResolver, at: Pos@compiler/source, types: ClosureTypes@compiler/source) -> ClosureTypes@compiler/source {
-  let mut updated = types; updated.constraints = self.resolve_constraints(at, types.constraints); updated
+  let mut updated = types; updated.constraints = self.resolve_constraints(at, &types.constraints); updated
 }
 
 fn resolve_type(self: TypeResolver, at: Pos@compiler/source, t: Ty@compiler/source) -> Ty@compiler/source {
@@ -197,13 +194,13 @@ fn resolve_type(self: TypeResolver, at: Pos@compiler/source, t: Ty@compiler/sour
     TUnion(name, args) => TUnion(name: name, args: self.resolve_types(at, args)),
     TFn(params, ret, modes) => TFn(params: self.resolve_types(at, params), ret: self.resolve_type(at, ret), modes: modes),
     TPolyFn(type_params, constraints, params, ret, modes) =>
-      with_bound_params@compiler/source(type_params, self.resolve_constraints(at, constraints), self.resolve_types(at, params),
+      with_bound_params@compiler/source(type_params, &self.resolve_constraints(at, &constraints), self.resolve_types(at, params),
         self.resolve_type(at, ret), modes),
     TVec(elem) => TVec(elem: self.resolve_type(at, elem)),
     TTuple(items) => TTuple(items: self.resolve_types(at, items)),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer()
       | TParam(_) | TSimd(_) => t,
-    TTraits(traits) => make_trait_set@compiler/source(self.resolve_constraints(at, traits))
+    TTraits(traits) => make_trait_set@compiler/source(&self.resolve_constraints(at, &traits))
   }
 }
 
@@ -213,7 +210,7 @@ fn resolve_types(self: TypeResolver, at: Pos@compiler/source, types: List[Ty@com
 
 fn resolve_type_arg(self: TypeResolver, at: Pos@compiler/source, t: Ty@compiler/source) -> Ty@compiler/source {
   match self.trait_named(at, t) {
-    Some(trait) => make_trait_set@compiler/source(self.resolve_constraints(at, [trait])),
+    Some(trait) => make_trait_set@compiler/source(&self.resolve_constraints(at, &[trait].to_vec())),
     None() => self.resolve_type(at, t)
   }
 }
@@ -292,7 +289,7 @@ fn resolve_trait_funcs_types(self: TypeResolver, funcs: List[TraitFunc@compiler/
   -> List[TraitFunc@compiler/source] {
   funcs.map(|f| {
     let mut updated = f;
-    updated.constraints = self.resolve_constraints(f.at, f.constraints);
+    updated.constraints = self.resolve_constraints(f.at, &f.constraints);
     updated.params = self.resolve_params(&f.params);
     updated.ret = self.resolve_type(f.at, f.ret);
     updated
@@ -305,7 +302,7 @@ fn resolve_traits_types(self: TypeResolver, traits: &[TraitDecl@compiler/source]
     let here = self.in_type_module(t.at.file.module_of@compiler/source());
     let mut updated = t;
     updated.funcs = here.resolve_trait_funcs_types(t.funcs);
-    updated.asked = here.resolve_trait_refs(t.at, t.asked);
+    updated.asked = here.resolve_trait_refs(t.at, &t.asked);
     updated.params = t.params.map(|p| { let mut param = p; param.default = p.default.map(|d| here.resolve_type_arg(t.at, d)); param });
     updated.members = here.resolve_types(t.at, t.members);
     updated
@@ -342,9 +339,9 @@ fn resolve_impls_types(self: TypeResolver, impls: &[ImplDecl@compiler/source],
     let here = self.in_type_module(i.at.file.module_of@compiler/source());
     let trait = here.resolve_trait(i.at, i.trait);
     let for_type = here.resolve_type(i.at, i.for_type);
-    let constraints = here.resolve_constraints(i.at, i.constraints);
+    let constraints = here.resolve_constraints(i.at, &i.constraints);
     let trait_args = here.fill_args(i.at, trait.identity, here.resolve_type_args(i.at, i.trait_args), for_type);
-    let inputs = self.trait_params.value_of(trait.identity).unwrap_or([]).input_args@compiler/source(trait_args);
+    let inputs = self.trait_params.value_of(trait.identity).unwrap_or(empty_vec()).input_args@compiler/source(trait_args);
     let parts = here.resolve_impl_funcs(trait, for_type, inputs, i.funcs, known);
     let mut updated = i;
     updated.trait = trait.identity;
@@ -368,7 +365,7 @@ fn resolve_funcs_types(self: TypeResolver, funcs: &[Func@compiler/source], exter
   for f in funcs {
     let here = self.in_type_module(f.at.file.module_of@compiler/source());
     let mut updated = f;
-    updated.constraints = here.resolve_constraints(f.at, f.constraints);
+    updated.constraints = here.resolve_constraints(f.at, &f.constraints);
     updated.params = here.resolve_params(&f.params);
     updated.ret = here.resolve_type(f.at, f.ret);
     match f.impl_of {

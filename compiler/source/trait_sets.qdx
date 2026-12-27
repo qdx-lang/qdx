@@ -44,7 +44,7 @@ pub fn is_trait_param_type(self: Ty) -> bool {
 
 pub fn stands_for_traits(self: Ty) -> bool { self.is_trait_param_type() or self.set_members() != None() }
 test stands_for_traits_tells_a_set_of_traits_from_a_type {
-  TParam(name: "trait C").stands_for_traits() and TTraits(traits: []).stands_for_traits() and not TParam(name: "T").stands_for_traits()
+  TParam(name: "trait C").stands_for_traits() and TTraits(traits: empty_vec()).stands_for_traits() and not TParam(name: "T").stands_for_traits()
 }
 
 pub fn wrong_kind(self: List[string], owner: string, args: List[Ty]) -> Option[string] {
@@ -60,11 +60,11 @@ pub fn wrong_kind(self: List[string], owner: string, args: List[Ty]) -> Option[s
 }
 test wrong_kind_names_the_first_argument_of_the_other_kind {
   let params = ["trait C", "T"];
-  params.wrong_kind("Rule", [TTraits(traits: []), t_i64()]) == None()
+  params.wrong_kind("Rule", [TTraits(traits: empty_vec()), t_i64()]) == None()
     and params.wrong_kind("Rule", [t_i64(), t_i64()]) == Some(value: "'C' of 'Rule' stands for traits, and 'i64' is a type")
 }
 
-fn set_members(self: Ty) -> Option[List[TypeConstraint]] {
+fn set_members(self: Ty) -> Option[Vec[TypeConstraint]] {
   match self {
     TTraits(traits) => Some(value: traits),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TRecord(..) | TUnion(..) | TParam(_)
@@ -72,16 +72,16 @@ fn set_members(self: Ty) -> Option[List[TypeConstraint]] {
   }
 }
 
-pub fn given_args(self: List[TypeConstraint], bindings: Map[string, Ty]) -> List[TypeConstraint] {
-  self.fold([], |given, c| {
+pub fn given_args(self: &[TypeConstraint], bindings: Map[string, Ty]) -> Vec[TypeConstraint] {
+  self.fold(empty_vec(), |given, c| {
     let bound = { let mut updated = c; updated.args = c.args.substitute_all(bindings); updated };
     given ++ bound.open_set(bindings.value_of(c.param).unwrap_or(TParam(name: c.param)))
   })
 }
 test given_args_puts_the_type_itself_where_a_trait_of_a_set_names_its_owner {
-  let set = TTraits(traits: [TypeConstraint(param: set_owner, trait: "Order", args: [TParam(name: set_owner)])]);
+  let set = TTraits(traits: [TypeConstraint(param: set_owner, trait: "Order", args: [TParam(name: set_owner)])].to_vec());
   let bindings = empty_map().with_entry("trait C", set).with_entry("A", t_i64());
-  [needs_set("A", TParam(name: "trait C"))].given_args(bindings) == [TypeConstraint(param: "A", trait: "Order", args: [t_i64()])]
+  [needs_set("A", TParam(name: "trait C"))].to_vec().given_args(bindings) == [TypeConstraint(param: "A", trait: "Order", args: [t_i64()])].to_vec()
 }
 
 pub fn held_param(self: TypeConstraint) -> string {
@@ -95,20 +95,20 @@ fn held_set(self: TypeConstraint) -> Option[Ty] {
   if self.trait.is_set_name() { self.args.first_where(|_| true) } else { None() }
 }
 
-fn open_set(self: TypeConstraint, own: Ty) -> List[TypeConstraint] {
+fn open_set(self: TypeConstraint, own: Ty) -> Vec[TypeConstraint] {
   match self.held_set() {
-    None() => [self],
+    None() => [self].to_vec(),
     Some(set) => match set.set_members() {
-      None() => [self],
+      None() => [self].to_vec(),
       Some(traits) => traits.open_sets().map(|c| c.of_type(self.param, own))
     }
   }
 }
 
-pub fn open_sets(self: List[TypeConstraint]) -> List[TypeConstraint] {
+pub fn open_sets(self: &[TypeConstraint]) -> Vec[TypeConstraint] {
   match self {
-    Nil() => [],
-    Cons(head, tail) => {
+    [] => empty_vec(),
+    [head, ..tail] => {
       let later = tail.open_sets();
       head.open_set(TParam(name: head.param)).filter(|c| not later.contains(c)) ++ later
     }
@@ -116,28 +116,26 @@ pub fn open_sets(self: List[TypeConstraint]) -> List[TypeConstraint] {
 }
 test open_sets_puts_the_traits_of_a_set_in_its_place_once {
   let on: fn(string, string) -> TypeConstraint = |param, trait| TypeConstraint(param: param, trait: trait, args: []);
-  let set = TTraits(traits: [on(set_owner, "Hash"), on(set_owner, "Show")]);
-  [needs_set("F", set), on("F", "Show")].open_sets() == [on("F", "Hash"), on("F", "Show")]
-    and [needs_set("F", TParam(name: "trait C"))].open_sets() == [needs_set("F", TParam(name: "trait C"))]
+  let set = TTraits(traits: [on(set_owner, "Hash"), on(set_owner, "Show")].to_vec());
+  let unknown = [needs_set("F", TParam(name: "trait C"))].to_vec();
+  [needs_set("F", set), on("F", "Show")].to_vec().open_sets() == [on("F", "Hash"), on("F", "Show")].to_vec() and unknown.open_sets() == unknown
 }
 
-pub fn make_trait_set(traits: List[TypeConstraint]) -> Ty {
+pub fn make_trait_set(traits: &[TypeConstraint]) -> Ty {
   let opened = traits.open_sets().sort_by(|c| c.shown_trait());
-  match opened {
-    Cons(only, rest) => if rest == [] { only.held_set().unwrap_or(TTraits(traits: opened)) } else { TTraits(traits: opened) },
-    Nil() => TTraits(traits: [])
-  }
+  let set = TTraits(traits: opened);
+  if opened.len() == 1 { opened.at(0).held_set().unwrap_or(set) } else { set }
 }
 test make_trait_set_does_not_depend_on_the_order_of_the_traits {
   let on: fn(string) -> TypeConstraint = |trait| TypeConstraint(param: set_owner, trait: trait, args: []);
-  make_trait_set([on("Show"), on("Hash")]) == make_trait_set([on("Hash"), on("Show"), on("Hash")])
-    and make_trait_set([needs_set(set_owner, TParam(name: "trait C"))]) == TParam(name: "trait C")
+  make_trait_set(&[on("Show"), on("Hash")].to_vec()) == make_trait_set(&[on("Hash"), on("Show"), on("Hash")].to_vec())
+    and make_trait_set(&[needs_set(set_owner, TParam(name: "trait C"))].to_vec()) == TParam(name: "trait C")
 }
 
-pub fn mentions_param_in_set(self: List[TypeConstraint], bound: List[string]) -> bool {
+pub fn mentions_param_in_set(self: &[TypeConstraint], bound: List[string]) -> bool {
   self.any(|c| c.args.any_mentions_free_param(Cons(head: set_owner, tail: bound)))
 }
 
-pub fn trait_set_text(traits: List[TypeConstraint]) -> string {
-  if traits == [] { "no traits" } else { traits.map(|c| c.shown_trait()).join(" + ") }
+pub fn trait_set_text(traits: &[TypeConstraint]) -> string {
+  if traits.is_empty() { "no traits" } else { traits.map(|c| c.shown_trait()).join(" + ") }
 }
