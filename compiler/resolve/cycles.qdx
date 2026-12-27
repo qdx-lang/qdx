@@ -219,75 +219,65 @@ fn uses_in_unions(self: Walk, unions: &[UnionDecl@compiler/source]) -> Walk {
   unions.fold(self, |w, u| w.walk_from(u.at).uses_in_notes(&u.notes).uses_in_cases(&u.cases))
 }
 
-fn in_key_order(self: Map[string, Use], later: List[Use]) -> List[Use] {
+fn in_key_order(self: Map[string, Use], later: Vec[Use]) -> Vec[Use] {
   self.entries().values_then(later)
 }
 
-fn values_then(self: Vec[MapEntry[string, Use]], later: List[Use]) -> List[Use] { self.map(|e| e.value).to_list() ++ later }
+fn values_then(self: Vec[MapEntry[string, Use]], later: Vec[Use]) -> Vec[Use] { self.map(|e| e.value) ++ later }
 
-fn edges_from(self: Map[string, List[Use]], module: string) -> List[Use] {
+fn edges_from(self: Map[string, Vec[Use]], module: string) -> Vec[Use] {
   match self.value_of(module) {
-    None() => [],
+    None() => empty_vec(),
     Some(edges) => edges
   }
 }
 
-fn adjacency_of(self: List[Use], adj: Map[string, List[Use]]) -> Map[string, List[Use]] {
-  self.fold(adj, |adj, item| adj.with_entry(item.from, Cons(head: item, tail: adj.edges_from(item.from))))
+fn adjacency_of(self: Vec[Use], adj: Map[string, Vec[Use]]) -> Map[string, Vec[Use]] {
+  self.fold(adj, |adj, item| adj.with_entry(item.from, [item].to_vec() ++ adj.edges_from(item.from)))
 }
 
-union RouteSearch { PathFound(steps: List[Use]), NoPath(visited: Map[string, bool]) }
+union RouteSearch { PathFound(steps: Vec[Use]), NoPath(visited: Map[string, bool]) }
 
-fn route(self: Map[string, List[Use]], from: string, to: string, visited: Map[string, bool])
+fn route(self: Map[string, Vec[Use]], from: string, to: string, visited: Map[string, bool])
   -> RouteSearch {
-  self.route_through(self.edges_from(from), to, visited)
+  self.route_through(&self.edges_from(from), to, visited)
 }
 
-fn route_through(self: Map[string, List[Use]], candidates: List[Use], to: string,
+fn route_through(self: Map[string, Vec[Use]], candidates: &[Use], to: string,
   visited: Map[string, bool]) -> RouteSearch {
   match candidates {
-    Nil() => NoPath(visited: visited),
-    Cons(head, tail) =>
-      if visited.contains(head.to) {
-        self.route_through(tail, to, visited)
-      } else if head.to == to { PathFound(steps: [head]) }
+    [] => NoPath(visited: visited),
+    [head, ..tail] =>
+      if visited.contains(head.to) { self.route_through(tail, to, visited) }
+      else if head.to == to { PathFound(steps: [head].to_vec()) }
       else {
-        let next_visited = visited.with_entry(head.to, true);
-        match self.route(head.to, to, next_visited) {
-          PathFound(rest) => PathFound(steps: Cons(head: head, tail: rest)),
+        match self.route(head.to, to, visited.with_entry(head.to, true)) {
+          PathFound(rest) => PathFound(steps: [head].to_vec() ++ rest),
           NoPath(done_visited) => self.route_through(tail, to, done_visited)
         }
       }
   }
 }
 
-fn step_lines(self: List[Use], done: Vec[string]) -> Vec[string] {
-  match self {
-    Nil() => done,
-    Cons(head, tail) => tail.step_lines(done.push("\n  " ++ head.from ++ " uses '" ++ head.name
-      ++ "' from " ++ head.to ++ " at " ++ position_text@compiler/report(head.at)))
-  }
+fn steps_text(self: Vec[Use]) -> string {
+  self.map(|use| "\n  " ++ use.from ++ " uses '" ++ use.name ++ "' from " ++ use.to ++ " at " ++ position_text@compiler/report(use.at)).join("")
 }
 
-fn steps_text(self: List[Use]) -> string { self.step_lines(empty_vec()).join("") }
-
-fn route_from(self: Map[string, List[Use]], start: string, goal: string) -> RouteSearch {
+fn route_from(self: Map[string, Vec[Use]], start: string, goal: string) -> RouteSearch {
   self.route(start, goal, empty_map().with_entry(start, true))
 }
 
-fn check_each_use(self: Map[string, List[Use]], remaining: List[Use]) -> i64 {
-  match remaining {
-    Nil() => 0,
-    Cons(head, tail) =>
-      match self.route_from(head.to, head.from) {
-        NoPath(_) => self.check_each_use(tail),
-        PathFound(back) => fail@compiler/report(head.at, "directories depend on each other:"
-          ++ Cons(head: head, tail: back).steps_text())
-      }
+fn check_each_use(self: Map[string, Vec[Use]], uses: Vec[Use]) -> i64 {
+  for use in uses {
+    match self.route_from(use.to, use.from) {
+      NoPath(_) => {},
+      PathFound(back) => { fail@compiler/report(use.at, "directories depend on each other:" ++ ([use].to_vec() ++ back).steps_text()) }
+    }
   }
+  0
 }
 
-pub opaque record Layers { edges: Map[string, List[Use]], tuple_sizes: Vec[i64] }
+pub opaque record Layers { edges: Map[string, Vec[Use]], tuple_sizes: Vec[i64] }
 
 pub fn sizes_of_tuples(self: Layers) -> Vec[i64] { self.tuple_sizes }
 
@@ -301,7 +291,7 @@ fn check_no_cycles(self: Resolver, prog: Program@compiler/source) -> Layers {
     .uses_in_traits(&prog.traits)
     .uses_in_impls(&prog.impls)
     .uses_in_ambients(&prog.ambients);
-  let all = found.uses.in_key_order([]);
+  let all = found.uses.in_key_order(empty_vec());
   let edges = all.reverse().adjacency_of(empty_map());
   edges.check_each_use(all);
   Layers(edges: edges, tuple_sizes: found.tuple_sizes.entries().map(|e| e.key).sort())
@@ -316,7 +306,7 @@ fn found_use_cycle(self: Layers, from: string, to: string, name: string, at: Pos
     let u = Use(from: from, to: to, name: name, at: at);
     match self.edges.route_from(to, from) {
       NoPath(_) => None(),
-      PathFound(back) => Some(value: "directories depend on each other:" ++ Cons(head: u, tail: back).steps_text())
+      PathFound(back) => Some(value: "directories depend on each other:" ++ ([u].to_vec() ++ back).steps_text())
     }
   }
 }
@@ -325,10 +315,10 @@ test found_use_cycle_skips_same_empty_and_core_and_detects_cycle {
   let at = Pos@compiler/source(file: "app/main.qdx", line: 1, col: 1);
   let back_app = Use(from: "util", to: "app", name: "a", at: at);
   let edges = empty_map()
-    .with_entry("util", [back_app])
-    .with_entry("<qdx>", [Use(from: "<qdx>", to: "app", name: "a", at: at)])
-    .with_entry("app", [Use(from: "app", to: "app", name: "a", at: at)])
-    .with_entry("", [Use(from: "", to: "app", name: "a", at: at)]);
+    .with_entry("util", [back_app].to_vec())
+    .with_entry("<qdx>", [Use(from: "<qdx>", to: "app", name: "a", at: at)].to_vec())
+    .with_entry("app", [Use(from: "app", to: "app", name: "a", at: at)].to_vec())
+    .with_entry("", [Use(from: "", to: "app", name: "a", at: at)].to_vec());
   let l = Layers(edges: edges, tuple_sizes: empty_vec());
   l.found_use_cycle("app", "app", "x", at) == None()
     and l.found_use_cycle("app", "", "x", at) == None()
