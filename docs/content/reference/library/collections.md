@@ -72,12 +72,12 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.join(separator)` | `string` or `bytes` | The items of a `Vec[string]` or a `Vec[bytes]` in one run, with `separator` between each two. | One allocation, and one copy of each item. |
 | `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: Equal`. | |
 | `v.index_of(item: T)` | `Option[i64]` | The first position holding `item`, or `None()`, for `T: Equal`. | Grows with the length. |
-| `v.map(f: fn(T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |
-| `v.filter(keep: fn(T) -> bool)` | `Vec[T]` | Items for which `keep` is true. | One allocation, with room for every item of `v`. |
-| `v.fold(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
-| `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
-| `v.first_where(holds: fn(T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
-| `v.sort()`, `v.sort_by(key: fn(T) -> K)` | `Vec[T]` | Sorted by item order or by `key`, with equal items kept in their order. Items already in order are given back as they are. | O(n log n). Uses room for `2n` items while it works. |
+| `v.map(f: fn(&T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |
+| `v.filter(keep: fn(&T) -> bool)` | `Vec[T]` | Items for which `keep` is true. | One allocation, with room for every item of `v`. |
+| `v.fold(start: S, step: fn(S, &T) -> S)` | `S` | Reduces `v` from left to right. | |
+| `v.any(holds: fn(&T) -> bool)`, `v.all(holds: fn(&T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
+| `v.first_where(holds: fn(&T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
+| `v.sort()`, `v.sort_by(key: fn(&T) -> K)` | `Vec[T]` | Sorted by item order or by `key`, with equal items kept in their order. Items already in order are given back as they are. | O(n log n). Uses room for `2n` items while it works. |
 
 ## Slices
 
@@ -90,11 +90,11 @@ In `std/collections/slice/`. `&[T]` is a view of the items of a `Vec[T]`, made w
 | `s.at(index: i64)` | `&T` | The item at `index`, counted from the start of the slice. Stops if `index` is outside it. | One load and two checks. |
 | `s.to_vec()` | `Vec[T]` | A new `Vec` with the items of the slice. | Copies the items. |
 | `s.contains(item: T)` | `bool` | Whether some item equals `item`, for `T: Equal`. | Grows with the length. |
-| `s.map(f: fn(T) -> U)` | `Vec[U]` | Each item transformed by `f`. | One allocation. |
-| `s.filter(keep: fn(T) -> bool)` | `Vec[T]` | The items for which `keep` is true. | |
-| `s.fold(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | |
-| `s.any(holds: fn(T) -> bool)`, `s.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | Stops at the item that decides it. |
-| `s.first_where(holds: fn(T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
+| `s.map(f: fn(&T) -> U)` | `Vec[U]` | Each item transformed by `f`. | One allocation. |
+| `s.filter(keep: fn(&T) -> bool)` | `Vec[T]` | The items for which `keep` is true. | |
+| `s.fold(start: S, step: fn(S, &T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | |
+| `s.any(holds: fn(&T) -> bool)`, `s.all(holds: fn(&T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | Stops at the item that decides it. |
+| `s.first_where(holds: fn(&T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
 
 `&v` stands for `slice_of(v)`, and `&[a, b]` for `slice_of_list([a, b])`.
 
