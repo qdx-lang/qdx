@@ -40,7 +40,7 @@ Windows starts a program only from a file, so for `x86_64-windows` the result is
 bootstrap/qdx run <program> --profile [-- <argument>...]
 ```
 
-The program runs as it would without `--profile`, only more slowly. When it ends, `qdx` writes to standard error how many machine instructions each function ran and how much memory each [region]({{< relref "/reference/language/regions" >}}) used, the largest first:
+The program runs as it would without `--profile`, only more slowly. When it ends, `qdx` writes to standard error how many machine instructions each function ran, which places in the source put records on the heap, and how much memory each [region]({{< relref "/reference/language/regions" >}}) used, the largest first:
 
 ```text
 instructions 3782
@@ -53,6 +53,8 @@ functions
   1.5% rounds, instructions 55, calls 1
   0.6% main, instructions 21, calls 1
   0.5% @scan Ints, instructions 20, calls 2
+blocks
+  game.qdx:4:40 made 162, bytes used 2592
 regions
   game.qdx:16:14 runs 1, bytes used 1632, most at once 1632, kept 32
   game.qdx:9:5 runs 3, bytes used 960, most at once 480, kept 0
@@ -61,6 +63,8 @@ regions
 **The total** counts from the start of `main` until it returns, and includes the library and the runtime's own routines. The line below it breaks the total down by class, as `push_pop` (pushes and pops), `mem` (other memory loads and stores), `branch` (jumps and conditional branches), `call` (function calls), `div` (integer divisions) and `rep` (bytes handled by repeated string instructions). A repeated string instruction, which copies, fills, compares or searches bytes, counts once for each byte.
 
 **A function** counts the instructions in its own code and not those of the functions it calls. When the optimiser copies a function into its caller, its work counts for the caller. Each copy of a generic function has a line of its own. A name that starts with `@` is a routine of the runtime, such as `@alloc`, which makes room on the heap, and `@bytes_order`, which compares two texts. `calls` does not count a function that calls itself last, since that is a jump.
+
+**A block** is a record, a tuple or a case of a union on the heap. It is counted at the place in the source that makes it, and what a region gives back later is counted too. A record the optimiser keeps in registers makes no block. Text, `Vec`s and closures are not in this list.
 
 **A region** is named by the position of its `region` keyword. `bytes used` is the sum of all its runs, and `kept` is what its values took out of it. What an inner region keeps counts toward the outer region's use, while what it freed does not. A region whose `kept` is close to its `bytes used` copies most of what it makes, and may not be worth having.
 
@@ -73,7 +77,7 @@ bootstrap/qdx build <program> -o <output> --profile
 bootstrap/qdx profile <file> [--all]
 ```
 
-`--profile` with `qdx build` makes an executable that writes its counts to a file when it ends. The file is written to the directory the program runs in, and has the executable's name with `.profile` added. `qdx profile` prints the report from that file. It shows the 30 largest functions and regions, and `--all` shows every one that ran.
+`--profile` with `qdx build` makes an executable that writes its counts to a file when it ends. The file is written to the directory the program runs in, and has the executable's name with `.profile` added. `qdx profile` prints the report from that file. It shows the 30 largest functions, places and regions, and `--all` shows every one that ran.
 
 ## Name the functions
 
