@@ -1,6 +1,6 @@
 # Ownership and memory (`O1`)
 
-Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime speed, with written ownership modes, first-class `&T` and `&mut T`, written lifetimes, and regions as an allocation strategy instead of a second set of rules. Updated 23 December 2026 with returned `&mut` as a plain address, field-path disjoint borrows, three closure kinds that are static unless written `dyn`, zero-copy slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), and `linear` types. Gives qdx programs deterministic freeing everywhere without a tracing GC or runtime reference counting.
+Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime speed, with written ownership modes, first-class `&T` and `&mut T`, written lifetimes, and regions as an allocation strategy instead of a second set of rules. Updated 23 December 2026 with returned `&mut` as a plain address, field-path disjoint borrows, three closure kinds that are static unless written `dyn`, zero-copy slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), and `linear` types. Gives qdx programs deterministic freeing everywhere without a tracing GC or runtime reference counting. Updated 28 December 2026 so that `&T` means a borrowed `T` for every type, with `&str` for a part of a text.
 
 ## Problem
 
@@ -148,11 +148,15 @@ A `&mut` place that a closure captures is exclusive while the closure is alive, 
 - **Holding a `&mut`.** Such a closure can be passed and returned, and cannot be stored in a field, since a field never holds a `&mut`. A closure that owns the state it changes can be stored anywhere.
 - **Traits.** A `box`, `rc` or `arc` of a `dyn fn` that owns what it captures keeps the traits function types have today, so it can be compared, ordered, hashed, shown, reported, encoded and decoded, and so can a record that holds one. No other closure has them, which covers static closures, `mut fn`, `once fn` and a `dyn fn` that holds a borrow. The error for a borrow suggests `move`.
 
-### Borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`)
+### Borrowed slices (`&str`, `&[T]`, `&mut [T]`)
 
-Sub-ranges are borrowed without copying:
+Parts of a text or a `Vec` are borrowed without copying.
 
-- **`&'a string` and `&'a bytes`** are two-word borrowed slices `(ptr, len)` pointing into static data or an owned heap buffer. Text keeps one type (`string` / `&string`, never a separate `str`), `s.slice(start, end)` on `&'a string` and `b.slice(start, end)` on `&'a bytes` return a borrowed slice with no allocation (checking UTF-8 boundaries for `string`), and every `std` reader (`parse`, `hash`, `encoding/binary`, `json`, `f32x8_le_at`) takes `&string` or `&bytes` so it works on both whole values and sub-slices. Turning a borrowed slice into an owned value uses `.clone()`.
+- **`&T` always means a borrowed `T`,** for every type. So `&string` is a whole `string` and `&bytes` a whole `bytes`, each with the zero byte after its end that a path given to the OS needs. A part of one has a type of its own, as `&[T]` is for `Vec[T]`.
+- **`&'a str`** is a borrowed part of a text, two words `(ptr, len)`, pointing into static data or the buffer of a `string`. A `&string` and a text written in the source are accepted where a `&str` is asked for. `text.slice(start, end)` gives a `&str` with no allocation and checks the UTF-8 boundaries. Every reader in `std` (`parse`, `hash`, `json`) takes `&str`, so it works on whole texts and on parts. `.to_string()` makes a `string` of one.
+- **`str` and `[T]` are written only behind a `&`.** Alone they are the letters or the items themselves, which have no size the compiler knows, so no name, field or type parameter could hold one.
+- **A full `str` can be added later** without changing a program, when something needs `Box[str]` or `Rc[str]`, a text that never grows in two words. A type parameter keeps asking for a known size, and one that does not says so in the positive form, as `T: SizeOfVal`. Rust writes `?Sized`, which takes away a rule nobody sees, and [an RFC](https://github.com/rust-lang/rfcs/pull/3729) that is still open would replace it with the same positive form. A separate type of the library for such texts is not planned.
+- **Open.** What a part of `bytes` is written as, where `&[u8]` is the candidate. How a `Map[string, V]` is asked for a `&str`, since its key is borrowed as `&string`. Rust has the trait `Borrow` for this.
 - **`&'a [T]` and `&'a mut [T]`** are two-word borrowed slices `(ptr, len)` of contiguous elements in a `Vec[T]`. `&'a Vec[T]` borrows as `&'a [T]` and `&'a mut Vec[T]` as `&'a mut [T]`, with `slice(start, end)` for sub-ranges and `split_at_mut(mid)` returning `(&'a mut [T], &'a mut [T])` so two disjoint parts of one `Vec` can be mutated side by side. `&'a [T]` is `copy` (two words); `&'a mut [T]` follows the exclusivity rules of `&mut`.
 
 `&mut` parameters and field assignment (`p.x = v`, `p.a.b = v`) on any `let mut`, `ambient mut` or `&mut` parameter are built, as `docs/content/reference/language/functions.md` and `docs/content/reference/language/records.md` describe. What remains for `O1` is returning a `&mut`, its lifetimes and exclusivity across statements.
@@ -162,7 +166,7 @@ Sub-ranges are borrowed without copying:
 A borrow in a function's result or in a record field always names its lifetime, and so does every parameter it can come from. This holds in every function, `pub` or private, and there is no elision.
 
 ```qdx
-pub fn longer['a](a: &'a string, b: &'a string) -> &'a string
+pub fn longer['a](a: &'a str, b: &'a str) -> &'a str
 record View['a] { text: &'a bytes }
 fn count(self: &view) -> i64
 ```
@@ -276,7 +280,7 @@ Counted on 25 December 2026 by a program that read every checked function `compi
 
 - **Borrowing is the ordinary case.** Two of three such parameters become `&T`, and 380 functions need a lifetime.
 - **About 3,500 copies would have to be written,** in about 2,500 places. 23% are of program trees such as `Ty` and `Expr`, 20% of lists, 14% of names, 10% of `Pos`, 7% of tables and 5% of state passed along, such as `Context` and `Solver`.
-- **Box.** 52 types contained themselves, through 193 fields. Most are the parts of a syntax tree, whose nodes are all a record of a place and a kind, as in `record Expr { at: Pos, kind: Box[ExprKind] }`. One `Box` around the kind ends every circle through that record, so the five node records (`Expr` of the source and of the checked program, `PExpr`, `Pattern` and `Value`) needed five boxes. `Ty`, `Itype`, `Code`, `WrittenFloat` and `ReadyHeap` have ten more. `Solver` held itself through a list of deferred work, which is a `Vec` now. The tail of `List` and the two sides of an `OrderedMap` node are left. A node is then one block, and a child is its place and one word. What this costs next to a `Box` around each child is measured with inline values.
+- **Box.** 52 types contained themselves, through 193 fields. Most are the parts of a syntax tree, whose nodes are all a record of a place and a kind, as in `record Expr { at: Pos, kind: Box[ExprKind] }`. One `Box` around the kind ends every circle through that record, so the five node records (`Expr` of the source and of the checked program, `PExpr`, `Pattern` and `Value`) needed five boxes. `Ty`, `Itype`, `Code`, `WrittenFloat` and `ReadyHeap` have ten more. `Solver` held itself through a list of deferred work, which is a `Vec` now. `OrderedMap` has one around its node. The tail of `List` is left. A node is then one block, and a child is its place and one word. What this costs next to a `Box` around each child is measured with inline values.
 - **Copy and change.** `let mut updated = self` and its like stand about 600 times. Most of them become a plain assignment through `&mut self`.
 
 ### Sizes
@@ -292,7 +296,7 @@ A record holds its fields inline, so its size is the sum of theirs. The table co
 | `Expr` of the checked tree | 36 | 41 |
 
 - **A linked list is the wrong shape for inline values.** `Cons(head: T, tail: Box[List[T]])` holds its first item inside every record that has such a list, so a field that is one word today becomes as large as the item.
-- **An `OrderedMap` has the same fault.** Its first node is stored inside every record that has a map. It becomes `OmLeaf()` or `OmNode(node: Box[...])`, which is one word by the rule for unions of one address. It waits for that rule, since before it each node would be two blocks.
+- **An `OrderedMap` had the same fault.** Its first node would be stored inside every record that has a map. It is `OmLeaf()` or `OmNode(node: Box[...])` now, one word by the rule for unions of one address, which left the speed and memory of the compiler as they were.
 - **`Solver` needs no `Box`.** Counted again on 28 December 2026 with a `Vec` and a `string` at 3 words, it took 389 words. Its four lists are `Vec`s now, which leaves 78, and 29 once a map is one word.
 - **`Copies` and `Running` have one `Box` each,** around the part that never changes once it is made (`LastRound` and `Finishing`). `Copies` goes from 677 words to 343, and to 144 once a map is one word. `Running` goes from 218 to 136, and to 127.
 - **A `Vec` in state that is shared is copied whole by a `push`.** A `List` is not, so `Copies` keeps one, `fresh`, until it is changed through `&mut`. The `Vec` cost 7.5 MB there.
@@ -307,7 +311,7 @@ Steps 1 and 2 are built.
 2. **Audit `compiler/` and `std/`.** The section above holds the result.
 3. **Representation.** After `Vec` has taken the place of the linked list (`library.md`), make records, tuples and unions of every size inline, write `Box[T]`, which is built, in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
 4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
-5. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away. `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` would end.
+5. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away. `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&str`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` would end.
 6. **Drop and lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower `&mut` parameters and returned `&mut` as addresses, lower closures and two-word slices, free `Vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
 7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile`.
 8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.

@@ -1,8 +1,10 @@
 #[derive(Equal, Order, Hash, Show, Display, Encode, Report)]
 pub opaque union OrderedMap[K, V] ordered as listed {
   OmLeaf(),
-  OmNode(key: K, value: V, height: i64, left: OrderedMap[K, V], right: OrderedMap[K, V])
+  OmNode(node: Box[OrderedNode[K, V]])
 }
+
+record OrderedNode[K, V] { key: K, value: V, height: i64, left: OrderedMap[K, V], right: OrderedMap[K, V] }
 
 pub const fn empty_ordered_map[K, V]() -> OrderedMap[K, V] { OmLeaf() }
 test empty_ordered_map_has_no_entries {
@@ -19,10 +21,10 @@ test is_empty_holds_only_without_entries {
 pub const fn contains[K: Order, V](self: OrderedMap[K, V], key: K) -> bool {
   match self {
     OmLeaf() => false,
-    OmNode(here, _, _, left, right) => {
-      let side = key.order(here);
-      if side < 0 { left.contains(key) }
-      else if side > 0 { right.contains(key) }
+    OmNode(node) => {
+      let side = key.order(node.key);
+      if side < 0 { node.left.contains(key) }
+      else if side > 0 { node.right.contains(key) }
       else { true }
     }
   }
@@ -38,7 +40,7 @@ pub const fn entries[K, V](self: OrderedMap[K, V]) -> Vec[MapEntry[K, V]] { self
 const fn entries_after[K, V](self: OrderedMap[K, V], earlier: Vec[MapEntry[K, V]]) -> Vec[MapEntry[K, V]] {
   match self {
     OmLeaf() => earlier,
-    OmNode(key, value, _, left, right) => right.entries_after(left.entries_after(earlier).push(MapEntry(key: key, value: value)))
+    OmNode(node) => node.right.entries_after(node.left.entries_after(earlier).push(MapEntry(key: node.key, value: node.value)))
   }
 }
 
@@ -47,20 +49,20 @@ const fn listed[K, V](self: OrderedMap[K, V]) -> List[MapEntry[K, V]] { self.ent
 const fn entries_before[K, V](self: OrderedMap[K, V], later: List[MapEntry[K, V]]) -> List[MapEntry[K, V]] {
   match self {
     OmLeaf() => later,
-    OmNode(key, value, _, left, right) =>
-      left.entries_before(Cons(head: MapEntry(key: key, value: value),
-        tail: right.entries_before(later)))
+    OmNode(node) =>
+      node.left.entries_before(Cons(head: MapEntry(key: node.key, value: node.value),
+        tail: node.right.entries_before(later)))
   }
 }
 
 pub const fn value_of[K: Order, V](self: OrderedMap[K, V], key: K) -> Option[V] {
   match self {
     OmLeaf() => None(),
-    OmNode(here, value, _, left, right) => {
-      let side = key.order(here);
-      if side < 0 { left.value_of(key) }
-      else if side > 0 { right.value_of(key) }
-      else { Some(value: value) }
+    OmNode(node) => {
+      let side = key.order(node.key);
+      if side < 0 { node.left.value_of(key) }
+      else if side > 0 { node.right.value_of(key) }
+      else { Some(value: node.value) }
     }
   }
 }
@@ -75,11 +77,11 @@ test value_of_finds_each_key_it_was_given {
 pub const fn with_entry[K: Order, V](self: OrderedMap[K, V], key: K, value: V) -> OrderedMap[K, V] {
   match self {
     OmLeaf() => join_om(key, value, OmLeaf(), OmLeaf()),
-    OmNode(here, held, height, left, right) => {
-      let side = key.order(here);
-      if side < 0 { om_balance(here, held, left.with_entry(key, value), right) }
-      else if side > 0 { om_balance(here, held, left, right.with_entry(key, value)) }
-      else { OmNode(key: key, value: value, height: height, left: left, right: right) }
+    OmNode(node) => {
+      let side = key.order(node.key);
+      if side < 0 { om_balance(node.key, node.value, node.left.with_entry(key, value), node.right) }
+      else if side > 0 { om_balance(node.key, node.value, node.left, node.right.with_entry(key, value)) }
+      else { OmNode(node: box(OrderedNode(key: key, value: value, height: node.height, left: node.left, right: node.right))) }
     }
   }
 }
@@ -121,7 +123,7 @@ test with_first_entry_keeps_the_earlier_value {
 pub const fn map_height[K, V](self: OrderedMap[K, V]) -> i64 {
   match self {
     OmLeaf() => 0,
-    OmNode(_, _, height, _, _) => height
+    OmNode(node) => node.height
   }
 }
 
@@ -129,7 +131,7 @@ const fn join_om[K, V](key: K, value: V, left: OrderedMap[K, V], right: OrderedM
   let left_height = left.map_height();
   let right_height = right.map_height();
   let taller = if left_height > right_height { left_height } else { right_height };
-  OmNode(key: key, value: value, height: taller + 1, left: left, right: right)
+  OmNode(node: box(OrderedNode(key: key, value: value, height: taller + 1, left: left, right: right)))
 }
 
 const fn om_balance[K, V](key: K, value: V, left: OrderedMap[K, V], right: OrderedMap[K, V]) -> OrderedMap[K, V] {
@@ -141,16 +143,16 @@ const fn om_balance[K, V](key: K, value: V, left: OrderedMap[K, V], right: Order
 const fn turn_om_right[K, V](key: K, value: V, left: OrderedMap[K, V], right: OrderedMap[K, V]) -> OrderedMap[K, V] {
   match left {
     OmLeaf() => panic("an ordered_map leaned left on an empty side"),
-    OmNode(left_key, left_value, _, outer, inner) =>
-      if outer.map_height() >= inner.map_height() {
-        join_om(left_key, left_value, outer, join_om(key, value, inner, right))
+    OmNode(top) =>
+      if top.left.map_height() >= top.right.map_height() {
+        join_om(top.key, top.value, top.left, join_om(key, value, top.right, right))
       } else {
-        match inner {
+        match top.right {
           OmLeaf() => panic("an ordered_map leaned inward on an empty side"),
-          OmNode(middle_key, middle_value, _, inner_left, inner_right) =>
-            join_om(middle_key, middle_value,
-              join_om(left_key, left_value, outer, inner_left),
-              join_om(key, value, inner_right, right))
+          OmNode(middle) =>
+            join_om(middle.key, middle.value,
+              join_om(top.key, top.value, top.left, middle.left),
+              join_om(key, value, middle.right, right))
         }
       }
   }
@@ -159,16 +161,16 @@ const fn turn_om_right[K, V](key: K, value: V, left: OrderedMap[K, V], right: Or
 const fn turn_om_left[K, V](key: K, value: V, left: OrderedMap[K, V], right: OrderedMap[K, V]) -> OrderedMap[K, V] {
   match right {
     OmLeaf() => panic("an ordered_map leaned right on an empty side"),
-    OmNode(right_key, right_value, _, inner, outer) =>
-      if outer.map_height() >= inner.map_height() {
-        join_om(right_key, right_value, join_om(key, value, left, inner), outer)
+    OmNode(top) =>
+      if top.right.map_height() >= top.left.map_height() {
+        join_om(top.key, top.value, join_om(key, value, left, top.left), top.right)
       } else {
-        match inner {
+        match top.left {
           OmLeaf() => panic("an ordered_map leaned inward on an empty side"),
-          OmNode(middle_key, middle_value, _, inner_left, inner_right) =>
-            join_om(middle_key, middle_value,
-              join_om(key, value, left, inner_left),
-              join_om(right_key, right_value, inner_right, outer))
+          OmNode(middle) =>
+            join_om(middle.key, middle.value,
+              join_om(key, value, left, middle.left),
+              join_om(top.key, top.value, middle.right, top.right))
         }
       }
   }

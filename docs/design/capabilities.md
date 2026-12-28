@@ -66,7 +66,7 @@ extern "sqlite3" {
 - An `extern x86` instruction is written straight into the code with its values in registers, with no call around it, so `cycles()` costs what `rdtsc` costs.
 - The declaration is the one line to check by hand. If its types are wrong, the compiler believes it.
 - Linux takes a number, and Windows and C a name. `extern x86` takes a name from a fixed list of instructions, since the compiler cannot check free assembly.
-- Text for the OS ends in a zero byte, which a borrowed `&string` or `&bytes` may not have, so it needs a type of its own. `c_string` is a working name.
+- Text for the OS ends in a zero byte. A `&string` has one and a `&str` has not (`ownership.md`), so `path: &string` may be enough. `c_string` is a working name for a type of its own, should one be needed.
 - **C libraries come later, with their own design.** They have to be found and loaded, most need the C library started first, and records need C's layout. Nothing in the repository needs one.
 
 ## Names belong to libraries

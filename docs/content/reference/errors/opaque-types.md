@@ -11,7 +11,7 @@ Messages about types whose contents only their own directory can see.
 fn main() -> i64 {
   match empty_ordered_map@std/collections/ordered_map[i64, i64]() {
     OmLeaf() => 0,
-    OmNode(key, value, height, left, right) => 1
+    OmNode(node) => 1
   }
 }
 ```
