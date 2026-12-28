@@ -21,6 +21,20 @@ With maps, texts and `Vec`s at one word, as they are today, 544 of the 689 recor
 - **Values and memory have to change together.** Were a record its fields in registers but still a block in memory, reading it from one place and storing it in another would make a new block, where today it copies one address. So a size of record goes inline everywhere at once, and the steps raise the size.
 - **Nothing may point into the middle of a block.** A region moves whole blocks, and finds each by its first word. So a record read out of another is copied out as its fields, and never as an address into the block that holds it.
 
+## Where the compiler's blocks come from
+
+**Measured** with `--profile` while the compiler built itself. It made 337 million blocks, and 275 million of them were records, tuples and cases of unions.
+
+| Made | Share of those | Bytes each | Goes away with |
+| --- | --- | --- | --- |
+| `OrderedNode` | 31.5% | 40 | Nothing here. It is behind a `Box`, and `S4` or the numbers of `I2` make fewer |
+| `FastHasher` | 11.3% | 8 | Step 2, one field |
+| `MapSlot` | 5.2% | 31 | Step 4 |
+| `MapEntry` | 4.1% | 16 | Steps 3 and 4 |
+| `Slice` | 3.1% | 16 | Step 3, two fields |
+
+By size, 11.6% take 8 bytes, 28.7% take 16 and 13.4% take 24.
+
 ## The steps
 
 Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's own time and memory before and after.
