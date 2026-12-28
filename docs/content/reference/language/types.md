@@ -24,7 +24,7 @@ weight: 2
 | `Box[T]` | A [box]({{< relref "/reference/library/collections#boxes" >}}), which holds one value of type `T` on the heap. |
 | `fn(A, B) -> R` | A [function value]({{< relref "/reference/language/functions#function-values" >}}) taking an `A` and a `B` and giving an `R`. |
 
-Nothing is converted automatically from one type to another, with two exceptions. `never` is accepted wherever any type is expected. A `Box[T]` is accepted where a `T` is expected, since reading what is inside changes nothing and allocates nothing. The other way needs `box(x)`.
+Nothing is converted automatically from one type to another, with three exceptions. `never` is accepted wherever any type is expected. A `Box[T]` is accepted where a `T` is expected, since reading what is inside changes nothing and allocates nothing, and so is a `&T`. The other way needs `box(x)`.
 
 ## Integer types
 

@@ -319,7 +319,7 @@ Steps 1 and 2 are built, and part of step 4. The checker comes before the rest o
 2. **Audit `compiler/` and `std/`.** The section above holds the result.
 3. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away. `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&str`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` would end.
    It is built in parts, and each is useful alone.
-   1. `&T` for a parameter of every type, and `&x` for what is passed to it. It only says that the function reads the value.
+   1. `&T` for a parameter of every type, and `&x` for what is passed to it. It only says that the function reads the value. Built on 28 December 2026, as a record of one field in `std/borrow` that is taken out of the finished program like `Box`. A `&T` is still accepted where a `T` is wanted, until the check of moves.
    2. `.clone()` and the trait `Clone`.
    3. The check of moves. It is turned on one directory at a time, and a directory that has it on can no longer clone in silence.
    4. `std/` and then `compiler/`, directory by directory.

@@ -130,6 +130,10 @@ union Option[T] { None(), Some(value: T) }
 | `m.ok_or(error: E)` | `Result[T, E]` | `Ok` with the value of `m`, or `Err` with `error` when `m` is `None`. |
 | `m.map(f: fn(T) -> U)` | `Option[U]` | `Some` with `f(value)`, or `None()`. |
 
+## Borrows
+
+In `std/borrow/`. A `&T` is a `Borrow[T]`, which a program writes only as [`&T`]({{< relref "/reference/language/functions#-parameters" >}}). It is shown, compared, hashed and encoded as the value it reads.
+
 ## Boxes
 
 In `std/box/`. A `Box[T]` holds one value of type `T` on the heap. A type that contains itself writes `Box` around the inner one.

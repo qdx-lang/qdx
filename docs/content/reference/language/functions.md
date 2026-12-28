@@ -339,6 +339,30 @@ fn main() -> i64 {
 
 A value that changes as calls go down and come back, such as a counter the whole program shares, is an [`ambient mut`]({{< relref "/reference/language/ambients" >}}) instead.
 
+## `&` parameters
+
+A parameter whose type is written `&T` borrows a value to read it. The call says so too, with `&` before the value.
+
+```qdx
+record Player { name: string, score: i64 }
+
+fn label(p: &Player) -> string { p.name ++ " " ++ p.score.to_text() }
+
+fn is_ahead(self: &Player, other: &Player) -> bool { self.score > other.score }
+
+fn main() -> i64 {
+  let ada = Player(name: "ada", score: 7);
+  let bo = Player(name: "bo", score: 3);
+  print("{} {}", label(&ada), ada.is_ahead(&bo));
+  0
+}
+```
+
+- **Reading.** Fields, methods, `match` and `for` work on a `&T` as they do on a `T`, and a `&T` is accepted where a `T` is expected.
+- **Before the dot.** The value before a dot needs no `&`, as in `ada.is_ahead(&bo)`.
+- **Slices.** `&[T]` borrows the items of a `Vec` and `&Vec[T]` the whole `Vec`. A `&Vec[T]` is accepted where a `&[T]` is expected.
+- **Where it is written.** `&T` is written only before the type of a parameter, also in a function type. A result, a `let` and a record field cannot have such a type.
+
 ## `&mut` parameters
 
 A parameter whose type is written `&mut T` can be given a new value, or have a field assigned, inside the function, and the caller sees the new value when the call returns. The caller writes `&mut` and the name of a `let mut`, an `ambient mut` or its own `&mut` parameter. A call with a dot passes the value before the dot without `&mut`, so `p.move_by(1, 2)` changes `p`.

@@ -2,9 +2,24 @@ pub fn is_box_name(self: Context@compiler/check/context, name: string) -> bool {
   name == box_type@compiler/source or (name == box_name@compiler/source and self.find_home(name) == box_module@compiler/source)
 }
 
+fn is_borrow_name(self: Context@compiler/check/context, name: string) -> bool {
+  name == borrow_type@compiler/source or (name == borrow_name@compiler/source and self.find_home(name) == borrow_module@compiler/source)
+}
+
+fn is_read_through(self: Context@compiler/check/context, name: string) -> bool { self.is_box_name(name) or self.is_borrow_name(name) }
+
+fn reads_past(self: Context@compiler/check/context, name: string, field: string) -> bool {
+  if self.is_borrow_name(name) { field != box_field@compiler/source or self.module != borrow_module@compiler/source }
+  else { self.is_box_name(name) and field != box_field@compiler/source }
+}
+
+fn borrow_itype(self: Context@compiler/check/context, of: Itype@compiler/check/context) -> Itype@compiler/check/context {
+  IvRecord@compiler/check/context(name: self.borrow_identity(), args: [of].to_vec())
+}
+
 fn boxed_item(self: Context@compiler/check/context, t: Itype@compiler/check/context) -> Option[Itype@compiler/check/context] {
   match t {
-    IvRecord(name, args) => if self.is_box_name(name) { Some(value: args.at(0)) } else { None() },
+    IvRecord(name, args) => if self.is_read_through(name) { Some(value: args.at(0)) } else { None() },
     IvVar(_) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => None()
   }
 }
@@ -39,8 +54,29 @@ fn opened(self: Context@compiler/check/context, given: Typed@compiler/check/cont
 fn opened_for(self: Context@compiler/check/context, want: Itype@compiler/check/context, given: Typed@compiler/check/context) -> Typed@compiler/check/context {
   match given.state.resolve(want) {
     IvVar(_) => given,
-    IvRecord(name, _) => if self.is_box_name(name) { given } else { self.opened(given) },
+    IvRecord(name, _) => if self.is_read_through(name) { self.opened_to(name, given) } else if self.is_slice_name(name) { self.opened_to_slice(given) } else { self.opened(given) },
     IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => self.opened(given)
+  }
+}
+
+fn opened_to(self: Context@compiler/check/context, wrapper: string, given: Typed@compiler/check/context) -> Typed@compiler/check/context {
+  let known = given.state.resolve(given.type);
+  match known {
+    IvRecord(name, args) => if not self.is_read_through(name) or self.is_box_name(name) == self.is_box_name(wrapper) { given } else {
+      let mut inside = given;
+      inside.type = args.at(0);
+      inside.value = given.value.read_from_box(known);
+      self.opened_to(wrapper, inside)
+    },
+    IvVar(_) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => given
+  }
+}
+
+fn opened_to_slice(self: Context@compiler/check/context, given: Typed@compiler/check/context) -> Typed@compiler/check/context {
+  match self.opened_type(given.type, given.state) {
+    IvVec(item) => if self.boxed_item(given.state.resolve(given.type)) == None() { given } else { self.sliced(self.opened(given), item) },
+    IvRecord(name, _) => if self.is_slice_name(name) { self.opened(given) } else { given },
+    IvVar(_) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvTraits(_) | IvFixed(_) => given
   }
 }
 
