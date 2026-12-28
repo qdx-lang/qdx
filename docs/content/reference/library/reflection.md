@@ -137,7 +137,7 @@ impl Free for Arm {
 impl Free for Tree {
   fn free(self: Tree, bound: List[string], found: List[string]) -> List[string] {
     match self.kind {
-      Name(name) => if bound.contains(name) { found } else { Cons(head: name, tail: found) },
+      Name(name) => if bound.contains(&name) { found } else { Cons(head: name, tail: found) },
       others => self.kind.free(bound, found)
     }
   }

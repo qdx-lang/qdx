@@ -116,7 +116,7 @@ fn main() -> i64 {
   print("byte_at: {}", data.byte_at(0));
   print("starts_at: {}", data.starts_at("=b", 1));
   print("index_of_byte: {}", data.index_of_byte('=', 0));
-  print_bytes(65.byte() ++ "\n");
+  print_bytes(&(65.byte() ++ "\n"));
   0
 }
 ```

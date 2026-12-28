@@ -158,7 +158,9 @@ fn borrow_receiver(self: Context@compiler/check/context, head: Typed@compiler/ch
   st: Solver@compiler/check/context) -> Option[Typed@compiler/check/context] {
   let own = st.resolve(head.type);
   let head_now = { let mut updated = head; updated.state = st; updated };
-  if self.has_function_on(own, name, addressed, st) { None() }
+  let lent = self.borrow_itype(own);
+  if self.has_function_on(own, name, addressed, st)
+    and (self.is_answered_by_box(own, name, addressed, st) or not self.is_answered_by_box(lent, name, addressed, st)) { None() }
   else if self.boxed_item(own) == None() and self.has_function_on(self.borrow_itype(own), name, addressed, st)
     and self.is_answered_by_box(self.borrow_itype(own), name, addressed, st) { Some(value: self.borrowed(head_now)) }
   else {
@@ -167,6 +169,15 @@ fn borrow_receiver(self: Context@compiler/check/context, head: Typed@compiler/ch
       IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvTraits(_) | IvFixed(_) => None()
     }
   }
+}
+
+fn declared_maker(self: Context@compiler/check/context, name: string) -> string {
+  if self.find_declaration(name) == None() { name.bare_name@compiler/source() } else { name }
+}
+
+fn borrow_mark_at_home(self: Context@compiler/check/context, name: string) -> string {
+  let is_maker = name == slice_of_name@compiler/source or name == slice_of_list_name@compiler/source;
+  if is_maker and self.find_home(name) == slice_module@compiler/source { name ++ address_mark@compiler/source ++ slice_module@compiler/source } else { name }
 }
 
 fn type_borrow(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source, name: string,
@@ -178,15 +189,25 @@ fn type_borrow(self: Context@compiler/check/context, env: OrderedMap@std/collect
     },
     None() => None()
   };
-  if wanted == None() and name.is_borrowed_list@compiler/source() { self.type_function_call(env, e, name, type_args, args, expected, None(), st) } else { self.borrow_typed(env, e, name, type_args, args, expected, wanted, self.type_expr(env, args.at(0), wanted, st)) }
+  if wanted == None() and name.is_borrowed_list@compiler/source() { self.type_function_call(env, e, self.declared_maker(name), type_args, args, expected, None(), st) } else { self.borrow_typed(env, e, name, type_args, args, expected, wanted, self.type_expr(env, args.at(0), wanted, st)) }
+}
+
+fn is_undecided_literal(self: Solver@compiler/check/context, t: Itype@compiler/check/context) -> bool {
+  match self.kind_of@compiler/check/func/unify(t) {
+    Some(kind) => match kind {
+      VkNumber() | VkInt() | VkFloat() | VkText() | VkChar() => true,
+      VkGeneral() | VkTraits() => false
+    },
+    None() => false
+  }
 }
 
 fn borrow_typed(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source, name: string,
   type_args: Vec[Ty@compiler/source], args: Vec[Expr@compiler/source], expected: Option[Itype@compiler/check/context], wanted: Option[Itype@compiler/check/context], given: Typed@compiler/check/context) -> Typed@compiler/check/context {
   let held = given.state.resolve(given.type);
   match held {
-    IvVar(_) => if wanted != None() { self.borrowed(given) } else { self.type_function_call(env, e, name, type_args, args, expected, Some(value: given), given.state) },
-    IvVec(_) => if wanted != None() or expected == None() { self.borrowed(given) } else { self.type_function_call(env, e, name, type_args, args, expected, Some(value: given), given.state) },
+    IvVar(_) => if wanted != None() or given.state.is_undecided_literal(held) { self.borrowed(given) } else { self.type_function_call(env, e, self.declared_maker(name), type_args, args, expected, Some(value: given), given.state) },
+    IvVec(_) => if wanted != None() or expected == None() { self.borrowed(given) } else { self.type_function_call(env, e, self.declared_maker(name), type_args, args, expected, Some(value: given), given.state) },
     IvRecord(of, _) => if not self.is_borrow_name(of) { self.borrowed(given) } else if wanted != None() or expected == None() { given } else {
       match self.opened_type(held, given.state) {
         IvVec(item) => self.sliced(self.opened(given), item),
@@ -198,7 +219,7 @@ fn borrow_typed(self: Context@compiler/check/context, env: OrderedMap@std/collec
 }
 
 fn has_function_on(self: Context@compiler/check/context, receiver: Itype@compiler/check/context, name: string, addressed: bool, st: Solver@compiler/check/context) -> bool {
-  match receiver.head_ast_ty() {
+  match st.receiver_head(receiver) {
     None() => false,
     Some(head) => {
       let whole = st.receiver_ty(receiver, head);

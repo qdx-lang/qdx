@@ -96,7 +96,10 @@ pub fn literal_receiver(self: Context@compiler/check/context, kind: Option[VarKi
 }
 
 fn first_with(self: &[Ty@compiler/source], ctx: Context@compiler/check/context, name: string) -> Option[Ty@compiler/source] {
-  self.first_where(|t| ctx.first_visible(&ctx.dot_candidates(t, name)) != None())
+  self.first_where(|t| {
+    let lent = TRecord@compiler/source(name: ctx.borrow_identity(), args: [t].to_vec());
+    ctx.first_visible(&(ctx.dot_candidates(t, name) ++ ctx.dot_candidates(lent, name))) != None()
+  })
 }
 
 fn literal_kind(self: Expr@compiler/source) -> Option[VarKind@compiler/check/context] {
@@ -260,13 +263,13 @@ fn type_constant(self: Context@compiler/check/context, e: Expr@compiler/source, 
 }
 
 fn place_read(self: Context@compiler/check/context, name: string) -> Option[string] {
-  let place = self.statics.value_of(name)?;
+  let place = self.statics.value_of(&name)?;
   if self.stage.in_compiler or place.is_kept_function@compiler/source() or self.owner.name == place { None() } else { Some(value: place) }
 }
 
 fn value_declared(self: Context@compiler/check/context, e: Expr@compiler/source, name: string, st: Solver@compiler/check/context)
   -> Option[Typed@compiler/check/context] {
-  match self.constants.value_of(name) {
+  match self.constants.value_of(&name) {
     Some(type) => Some(value: self.type_constant(e, name, type, st)),
     None() => self.find_ambient(name).map(|decl|
       Typed@compiler/check/context(type: decl.type.to_itype(), value: e.p_rebuilt(PeAmbient(name: decl.name)), state: st))
@@ -289,14 +292,14 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
     },
     EMut(name) => fail@compiler/report(e.at, "'&mut " ++ name.bare_name@compiler/source()
       ++ "' is written only as the argument of a call whose parameter is '&mut'"),
-    EVar(name) => match env.value_of(name) {
+    EVar(name) => match env.value_of(&name) {
       Some(value) => Typed@compiler/check/context(type: st.resolve(value), value: e.p_rebuilt(PeVar(name: self.written_local(name))), state: st),
       None() => match self.value_declared(e, name, st) {
         Some(held) => held,
         None() => self.type_fn_value(e, name, empty_vec(), expected, st)
       }
     },
-    EFnRef(name, type_args) => match env.value_of(name) {
+    EFnRef(name, type_args) => match env.value_of(&name) {
       Some(_) => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
         ++ "' is a local value and takes no type arguments"),
       None() => self.type_fn_value(e, name, self.read_types(type_args), expected, st)
@@ -337,7 +340,7 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
       match lookup {
       ByName() =>
         if not dotted {
-          match env.value_of(name) {
+          match env.value_of(&name) {
             Some(local_ty) =>
               if type_args.len() != 0 {
                 fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
@@ -421,7 +424,7 @@ fn rebuilt_along(self: Expr@compiler/source, base: Expr@compiler/source, path: &
 
 fn type_assign(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source, name: string,
   value: Expr@compiler/source, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
-  match env.value_of(name) {
+  match env.value_of(&name) {
     Some(local_ty) =>
       if self.is_mutable_local(name) {
         let target_ty = st.resolve(local_ty);
@@ -449,9 +452,9 @@ fn type_assign(self: Context@compiler/check/context, env: OrderedMap@std/collect
             ++ "'. Declare it with 'ambient mut'")
         },
       None() =>
-        if self.constants.contains(name) {
+        if self.constants.contains(&name) {
           st.type_error(e.at, "cannot assign to " ++ name.shown_constant@compiler/check/context(self.statics) ++ ", since a "
-            ++ (if self.statics.contains(name) { "static" } else { "constant" }) ++ " never changes")
+            ++ (if self.statics.contains(&name) { "static" } else { "constant" }) ++ " never changes")
         } else { st.type_error(e.at, "unknown variable or ambient '" ++ name.bare_name@compiler/source() ++ "'") }
     }
   }
@@ -1024,10 +1027,10 @@ fn compare_alike(self: Typed@compiler/check/context) -> Option[ComparedSides] {
       None() => None(),
       Some(choice) => {
         let bound = sig.type_params.zip_itypes(type_args, empty_ordered_map@std/collections/ordered_map());
-        let own = bound.value_of(self_param@compiler/source);
+        let own = bound.value_of(&self_param@compiler/source);
         let other = match &choice.args {
           [] => None(),
-          [first, ..] => bound.value_of(first.type_name())
+          [first, ..] => bound.value_of(&first.type_name())
         };
         let alike = match own {
           None() => false,
@@ -1111,7 +1114,7 @@ fn finish_append(self: Context@compiler/check/context, env: OrderedMap@std/colle
           appended: appended, left_ast: left_ast, left_typed: l, right_ast: right_ast, right_typed: r, res_ty: res_ty);
         Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)), state: fv.state.queue_deferred(item))
       },
-      Some(head_ty) => match self.first_visible(&self.dot_candidates(head_ty, appended)) {
+      Some(head_ty) => match self.append_for(head_ty, appended) {
         Some(chosen) => {
           self.check_operator_layers(e.at, chosen, &self.home_candidates(head_ty, appended.bare_name@compiler/source()));
           self.type_binary_method_call(e, chosen, &[left_ast, right_ast].to_vec(), l, r, st)
@@ -1133,6 +1136,11 @@ fn type_join(self: Expr@compiler/source, text_t: Itype@compiler/check/context, l
     of: i64_t, left: l.value, right: r.value)), state: st)
 }
 
+fn append_for(self: Context@compiler/check/context, head: Ty@compiler/source, appended: string) -> Option[string] {
+  let lent = TRecord@compiler/source(name: self.borrow_identity(), args: [head].to_vec());
+  self.first_visible(&(self.dot_candidates(head, appended) ++ self.dot_candidates(lent, appended)))
+}
+
 fn cannot_append(at: Pos@compiler/source, appended: string, left: Itype@compiler/check/context, st: Solver@compiler/check/context) -> never {
   fail@compiler/report(at, "left operand of '++' must be a string, bytes or a type with '"
     ++ appended.bare_name@compiler/source() ++ "', but is " ++ st.itype_name@compiler/check/func/unify(left))
@@ -1150,7 +1158,7 @@ fn type_append(self: Context@compiler/check/context, env: OrderedMap@std/collect
   } else if is_int_var(l.state, lt) { cannot_append(left.at, appended, lt, l.state) }
   else {
     match lt.head_ast_ty() {
-      Some(head_ty) => match self.first_visible(&self.dot_candidates(head_ty, appended)) {
+      Some(head_ty) => match self.append_for(head_ty, appended) {
         Some(chosen) => {
           self.check_operator_layers(e.at, chosen, &self.home_candidates(head_ty, appended.bare_name@compiler/source()));
           self.type_call(env, e, chosen, empty_vec(), [left, right].to_vec(), true, expected, Some(value: l), l.state)

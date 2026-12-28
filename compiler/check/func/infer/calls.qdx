@@ -16,9 +16,9 @@ fn type_call(self: Context@compiler/check/context, env: OrderedMap@std/collectio
         };
         self.check_call_form(e.at, name, dotted);
         if name == embed_shape@compiler/check/builtins { self.type_embed(env, e, &type_args, &args, expected, st) }
-        else if not dotted and args.len() == 1 and name.is_borrow_mark@compiler/source() {
+        else if not dotted and args.len() == 1 and self.borrow_mark_at_home(name).is_borrow_mark@compiler/source() {
           match first {
-            None() => self.type_borrow(env, e, name, type_args, args, expected, st),
+            None() => self.type_borrow(env, e, self.borrow_mark_at_home(name), type_args, args, expected, st),
             Some(_) => self.type_function_call(env, e, name, type_args, args, expected, first, st)
           }
         }
@@ -118,7 +118,7 @@ fn convert_char_past_its_number(at: Pos@compiler/source, name: string) -> never 
 }
 
 fn is_family_name(self: Context@compiler/check/context, name: string) -> bool {
-  match self.symbols.value_of(name) {
+  match self.symbols.value_of(&name) {
     None() => false,
     Some(s) => s.is_family()
   }
@@ -141,7 +141,7 @@ fn not_declared_for(at: Pos@compiler/source, bare: string, st: Solver@compiler/c
 }
 
 fn check_dot_layers(self: Context@compiler/check/context, at: Pos@compiler/source, resolved: string, chosen: string, homes: &[string]) -> i64 {
-  if homes.contains(chosen) or chosen.address_part@compiler/source() == resolved.address_part@compiler/source() { 0 }
+  if homes.contains(&chosen) or chosen.address_part@compiler/source() == resolved.address_part@compiler/source() { 0 }
   else {
     self.layers.check_found_use(self.module, self.find_home(chosen),
       chosen.bare_name@compiler/source(), at)
@@ -171,8 +171,10 @@ fn resolve_dot_call(self: Context@compiler/check/context, env: OrderedMap@std/co
   type_args: Vec[Ty@compiler/source], args: Vec[Expr@compiler/source], addressed: bool,
   expected: Option[Itype@compiler/check/context], head_typed: Typed@compiler/check/context, head_ast: Expr@compiler/source, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
   let resolved = st.resolve(head_typed.type);
-  match resolved.head_ast_ty() {
-    None() => {
+  match st.receiver_head(resolved) {
+    None() => if self.boxed_item(resolved) != None() {
+      self.resolve_dot_call(env, e, name, type_args, args, addressed, expected, self.opened({ let mut given = head_typed; given.state = st; given }), head_ast, st)
+    } else {
       let hole_got = st.reserve_hole();
       let fv = hole_got.state.fresh_var@compiler/check/func/unify(VkGeneral(), OResult(at: e.at));
       let res_ty = IvVar@compiler/check/context(id: fv.id);
@@ -182,7 +184,7 @@ fn resolve_dot_call(self: Context@compiler/check/context, env: OrderedMap@std/co
       Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
-    Some(head) => if self.boxed_item(resolved) != None() and not self.is_answered_by_box(resolved, name, addressed, st) {
+    Some(head) => if self.boxed_item(resolved) != None() and not name.is_default_function@compiler/source() and not self.is_answered_by_box(resolved, name, addressed, st) {
       self.resolve_dot_call(env, e, name, type_args, args, addressed, expected, self.opened({ let mut given = head_typed; given.state = st; given }), head_ast, st)
     } else { match self.borrow_receiver(head_typed, name, addressed, st) {
       Some(slice) => self.resolve_dot_call(env, e, name, type_args, args, addressed, expected, slice, head_ast, st),
@@ -200,7 +202,7 @@ fn resolve_dot_call(self: Context@compiler/check/context, env: OrderedMap@std/co
           fail@compiler/report(e.at, "'" ++ bare ++ "' for '" ++ st.itype_name@compiler/check/func/unify(resolved) ++ "' in "
             ++ name.address_part@compiler/source() ++ " is not pub")
         };
-        if self.first_visible(&self.home_candidates(shape, bare)) == Some(value: chosen) {
+        if not bare.is_default_function@compiler/source() and self.first_visible(&self.home_candidates(shape, bare)) == Some(value: chosen) {
           fail@compiler/report(e.at, "'" ++ bare ++ "' is found by the type of the value before the dot, so it takes no address, as in value."
             ++ bare ++ arguments_shown(args.len() - 1))
         };
@@ -221,7 +223,7 @@ fn resolve_dot_call(self: Context@compiler/check/context, env: OrderedMap@std/co
           None() =>
             if self.is_shape_call(name) { type_shape_with_first(e, bare, &type_args, &args, head_typed, st) }
             else {
-              match env.value_of(bare) {
+              match env.value_of(&bare) {
                 Some(local_ty) => match st.resolve(local_ty) {
                   IvFn(..) | IvPolyFn(..) => fail@compiler/report(e.at, "'" ++ bare ++ "' is a function value, so call it plainly as "
                     ++ bare ++ arguments_shown(args.len() - 1) ++ " rather than with a dot"),
@@ -355,8 +357,8 @@ fn check_call_form(self: Context@compiler/check/context, at: Pos@compiler/source
     None() => match &self.family_variants(name) {
       [] =>
         if not dotted and not name.has_address@compiler/source()
-          and prelude_method_triggers@compiler/source().contains(name)
-          and not prelude_free_triggers@compiler/source().contains(name) {
+          and prelude_method_triggers@compiler/source().contains(&name)
+          and not prelude_free_triggers@compiler/source().contains(&name) {
           fail@compiler/report(at, "'" ++ name ++ "' takes self, so it is called with a dot, as in value." ++ name ++ "()")
         } else { 0 },
       [variant, ..] => match self.find_signature(variant) {
@@ -391,14 +393,16 @@ fn type_binary_method_call(self: Context@compiler/check/context, e: Expr@compile
           [p0, ..later] => match later {
             [] => panic("binary method call lost parameter 2"),
             [p1, ..] => {
+              let left = self.lent_to(p0, first);
+              let right = self.lent_to(p1, second);
               let a0 = match args { [] => e.at, [h, ..] => h.at };
               let a1 = match args { [] => e.at, [_, ..rest] => match rest { [] => e.at, [h2, ..] => h2.at } };
-              let st1 = filled.state.unify_assign@compiler/check/func/unify(a0, "argument of '" ++ shown ++ "'", p0.substitute_to_itype(filled.bindings), first.type);
-              let st2 = st1.unify_assign@compiler/check/func/unify(a1, "argument of '" ++ shown ++ "'", p1.substitute_to_itype(filled.bindings), second.type);
+              let st1 = filled.state.unify_assign@compiler/check/func/unify(a0, "argument of '" ++ shown ++ "'", p0.substitute_to_itype(filled.bindings), left.type);
+              let st2 = st1.unify_assign@compiler/check/func/unify(a1, "argument of '" ++ shown ++ "'", p1.substitute_to_itype(filled.bindings), right.type);
               let type_args = itype_args_for(&sig.type_params, filled.bindings);
               Typed@compiler/check/context(type: st2.resolve(sig.ret.substitute_to_itype(filled.bindings)),
                 value: e.p_rebuilt(PeCall(ctx: self, name: name, shown: shown, sig: sig,
-                  type_args: type_args, args: [first.value, second.value].to_vec())),
+                  type_args: type_args, args: [left.value, right.value].to_vec())),
                 state: st2)
             }
           }
@@ -664,7 +668,7 @@ fn type_function_call(self: Context@compiler/check/context, env: OrderedMap@std/
         let targets = self.mut_targets(env, shown, &given, &value.modes(), dotted);
         targets.check_passed_once(shown, &given);
         let filled = self.call_bindings(e.at, shown, value, explicit, expected, st);
-        let typed_args = self.type_args_after(env, shown, &given.map(|a| a.without_mut()), &value.params, filled.bindings, first.map(|head| self.lent_to(value.params.at(0), head)), filled.state);
+        let typed_args = self.type_args_after(env, shown, &given.map(|a| a.without_mut()), &value.params, filled.bindings, first.map(|head| self.lent_to(value.params.at(0), head)), e.is_operator(), filled.state);
         let checked = { let mut updated = typed_args; updated.state = self.outputs_chosen(e.at, shown, value, filled.bindings, typed_args.state); updated };
         let type_args = itype_args_for(&value.type_params, filled.bindings);
         Typed@compiler/check/context(type: checked.state.resolve(value.ret.substitute_to_itype(filled.bindings)),
@@ -680,10 +684,10 @@ fn fill_unbound_params(self: Solver@compiler/check/context, at: Pos@compiler/sou
   kinds: Map[string, VarKind@compiler/check/context], bindings: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context]) -> FilledBindings {
   match params {
     [] => FilledBindings(bindings: bindings, state: self),
-    [head, ..tail] => match bindings.value_of(head) {
+    [head, ..tail] => match bindings.value_of(&head) {
       Some(_) => self.fill_unbound_params(at, owner, tail, kinds, bindings),
       None() => {
-        let kind = kinds.value_of(head).unwrap_or(VkGeneral@compiler/check/context());
+        let kind = kinds.value_of(&head).unwrap_or(VkGeneral@compiler/check/context());
         let fv = self.fresh_var@compiler/check/func/unify(kind, OTypeParam(at: at, param: head, owner: owner));
         fv.state.fill_unbound_params(at, owner, tail, kinds, bindings.with_entry(head, IvVar(id: fv.id)))
       }
@@ -714,7 +718,7 @@ test kind_of_members_tells_integers_floats_and_numbers_apart {
 }
 
 fn itype_args_for(params: &[string], bindings: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context]) -> Vec[Itype@compiler/check/context] {
-  params.map(|name| match bindings.value_of(name) {
+  params.map(|name| match bindings.value_of(&name) {
     Some(v) => v,
     None() => panic("missing inferred type parameter binding")
   })
@@ -779,8 +783,46 @@ fn argument_label(self: string) -> string {
   if self.bare_name@compiler/source() == slice_of_name@compiler/source { "the value after '&'" } else { "argument of '" ++ self ++ "'" }
 }
 
+fn is_operator(self: Expr@compiler/source) -> bool {
+  match self.kind {
+    EBinary(..) => true,
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EIf(..) | ECall(..)
+      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..) | ETuple(_)
+      | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => false
+  }
+}
+
+fn is_written_text(self: Expr@compiler/source) -> bool {
+  match self.kind {
+    EBytes(_) => true,
+    EInt(..) | EFloat(..) | EBool(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..) | ECall(..)
+      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..) | ETuple(_)
+      | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => false
+  }
+}
+
+fn is_plain_call(self: Expr@compiler/source) -> bool {
+  match self.kind {
+    ECall(name, _, _, _, _) => not name.is_borrow_mark@compiler/source(),
+    ETry(..) => true,
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..)
+      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..) | ETuple(_)
+      | ETupleIndex(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => false
+  }
+}
+
+fn type_argument(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
+  param: Ty@compiler/source, want: Itype@compiler/check/context, lends: bool, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  let wanted = st.resolve(want);
+  match self.borrowed_item(wanted) {
+    Some(item) => if lends or e.is_written_text() { self.lent_to(param, self.type_expr(env, e, st.resolve(item).i_expecting(), st)) }
+      else { self.type_expr(env, e, if e.is_plain_call() { None() } else { wanted.i_expecting() }, st) },
+    None() => self.type_expr(env, e, wanted.i_expecting(), st)
+  }
+}
+
 fn type_args_after(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], name: string,
-  args: &[Expr@compiler/source], params: &[Ty@compiler/source], bindings: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], first: Option[Typed@compiler/check/context], st: Solver@compiler/check/context) -> CheckedArgs {
+  args: &[Expr@compiler/source], params: &[Ty@compiler/source], bindings: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], first: Option[Typed@compiler/check/context], lends: bool, st: Solver@compiler/check/context) -> CheckedArgs {
   let mut values = empty_vec();
   let mut state = st;
   let mut left = params;
@@ -791,8 +833,8 @@ fn type_args_after(self: Context@compiler/check/context, env: OrderedMap@std/col
         let want = raw.substitute_to_itype(bindings);
         let given = match first {
           Some(typed) => if values.is_empty() { { let mut updated = typed; updated.state = state; updated } }
-            else { self.type_expr(env, e, state.resolve(want).i_expecting(), state) },
-          None() => self.type_expr(env, e, state.resolve(want).i_expecting(), state)
+            else { self.type_argument(env, e, raw, want, lends, state) },
+          None() => self.type_argument(env, e, raw, want, lends, state)
         };
         let arg = self.opened_for(want, given);
         state = arg.state.unify_assign@compiler/check/func/unify(e.at, name.argument_label(), want, arg.type);
@@ -863,7 +905,7 @@ fn type_inits(self: Context@compiler/check/context, env: OrderedMap@std/collecti
   let mut seen = empty_vec();
   for init in inits {
     let field = "field '" ++ init.name ++ "' of '" ++ name ++ "'";
-    if seen.contains(init.name) { fail@compiler/report(init.value.at, field ++ " is given more than once") };
+    if seen.contains(&init.name) { fail@compiler/report(init.value.at, field ++ " is given more than once") };
     match target.fields.field_position(init.name, 0) {
       None() => fail@compiler/report(init.value.at, "'" ++ name ++ "' has no field '" ++ init.name ++ "'"),
       Some(found) => {
@@ -883,7 +925,7 @@ fn check_all_given(at: Pos@compiler/source, name: string, fields: &[Param@compil
   match fields {
     [] => 0,
     [head, ..tail] =>
-      if given.contains(head.name) { check_all_given(at, name, tail, given) }
+      if given.contains(&head.name) { check_all_given(at, name, tail, given) }
       else { fail@compiler/report(at, "'" ++ name ++ "' is missing field '" ++ head.name ++ "'") }
   }
 }
@@ -911,7 +953,7 @@ fn type_update_inits(self: Context@compiler/check/context, env: OrderedMap@std/c
   let mut seen = empty_vec();
   for init in inits {
     let field = "field '" ++ init.name ++ "' of '" ++ record_label ++ "'";
-    if seen.contains(init.name) { fail@compiler/report(init.value.at, field ++ " is given more than once") };
+    if seen.contains(&init.name) { fail@compiler/report(init.value.at, field ++ " is given more than once") };
     match fields.ifield_position(init.name) {
       None() => fail@compiler/report(init.value.at, "record '" ++ record_label ++ "' has no field '" ++ init.name ++ "'"),
       Some(found) => {
@@ -929,7 +971,7 @@ fn copy_p_fields(self: Vec[Iparam], at: Pos@compiler/source, given: &[string], b
   let mut copied = empty_vec();
   let mut index = 0;
   for field in self {
-    if not given.contains(field.name) {
+    if not given.contains(&field.name) {
       copied = copied.push(PPlaced@compiler/check/context(slot: index, value: PExpr@compiler/check/context(at: at, kind: box(PeGet(target: base_ref, index: index, of: of)))));
     }
     index = index + 1;
@@ -1069,7 +1111,7 @@ fn arm_label(self: Arm@compiler/source) -> string {
 
 fn fill_rest_arm(self: &[Arm@compiler/source], cases: Vec[Icase]) -> Vec[Arm@compiler/source] {
   let written = self.fold(empty_vec(), |names, arm| names ++ arm.patterns.map(|p| p.pat_case_name()));
-  let left = cases.filter(|c| not written.contains(c.name.bare_name@compiler/source()));
+  let left = cases.filter(|c| not written.contains(&c.name.bare_name@compiler/source()));
   self.map(|arm|
     if not arm.is_rest_arm() { arm }
     else if left.is_empty() { fail@compiler/report(arm.at, "every case has its own arm, so 'others' stands for none") }
@@ -1160,7 +1202,7 @@ fn bind_pattern_types(self: Pattern@compiler/source, binders: &[string],
   for index in 0..binders.len().min(fields.len()) {
     let name = binders.at(index);
     if name != ignored_field@compiler/source {
-      if bound.types.contains(name) { fail@compiler/report(self.at, "pattern names '" ++ name ++ "' more than once") };
+      if bound.types.contains(&name) { fail@compiler/report(self.at, "pattern names '" ++ name ++ "' more than once") };
       bound = BoundPattern(names: bound.names.push(name), types: bound.types.with_entry(name, fields.at(index).type));
     }
   }
@@ -1172,7 +1214,7 @@ fn check_names_present(at: Pos@compiler/source, cur_case: string, first_case: st
   match wanted {
     [] => 0,
     [head, ..tail] =>
-      if have.contains(head) { check_names_present(at, cur_case, first_case, tail, have, kind) }
+      if have.contains(&head) { check_names_present(at, cur_case, first_case, tail, have, kind) }
       else {
         fail@compiler/report(at, "pattern for '" ++ cur_case ++ "' must bind the same names as '"
           ++ first_case ++ "': " ++ kind ++ " '" ++ head ++ "'")
@@ -1185,11 +1227,11 @@ fn check_same_binder_types(at: Pos@compiler/source, first_case: string, first_ty
   match names {
     [] => st,
     [head, ..tail] => {
-      let want = match first_types.value_of(head) {
+      let want = match first_types.value_of(&head) {
         Some(t) => t,
         None() => panic("missing binder type in first pattern")
       };
-      let got = match cur_types.value_of(head) {
+      let got = match cur_types.value_of(&head) {
         Some(t) => t,
         None() => panic("missing binder type in alternative pattern")
       };
@@ -1237,7 +1279,7 @@ fn check_arm_patterns(m: Imatched, patterns: &[Pattern@compiler/source], seen: V
     [] => CheckedPatterns(cases: before, seen: seen, first_case: first_case, bindings: first_bindings, state: st),
     [head, ..tail] => {
       let name = head.pat_case_name();
-      if seen.contains(name) {
+      if seen.contains(&name) {
         fail@compiler/report(head.at, "case '" ++ name ++ "' is matched more than once")
       } else {
         let found = m.name.arm_icase(m.cases, head);
@@ -1258,7 +1300,7 @@ fn with_bound_pattern(self: OrderedMap@std/collections/ordered_map[string, Itype
   types: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context]) -> OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context] {
   match names {
     [] => self,
-    [head, ..tail] => match types.value_of(head) {
+    [head, ..tail] => match types.value_of(&head) {
       Some(t) => self.with_entry(head, t).with_bound_pattern(tail, types),
       None() => self.with_bound_pattern(tail, types)
     }

@@ -360,6 +360,7 @@ fn main() -> i64 {
 
 - **Reading.** Fields, methods, `match` and `for` work on a `&T` as they do on a `T`, and a `&T` is accepted where a `T` is expected.
 - **Before the dot.** The value before a dot needs no `&`, as in `ada.is_ahead(&bo)`.
+- **Operators and written text.** The two sides of `++` need none either, and neither does a text written in the source, as in `name.starts_with("a")`. Such a text is part of the program and nothing owns it.
 - **Slices.** `&[T]` borrows the items of a `Vec` and `&Vec[T]` the whole `Vec`. A `&Vec[T]` is accepted where a `&[T]` is expected.
 - **In a `let`.** `let q = &p;` gives `p` a borrowed name, and `let q: &Player = &p;` writes its type.
 - **Where it is written.** `&T` is written before the type of a parameter, also in a function type, before the type of a `let`, and in a [result](#borrowed-results). A record field cannot have such a type.

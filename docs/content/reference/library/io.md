@@ -143,8 +143,8 @@ fn main() -> i64 {
   print_part("{}", read_text@std/os(path).unwrap());
   put('!');
   print_bytes("\n");
-  print("is_file: {}", shown(is_file@std/os(path)));
-  print("is_directory: {}", shown(is_directory@std/os(path.directory_part@std/os())));
+  print("is_file: {}", shown(is_file@std/os(&path)));
+  print("is_directory: {}", shown(is_directory@std/os(&path.directory_part@std/os())));
   print("directory_part: {}", path.directory_part@std/os());
   print("after_last_slash: {}", path.slice(path.after_last_slash@std/os(path.len()), path.len()))
 }

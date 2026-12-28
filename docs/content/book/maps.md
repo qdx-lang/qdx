@@ -36,7 +36,7 @@ fn main() -> i64 {
   let scores = [("mira", 12), ("tomas", 7), ("mira", 5)];
   let mut totals: Map[string, i64] = empty_map();
   for (player, points) in scores {
-    let so_far = totals.value_of(player).unwrap_or(0);
+    let so_far = totals.value_of(&player).unwrap_or(0);
     totals = totals.with_entry(player, so_far + points);
   }
   print("{}", totals.value_of("mira").unwrap_or(0))
@@ -122,7 +122,7 @@ test a_line_needs_points {
 fn add_up(self: Vec[Score]) -> Map[string, i64] {
   let mut totals = empty_map();
   for score in self {
-    let so_far = totals.value_of(score.player).unwrap_or(0);
+    let so_far = totals.value_of(&score.player).unwrap_or(0);
     totals = totals.with_entry(score.player, so_far + score.points);
   }
   totals
@@ -194,7 +194,7 @@ fn count_words(self: string) -> Map[string, i64] {
   for line in self.lines() {
     for word in line.split(" ") {
       if word.len() > 0 {
-        counts = counts.with_entry(word, counts.value_of(word).unwrap_or(0) + 1);
+        counts = counts.with_entry(word, counts.value_of(&word).unwrap_or(0) + 1);
       }
     }
   }

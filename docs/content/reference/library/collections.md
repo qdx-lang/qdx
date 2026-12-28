@@ -132,7 +132,7 @@ union Option[T] { None(), Some(value: T) }
 
 ## Borrows
 
-In `std/borrow/`. A `&T` is a `Borrow[T]`, which a program writes only as [`&T`]({{< relref "/reference/language/functions#-parameters" >}}). It is shown, compared, hashed and encoded as the value it reads.
+In `std/borrow/`. A `&T` is a `Borrow[T]`, which a program writes only as [`&T`]({{< relref "/reference/language/functions#-parameters" >}}). It is shown, compared, hashed and encoded as the value it reads. A trait's `impl` for every `&T` reaches that value with `self.read_borrow()`.
 
 ## Boxes
 
