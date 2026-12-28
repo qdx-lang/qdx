@@ -988,36 +988,43 @@ fn mut_params(self: Func@compiler/check/checked) -> Vec[MutArgFound] {
   found
 }
 
+record LoweredFunc { func: Func@compiler/check/checked, next: i64 }
+
+fn lower_amb_func(self: AmbLowerCtx, f: Func@compiler/check/checked, next: i64) -> LoweredFunc {
+  let rs = self.info.reads.runtime_ambs(f.name, self.types);
+  let ms = self.info.muts.runtime_ambs(f.name, self.types);
+  let mut_params = f.mut_params();
+  let tracked = amb_keys_of(ms, f.body.fold_parts[Expr@compiler/check/checked](mut_params.map(|p| p.key), |s, e| e.mut_keys(self.info, s)));
+  let local_muts = local_muts_set(tracked);
+  let fn_ctx = {
+    let mut updated = self;
+    updated.tracked = tracked;
+    updated.local_muts = local_muts;
+    updated.locals = local_muts.entries().fold(empty_map(), |types, e| types.with_entry(e.key, match mut_params.first_where(|p| p.key == e.key) {
+      Some(found) => found.type,
+      None() => f.assign_concrete_type(e.key)
+    }));
+    updated.packed = mut_params.map(|p| p.key) ++ amb_keys_of(ms, empty_vec());
+    updated
+  };
+  let env0 = f.params.filter(|p| local_muts.contains(p)).fold(initial_amb_bound(rs), |env, p| env.with_entry(p, p));
+  let made_ret = f.concrete_ret().handed_back_with(fn_ctx.key_types(fn_ctx.packed));
+  let whole = fn_ctx.lower_amb_tail_block(f.body, env0, next, AmbTail(ret: f.concrete_ret(), made: made_ret));
+  let mut lowered = f;
+  lowered.params = f.params ++ rs.map(|a| amb_param_prefix ++ a);
+  lowered.param_types = f.param_types ++ rs.map(|a| self.types.ambient_type(a));
+  if not fn_ctx.packed.is_empty() { lowered.ret = made_ret; }
+  lowered.body = whole.body;
+  LoweredFunc(func: lowered, next: whole.next)
+}
+
 fn lower_amb_funcs(self: AmbLowerCtx, funcs: Vec[Func@compiler/check/checked], next: i64) -> Vec[Func@compiler/check/checked] {
   let mut done: Vec[Func@compiler/check/checked] = vec_with_capacity(funcs.len());
   let mut next_now = next;
   for f in funcs {
-    let rs = self.info.reads.runtime_ambs(f.name, self.types);
-    let ms = self.info.muts.runtime_ambs(f.name, self.types);
-    let mut_params = f.mut_params();
-    let tracked = amb_keys_of(ms, f.body.fold_parts[Expr@compiler/check/checked](mut_params.map(|p| p.key), |s, e| e.mut_keys(self.info, s)));
-    let local_muts = local_muts_set(tracked);
-    let fn_ctx = {
-      let mut updated = self;
-      updated.tracked = tracked;
-      updated.local_muts = local_muts;
-      updated.locals = local_muts.entries().fold(empty_map(), |types, e| types.with_entry(e.key, match mut_params.first_where(|p| p.key == e.key) {
-        Some(found) => found.type,
-        None() => f.assign_concrete_type(e.key)
-      }));
-      updated.packed = mut_params.map(|p| p.key) ++ amb_keys_of(ms, empty_vec());
-      updated
-    };
-    let env0 = f.params.filter(|p| local_muts.contains(p)).fold(initial_amb_bound(rs), |env, p| env.with_entry(p, p));
-    let made_ret = f.concrete_ret().handed_back_with(fn_ctx.key_types(fn_ctx.packed));
-    let whole = fn_ctx.lower_amb_tail_block(f.body, env0, next_now, AmbTail(ret: f.concrete_ret(), made: made_ret));
-    let mut lowered = f;
-    lowered.params = f.params ++ rs.map(|a| amb_param_prefix ++ a);
-    lowered.param_types = f.param_types ++ rs.map(|a| self.types.ambient_type(a));
-    if not fn_ctx.packed.is_empty() { lowered.ret = made_ret; }
-    lowered.body = whole.body;
-    done = done.push(lowered);
-    next_now = whole.next;
+    let lowered = region { self.lower_amb_func(f, next_now) };
+    done = done.push(lowered.func);
+    next_now = lowered.next;
   }
   done
 }
