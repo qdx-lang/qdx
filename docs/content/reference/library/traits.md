@@ -52,6 +52,8 @@ fn main() -> i64 {
 red Vec[3, 1]
 ```
 
+The closed trait `Copy` lists the types that are copied, which are the numbers, `bool`, `char` and the SIMD vectors.
+
 A function that clones a `T` asks for `T: Clone`. Numbers, `bool`, `char`, SIMD vectors and unions without fields are copied wherever they are used. They have `Clone` so that generic code and records can hold them, and `.clone()` written on one of them is refused as having no effect.
 
 ## Hashing

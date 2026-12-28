@@ -54,12 +54,12 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `v.at(index: i64)` | `&T` | The item at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
-| `v.get(index: i64)` | `Option[T]` | `Some` with the item at `index`, or `None()` outside `v`. | |
+| `v.get(index: i64)` | `Option[&T]` | `Some` with the item at `index`, or `None()` outside `v`. | |
 | `v.with_at(index: i64, value: T)` | `Vec[T]` | A `Vec` with `value` at `index`. Stops if `index` is outside `v`. | |
 | `v.push(value: T)` | `Vec[T]` | A `Vec` with `value` appended at the end. | |
 | `v.truncate(new_len: i64)` | `Vec[T]` | A `Vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
 | `v.pop()` | `VecPop[T]` | `VecEmpty()` when empty, or `VecItem(value, rest)` with the last item and the shortened `Vec`. | |
-| `v.last()` | `Option[T]` | `Some` with the last item, or `None()` when empty. | |
+| `v.last()` | `Option[&T]` | `Some` with the last item, or `None()` when empty. | |
 | `v.is_empty()` | `bool` | Whether `v.len() == 0`. | |
 | `v.clear()` | `Vec[T]` | An empty `Vec` (`v.truncate(0)`). | |
 | `v.without_last()` | `Vec[T]` | `v` without its last item. Stops when empty. | |
@@ -127,6 +127,8 @@ union Option[T] { None(), Some(value: T) }
 | --- | --- | --- |
 | `m.unwrap()` | `T` | The value of `Some`, or stops the program if `m` is `None`. |
 | `m.unwrap_or(fallback: T)` | `T` | The value of `Some`, or `fallback` when `m` is `None`. |
+| `m.copied()` | `Option[T]` | For an `Option[&T]` of a number, `bool`, `char` or SIMD vector, the value itself, as in `scores.last().copied().unwrap_or(0)`. |
+| `m.cloned()` | `Option[T]` | For an `Option[&T]`, a clone of the value. |
 | `m.ok_or(error: E)` | `Result[T, E]` | `Ok` with the value of `m`, or `Err` with `error` when `m` is `None`. |
 | `m.map(f: fn(T) -> U)` | `Option[U]` | `Some` with `f(value)`, or `None()`. |
 
