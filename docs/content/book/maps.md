@@ -83,7 +83,7 @@ fn main() -> Result[i64, ScoresError] {
     print("usage: scores <file>");
     Ok(value: 1)
   } else {
-    let scores = read_text@std/os(words.at(0))?.read_scores()?;
+    let scores = read_text@std/os(&words.at(0))?.read_scores()?;
     print("{}", scores.add_up().describe());
     Ok(value: 0)
   }

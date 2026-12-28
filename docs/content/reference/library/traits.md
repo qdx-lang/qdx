@@ -205,7 +205,7 @@ pub trait Encode {
 }
 
 pub trait Decode {
-  fn decode(input: bytes, at: i64) -> Result[Part[self, i64], DecodeError] { ... }
+  fn decode(input: &bytes, at: i64) -> Result[Part[self, i64], DecodeError] { ... }
 }
 ```
 
@@ -216,7 +216,7 @@ pub trait Decode {
 | `value.encode_value()` | `bytes` | `value.encode("")`, for any `T: Encode`. |
 | `data.decode_value[T]()` | `Result[T, DecodeError]` | The value `data` encodes, for any `T: Decode`, or the `DecodeError` that stopped it. |
 | `encode_fields@std/encoding/binary(c: Case[T], held: Held[T], out: Code[bytes])` | `Code[bytes]` | For [macros]({{< relref "/reference/language/macros#going-through-a-type" >}}). The code that writes every field of the case `c` after `out`. |
-| `decode_fields@std/encoding/binary(c: Case[T], input: Code[bytes], from: Code[i64], left: FieldsLeft[T], done: Vec[Made[T]])` | `Code[Result[Part[T, i64], DecodeError]]` | For macros. The code that reads the fields in `left` and makes the case `c` from them and from `done`. |
+| `decode_fields@std/encoding/binary(c: Case[T], input: Code[&bytes], from: Code[i64], left: FieldsLeft[T], done: Vec[Made[T]])` | `Code[Result[Part[T, i64], DecodeError]]` | For macros. The code that reads the fields in `left` and makes the case `c` from them and from `done`. |
 
 A `DecodeError` is `UnexpectedEnd()` when the bytes run out, as they do for a list, `Vec` or map whose length says it has more items than follow, `InvalidBool(byte: u8)` for a `bool` byte other than 0 or 1, `InvalidFloat(bits: u64)` for the bits of an infinity or a NaN, `InvalidText(at: i64)` for the position in the input where a `string` stops being valid UTF-8 or a `char` has the number of no character, and `UnknownCase(type_name: bytes, index: i64)` for a case index the type does not have. `NegativeLength(length: i64)` comes from a length below zero, `TrailingBytes(count: i64)` from bytes left after the value, and `UnknownFunction(hash: bytes)` from a [function value]({{< relref "/reference/library/traits#function-values" >}}) whose code the program does not hold.
 

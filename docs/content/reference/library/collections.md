@@ -129,6 +129,7 @@ union Option[T] { None(), Some(value: T) }
 | --- | --- | --- |
 | `m.unwrap()` | `T` | The value of `Some`, or stops the program if `m` is `None`. |
 | `m.unwrap_or(fallback: T)` | `T` | The value of `Some`, or `fallback` when `m` is `None`. |
+| `m.as_ref()` | `Option[&T]` | The value of `Some` as a borrow, which leaves it in `m`, as in `child.stdin.as_ref().unwrap()`. |
 | `m.copied()` | `Option[T]` | For an `Option[&T]` of a number, `bool`, `char` or SIMD vector, the value itself, as in `scores.last().copied().unwrap_or(0)`. |
 | `m.cloned()` | `Option[T]` | For an `Option[&T]`, a clone of the value. |
 | `m.ok_or(error: E)` | `Result[T, E]` | `Ok` with the value of `m`, or `Err` with `error` when `m` is `None`. |

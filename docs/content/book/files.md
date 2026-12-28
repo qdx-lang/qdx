@@ -91,7 +91,7 @@ fn main() -> Result[i64, ScoresError] {
     print("usage: scores <file>");
     Ok(value: 1)
   } else {
-    let scores = read_text@std/os(words.at(0))?.read_scores()?;
+    let scores = read_text@std/os(&words.at(0))?.read_scores()?;
     let total = scores.fold(0, |sum, score| sum + score.points);
     print("{} scores, {total} points", scores.len());
     Ok(value: 0)
@@ -160,8 +160,8 @@ It is the longest program so far, but every part of it is familiar. A few things
 ```qdx
 fn main() -> Result[i64, IoError@std/os] {
   let path = "build/tests/book_scores.txt";
-  write_text@std/os(path, "mira 12\ntomas 7\n", mode_plain@std/os)?;
-  print_part("{}", read_text@std/os(path)?);
+  write_text@std/os(&path, "mira 12\ntomas 7\n", mode_plain@std/os)?;
+  print_part("{}", read_text@std/os(&path)?);
   Ok(value: 0)
 }
 ```

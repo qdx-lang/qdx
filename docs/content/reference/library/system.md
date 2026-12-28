@@ -98,18 +98,18 @@ On Linux the arguments are read from the stack the kernel left, through `raw_arg
 | `open_reading(path: bytes)` | `Result[File, OsFailure]` | Opens a file to read. |
 | `open_directory(path: bytes)` | `Result[File, OsFailure]` | Opens a directory to list. |
 | `create_new(path: bytes, mode: i64)` | `Result[File, OsFailure]` | Creates a file that must not exist yet, with the permissions `mode`, and opens it to write. Windows has no such permissions, so it ignores `mode`. |
-| `open_rewriting(path: bytes)` | `Result[File, OsFailure]` | Opens an existing file, such as a device, to write over. |
+| `open_rewriting(path: &bytes)` | `Result[File, OsFailure]` | Opens an existing file, such as a device, to write over. |
 | `f.close_file()` | `Result[(), OsFailure]` | Closes a handle. |
 | `f.read_into(to: pointer, length: i64)` | `Result[i64, OsFailure]` | Reads up to `length` bytes to the address `to` and returns how many bytes were read, or 0 at end of file. |
 | `f.write_from(from: pointer, length: i64)` | `Result[i64, OsFailure]` | Writes up to `length` bytes from the address `from` and returns how many bytes were written. |
 | `f.write_whole(from: pointer, length: i64)` | `Result[(), OsFailure]` | Writes all `length` bytes from the address `from`, as many times as it takes. Written once for every OS on `write_from`. |
 | `f.file_size()` | `Result[i64, OsFailure]` | The size of an open file, leaving it to be read from the start. |
 | `f.names_in()` | `Result[List[bytes], OsFailure]` | The names in an open directory, without `.` and `..`, in no order. |
-| `entry_at(path: bytes)` | `Result[EntryInfo, OsFailure]` | What is at `path`, following links. |
-| `rename(from: bytes, to: bytes)` | `Result[(), OsFailure]` | Moves an entry, replacing one at `to`. |
-| `remove_file(path: bytes)` | `Result[(), OsFailure]` | Removes a file. |
-| `remove_directory(path: bytes)` | `Result[(), OsFailure]` | Removes an empty directory. |
-| `directory_made(path: bytes)` | `Result[(), OsFailure]` | Makes a directory. |
+| `entry_at(path: &bytes)` | `Result[EntryInfo, OsFailure]` | What is at `path`, following links. |
+| `rename(from: &bytes, to: &bytes)` | `Result[(), OsFailure]` | Moves an entry, replacing one at `to`. |
+| `remove_file(path: &bytes)` | `Result[(), OsFailure]` | Removes a file. |
+| `remove_directory(path: &bytes)` | `Result[(), OsFailure]` | Removes an empty directory. |
+| `directory_made(path: &bytes)` | `Result[(), OsFailure]` | Makes a directory. |
 | `standard_input()`, `standard_output()`, `standard_error()` | `File` | The program's standard streams. On Windows each reads its handle from the process parameters and uses `io`. |
 | `failure_of(kernel_result: i64)` | `OsFailure` | On Linux only: the failure a negative Linux error number stands for. |
 | `bytes_until_zero(from: pointer)` | `bytes` | On Linux only: a copy of the bytes at `from` up to the first zero byte, as Linux leaves names and arguments. |
@@ -122,9 +122,8 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `spawn_program(path: bytes, arguments: &[bytes], output_path: bytes, error_path: bytes)` | `Result[Child, SpawnFailure]` | Starts a program with this one's environment. |
-| `spawn_program(path: bytes, arguments: &[bytes], options: SpawnOptions)` | `Result[SpawnedChild, SpawnFailure]` | Starts a program with the given `SpawnOptions` (directory, `StdioSpec` streams, environment). |
-| `spawn_image(program: Image, arguments: &[bytes], options: SpawnOptions)` | `Result[SpawnedChild, SpawnFailure]` | Starts an `Image` with the given `SpawnOptions`. |
+| `spawn_program(path: &bytes, arguments: &[bytes], options: &SpawnOptions)` | `Result[SpawnedChild, SpawnFailure]` | Starts a program with the given `SpawnOptions` (directory, `StdioSpec` streams, environment). |
+| `spawn_image(program: &Image, arguments: &[bytes], options: &SpawnOptions)` | `Result[SpawnedChild, SpawnFailure]` | Starts an `Image` with the given `SpawnOptions`. |
 | `c.wait_exit()` | `Result[ExitStatus, OsFailure@std/os/sys/fs]` | Waits for a child and gives `Exited(code)` or `Signaled(signal)`. |
 | `c.try_wait_exit()` | `Result[Option[ExitStatus], OsFailure@std/os/sys/fs]` | Checks without blocking whether a child has exited. |
 | `wait_any_exit(children: &[Child])` | `Result[(i64, ExitStatus), OsFailure@std/os/sys/fs]` | Waits until any child in `children` exits and returns its index and status. |
@@ -132,21 +131,21 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `c.wait_and_watch(timeout_ms: Option[i64])` | `Result[WatchEnd, OsFailure@std/os/sys/fs]` | Waits for a child, giving `WatchCompleted(status)`, or killing it and giving `WatchTimedOut()` after the time or `WatchInterrupted()` when this program is interrupted. |
 | `c.kill_child()` | `Result[(), OsFailure@std/os/sys/fs]` | Sends `SIGKILL` (or `NtTerminateProcess`) to `c`. |
 | `c.terminate_child()` | `Result[(), OsFailure@std/os/sys/fs]` | Sends `SIGTERM` (or `NtTerminateProcess`) to `c`. |
-| `read_both_pipes(out: File, err: File)` | `Result[(bytes, bytes), OsFailure@std/os/sys/fs]` | Drains both pipes concurrently (via `poll` on Linux) and closes them. |
-| `communicate_pipes(in_file: File, out_file: File, err_file: File, input: bytes)` | `Result[(bytes, bytes), OsFailure@std/os/sys/fs]` | Feeds `input` to `in_file` while draining `out_file` and `err_file` concurrently, closing all three. |
-| `image_of(code: bytes)` | `Result[Image, OsFailure@std/os/sys/fs]` | An image of the executable in `code`, held in memory on Linux and in a new file in `TEMP` on Windows. |
-| `image_at(path: bytes)` | `Result[Image, OsFailure@std/os/sys/fs]` | An image of the executable at `path`. |
+| `read_both_pipes(out: &File, err: &File)` | `Result[(bytes, bytes), OsFailure@std/os/sys/fs]` | Drains both pipes concurrently (via `poll` on Linux) and closes them. |
+| `communicate_pipes(in_file: &File, out_file: &File, err_file: &File, input: &bytes)` | `Result[(bytes, bytes), OsFailure@std/os/sys/fs]` | Feeds `input` to `in_file` while draining `out_file` and `err_file` concurrently, closing all three. |
+| `image_of(code: &bytes)` | `Result[Image, OsFailure@std/os/sys/fs]` | An image of the executable in `code`, held in memory on Linux and in a new file in `TEMP` on Windows. |
+| `image_at(path: &bytes)` | `Result[Image, OsFailure@std/os/sys/fs]` | An image of the executable at `path`. |
 | `own_image()` | `Result[Image, OsFailure@std/os/sys/fs]` | An image of this program's own executable. |
 | `i.close_image()` | `Result[(), OsFailure@std/os/sys/fs]` | Lets go of an image, closing its file on Linux and removing the file `image_of` made on Windows. |
 | `own_path()` | `Result[bytes, OsFailure@std/os/sys/fs]` | The path of this program's own executable. |
 | `own_id()` | `i64` | This program's process id. |
 | `own_peak_memory()` | `i64` | The most memory this program has used at once so far, in bytes. |
 | `current_directory()` | `Result[bytes, OsFailure@std/os/sys/fs]` | This program's current working directory. |
-| `set_current_directory(path: bytes)` | `Result[(), OsFailure@std/os/sys/fs]` | Changes this program's current working directory to `path`. |
+| `set_current_directory(path: &bytes)` | `Result[(), OsFailure@std/os/sys/fs]` | Changes this program's current working directory to `path`. |
 | `exit_now(code: i64)` | `never` | Exits this program immediately with `code`. |
-| `environment_variable(name: bytes)` | `Option[bytes]` | The value of an environment variable, read on Linux from the block after the arguments and on Windows through `RtlQueryEnvironmentVariable_U`. |
+| `environment_variable(name: &bytes)` | `Option[bytes]` | The value of an environment variable, read on Linux from the block after the arguments and on Windows through `RtlQueryEnvironmentVariable_U`. |
 | `environment_variables()` | `Vec[EnvEntry]` | Every environment variable in this program's environment. |
-| `exec_image(program: Image, arguments: &[bytes])` | `OsFailure@std/os/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. On Windows it runs the program and ends this one with its status. |
+| `exec_image(program: &Image, arguments: &[bytes])` | `OsFailure@std/os/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. On Windows it runs the program and ends this one with its status. |
 | `available_cpus()` | `i64` | The number of CPU cores available to this process (`sched_getaffinity` on Linux, `GetSystemInfo` on Windows). |
 | `pin_to_cpu(cpu: i64)` | `Result[(), OsFailure@std/os/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
 
@@ -280,8 +279,8 @@ Each number is a [constant]({{< relref "/reference/language/functions#constants"
 | `standard_handle(parameter_at: i64)` | `i64` | The handle at `parameter_at` in this program's process parameters, such as its standard output. Uses `io`. |
 | `wide_text(text: bytes)` | `bytes` | The UTF-16 form of `text` read as UTF-8, ending in a zero unit, as Windows takes names and paths, and no longer than that. Uses `io`. |
 | `unicode_string_of(buffer: pointer, length: i64, most: i64)` | `pointer` | A `UNICODE_STRING` over `buffer`, holding `length` bytes with room for `most`. |
-| `environment_variable(name: bytes)` | `Option[bytes]` | The value of the variable `name` in this program's environment, or `None()` if it has none. Uses `io`. |
+| `environment_variable(name: &bytes)` | `Option[bytes]` | The value of the variable `name` in this program's environment, or `None()` if it has none. Uses `io`. |
 | `narrow_text(wide: pointer, wide_bytes: i64)` | `bytes` | The UTF-8 form of the `wide_bytes` bytes of UTF-16 at `wide`. Uses `io`. |
 | `most_text_bytes(wide_bytes: i64)` | `i64` | The most bytes of UTF-8 that `wide_bytes` bytes of UTF-16 can become, three for each unit. |
-| `nt_path(path: bytes)` | `Result[pointer, u32]` | The NT path of `path`, resolved from this program's directory, as a `UNICODE_STRING` that `RtlFreeUnicodeString` frees, or the status that refused it. Uses `io`. |
+| `nt_path(path: &bytes)` | `Result[pointer, u32]` | The NT path of `path`, resolved from this program's directory, as a `UNICODE_STRING` that `RtlFreeUnicodeString` frees, or the status that refused it. Uses `io`. |
 | `object_attributes(name: pointer)` | `pointer` | Object attributes naming `name` case-insensitively, as `NtCreateFile` takes them. |

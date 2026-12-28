@@ -57,7 +57,7 @@ sort keeps every item held for 1000 tries from seed 1
 | `fuzz@std/test/fuzz[T: Show](name: string, tries: i64, make: fn(&mut Random) -> T, holds: fn(T) -> bool)` | `i64` | Makes `tries` inputs with `make` and gives each to `holds`. Returns 0 when it is `true` for all, and 1 after reporting a failure. Uses `io` and `arguments`. |
 | `random.number(low, high)` | `i64` | A number from `low` to `high`, both included. |
 | `random.chance(part, whole)` | `bool` | `true` in `part` of `whole` cases. |
-| `random.one_of(items: Vec[T])` | `T` | One of the items. |
+| `random.one_of(items: &Vec[T])` | `&T` | One of the items, borrowed from `items`. |
 | `random.vec_of(most, make)` | `Vec[T]` | At most `most` items, each from `make`. |
 | `random.place()` and `random.piece_from(start)` | `i64` and `()` | Say that the choices since `start` belong together, as one statement of a program does, so shrinking can leave them out at once. `vec_of` does this for each item. |
 | `random.choice(most: u64)` | `u64` | A number from 0 to `most`, which the functions above are built on. |

@@ -31,6 +31,7 @@ In `std/text/string/`, for the type [`string`]({{< relref "/reference/language/t
 | `s.trim()` | `string` | `s` without ASCII white space at its ends, which is the space and the five characters from `\t` to `\x0d`. | Copies the rest. |
 | `s.replace(old: string, new: string)` | `string` | `s` with every `old` changed to `new`, from left to right. Stops if `old` is empty. | As `split`, and a copy. |
 | `s.ascii_lower()`, `s.ascii_upper()` | `string` | `s` with the case of its ASCII letters changed. Every other character stays as it is. | Copies `s`. |
+| `b.is_utf8()` | `bool` | Whether the bytes `b` are valid UTF-8. | Reads `b`. |
 | `b.to_string()` | `Result[string, Utf8Error]` | The bytes `b` as a string, or `InvalidUtf8(at: i64)` with the first position that belongs to no character. | Reads `b`, 32 bytes at a time while they are ASCII, and copies nothing. |
 
 `s.quote()`, in `std/fmt/`, is `s` as a string literal. It leaves characters beyond ASCII as they are and writes a control character as `\u{...}`. `join`, on the [collections page]({{< relref "/reference/library/collections" >}}), makes one string of a list of them, and `parse` and `to_text`, on the [bytes page]({{< relref "/reference/library/numbers#integers" >}}), go between text and numbers.
