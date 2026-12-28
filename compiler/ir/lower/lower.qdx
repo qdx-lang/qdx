@@ -21,7 +21,7 @@ fn with_left_union(self: Shapes@compiler/check/checked) -> Shapes@compiler/check
   updated
 }
 test with_left_union_adds_a_union_of_a_value_and_an_answer {
-  let empty_shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map());
+  let empty_shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map(), inlined: empty_map());
   let cases = empty_shapes.with_left_union().cases_of(left_union, [t_i64@compiler/source(), TBool@compiler/source()].to_vec());
   cases.map(|c| c.fields.param_types@compiler/source()) == [[t_i64@compiler/source()].to_vec(), [TBool@compiler/source()].to_vec()].to_vec()
 }
@@ -216,6 +216,46 @@ fn case_made(self: Shapes@compiler/check/checked, of: Ty@compiler/source, case_i
   let block = self.made_block_of(of, case_index);
   Value@compiler/ir/tree(at: held.at, kind: box(VMake@compiler/ir/tree(form: block.form,
     case_index: block.number, fields: [PlacedAtom@compiler/ir/tree(slot: 0, place: block.layout.field_at(0), value: held)].to_vec())))
+}
+
+fn case_term(self: Shapes@compiler/check/checked, of: Ty@compiler/source, case_index: i64, held: Atom@compiler/ir/tree) -> Term@compiler/ir/tree {
+  match self.lone_record(of, case_index) {
+    None() => Term@compiler/ir/tree(steps: empty_vec(), result: self.case_made(of, case_index, held)),
+    Some(spread) => {
+      let mut steps: Vec[Step@compiler/ir/tree] = empty_vec();
+      let mut names: Vec[string] = empty_vec();
+      for place in self.record_places(spread) {
+        let name = fresh_lower_name();
+        steps = steps.push(StLet@compiler/ir/tree(name: name, made: true,
+          value: Value@compiler/ir/tree(at: held.at, kind: box(VGet@compiler/ir/tree(target: held, index: names.len(), place: place)))));
+        names = names.push(name);
+      }
+      let block = self.made_block_of(of, case_index);
+      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: held.at, kind: box(VMake@compiler/ir/tree(form: block.form,
+        case_index: block.number, fields: names.name_atoms@compiler/ir/tree(held.at).place_atoms(block.layout)))))
+    }
+  }
+}
+
+fn arm_holding(self: Shapes@compiler/check/checked, of: Ty@compiler/source, case_index: i64, binders: Vec[string], body: Term@compiler/ir/tree) -> IrArm@compiler/ir/tree {
+  let holding: fn(Vec[string]) -> Vec[IrCase@compiler/ir/tree] = |names|
+    [CaseMatch@compiler/check/checked(case_index: case_index, binders: names)].to_vec().lower_cases(self, self.list_cases(of));
+  match self.lone_record(of, case_index) {
+    None() => IrArm@compiler/ir/tree(cases: holding(binders), body: body),
+    Some(spread) => {
+      let block = self.made_block_of(spread, 0);
+      let mut names: Vec[string] = empty_vec();
+      for _ in 0..self.record_places(spread).len() { names = names.push(fresh_lower_name()); }
+      let whole = Value@compiler/ir/tree(at: body.result.at, kind: box(VMake@compiler/ir/tree(form: block.form, case_index: block.number,
+        fields: names.name_atoms@compiler/ir/tree(body.result.at).place_atoms(block.layout))));
+      IrArm@compiler/ir/tree(cases: holding(names), body: Term@compiler/ir/tree(
+        steps: binders.map(|name| StLet@compiler/ir/tree(name: name, made: true, value: whole)) ++ body.steps, result: body.result))
+    }
+  }
+}
+
+fn with_steps_before(self: Term@compiler/ir/tree, steps: Vec[Step@compiler/ir/tree]) -> Term@compiler/ir/tree {
+  Term@compiler/ir/tree(steps: steps ++ self.steps, result: self.result)
 }
 
 fn fieldless_made(self: Shapes@compiler/check/checked, of: Ty@compiler/source, case_index: i64) -> ValueKind@compiler/ir/tree {
@@ -540,14 +580,17 @@ fn finish_wrap(self: Shapes@compiler/check/checked, result: Value@compiler/ir/tr
       if result.is_already_wrapped() { Term@compiler/ir/tree(steps: empty_vec(), result: result) }
       else {
         match result.kind {
-          VAtom(a) => Term@compiler/ir/tree(steps: empty_vec(),
-            result: { let mut updated = self.case_made(sh.made_type, sh.ok_index, a); updated.at = result.at; updated }),
+          VAtom(a) => {
+            let mut updated = self.case_term(sh.made_type, sh.ok_index, a);
+            updated.result = { let mut placed = updated.result; placed.at = result.at; placed };
+            updated
+          },
           VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..)
             | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
             | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => {
             let val_name = fresh_lower_name();
-            Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: val_name, made: true, value: result)].to_vec(),
-              result: self.case_made(sh.made_type, sh.ok_index, Atom@compiler/ir/tree(at: result.at, kind: AVar@compiler/ir/tree(name: val_name))))
+            self.case_term(sh.made_type, sh.ok_index, Atom@compiler/ir/tree(at: result.at, kind: AVar@compiler/ir/tree(name: val_name)))
+              .with_steps_before([StLet@compiler/ir/tree(name: val_name, made: true, value: result)].to_vec())
           }
         }
       }
@@ -560,12 +603,13 @@ fn try_err_term(self: Shapes@compiler/check/checked, at: Pos@compiler/source, sh
   } else {
     let held = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: err_name));
     match shape.wrap_case {
-      None() => Term@compiler/ir/tree(steps: empty_vec(), result: self.case_made(shape.made_type, shape.err_index, held)),
+      None() => self.case_term(shape.made_type, shape.err_index, held),
       Some(wrap_idx) => {
         let wrap_name = fresh_lower_name();
         let wrapped = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: wrap_name));
-        Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: wrap_name, made: true, value: self.case_made(shape.error_type, wrap_idx, held))].to_vec(),
-          result: self.case_made(shape.made_type, shape.err_index, wrapped))
+        let wrapping = self.case_term(shape.error_type, wrap_idx, held);
+        self.case_term(shape.made_type, shape.err_index, wrapped)
+          .with_steps_before(wrapping.steps.push(StLet@compiler/ir/tree(name: wrap_name, made: true, value: wrapping.result)))
       }
     }
   }
@@ -594,8 +638,8 @@ fn with_kept(self: Term@compiler/ir/tree, shapes: Shapes@compiler/check/checked,
 fn as_left_answer(self: Term@compiler/ir/tree, shapes: Shapes@compiler/check/checked, outer: TryShape@compiler/check/checked) -> Term@compiler/ir/tree {
   let answer = fresh_lower_name();
   let given = Atom@compiler/ir/tree(at: self.result.at, kind: AVar@compiler/ir/tree(name: answer));
-  Term@compiler/ir/tree(steps: self.steps.push(StLet@compiler/ir/tree(name: answer, made: true, value: self.result)),
-    result: shapes.case_made(outer.made_type, outer.err_index, given))
+  shapes.case_term(outer.made_type, outer.err_index, given)
+    .with_steps_before(self.steps.push(StLet@compiler/ir/tree(name: answer, made: true, value: self.result)))
 }
 
 fn finish_term(self: Shapes@compiler/check/checked, raw: Vec[RawStep], from: i64, result: Value@compiler/ir/tree, wrap_ok: Option[TryShape@compiler/check/checked]) -> Term@compiler/ir/tree {
@@ -615,13 +659,12 @@ fn finish_after(self: Shapes@compiler/check/checked, done: Vec[Step@compiler/ir/
         let went = self.finish_term(raw, from + 1, result, wrap_ok);
         let answer = fresh_lower_name();
         let given = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: answer));
-        let left = Term@compiler/ir/tree(steps: empty_vec(), result: match wrap_ok {
-          None() => Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: given))),
-          Some(outer) => self.case_made(outer.made_type, outer.err_index, given)
-        });
-        let cases = [CaseMatch@compiler/check/checked(case_index: went_on, binders: [ok_name].to_vec()),
-          CaseMatch@compiler/check/checked(case_index: left_with_answer, binders: [answer].to_vec())].to_vec().lower_cases(self, self.list_cases(left_type));
-        Term@compiler/ir/tree(steps: done, result: Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: cases.arms_of([went, left].to_vec())))))
+        let left = match wrap_ok {
+          None() => Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: given)))),
+          Some(outer) => self.case_term(outer.made_type, outer.err_index, given)
+        };
+        let arms = [self.arm_holding(left_type, went_on, [ok_name].to_vec(), went), self.arm_holding(left_type, left_with_answer, [answer].to_vec(), left)].to_vec();
+        Term@compiler/ir/tree(steps: done, result: Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: arms))))
       },
       RsTry(at, scrutinee, ok_name, shape, kept) => {
         let returned = match wrap_ok {
@@ -636,19 +679,13 @@ fn finish_after(self: Shapes@compiler/check/checked, done: Vec[Step@compiler/ir/
           Some(outer) => if kept.is_empty() { failed } else { failed.as_left_answer(self, outer) }
         };
         let err_binders: Vec[string] = if shape.has_error { [err_name].to_vec() } else { empty_vec() };
-        let cases = [CaseMatch@compiler/check/checked(case_index: shape.ok_index, binders: [ok_name].to_vec()),
-          CaseMatch@compiler/check/checked(case_index: shape.err_index, binders: err_binders)].to_vec().lower_cases(self, self.list_cases(shape.operand_type));
+        let arms = [self.arm_holding(shape.operand_type, shape.ok_index, [ok_name].to_vec(), ok_res),
+          self.arm_holding(shape.operand_type, shape.err_index, err_binders, err_res)].to_vec();
         Term@compiler/ir/tree(steps: done, result: Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee,
-          arms: cases.arms_of([ok_res, err_res].to_vec())))))
+          arms: arms))))
       }
     }
   }
-}
-
-fn arms_of(self: Vec[IrCase@compiler/ir/tree], bodies: Vec[Term@compiler/ir/tree]) -> Vec[IrArm@compiler/ir/tree] {
-  let mut arms: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(self.len());
-  for i in 0..self.len() { arms = arms.push(IrArm@compiler/ir/tree(cases: [self.at(i)].to_vec(), body: bodies.at(i))); }
-  arms
 }
 
 fn lower_expr_term(self: Expr@compiler/check/checked, env: LowerEnv,

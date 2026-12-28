@@ -1,16 +1,16 @@
 # Records stored inline (`O1`, step 3)
 
-Status: 28 December 2026, a plan. Steps 1 and 2 are built. `ownership.md` says what a record is under ownership, and this says in which order the compiler gets there. "Measured" means on 28 December 2026.
+Status: 28 December 2026, a plan. Steps 1 and 2 are built, and steps 3 and 4 for records of two words. `ownership.md` says what a record is under ownership, and this says in which order the compiler gets there. "Measured" means on 28 December 2026.
 
 ## Where it starts
 
 A record that outlives the function that makes it is a block on the heap, and whatever holds it holds the address of that block. **Measured**, in bytes for each item of a `Vec`, beside the 8 the `Vec` itself takes.
 
-| Record | Extra today | Inline |
-| --- | --- | --- |
-| `One { n: i64 }` | 8 | 0 |
-| `Two { a: i64, b: i64 }` | 16 | 8 |
-| `Line { from: Two, to: Two }` | 48 | 24 |
+| Record | At the start | Now | Inline |
+| --- | --- | --- | --- |
+| `One { n: i64 }` | 8 | 0 | 0 |
+| `Two { a: i64, b: i64 }` | 16 | 8 | 8 |
+| `Line { from: Two, to: Two }` | 48 | 32 | 24 |
 
 The compiler already keeps a record as its fields where nothing needs it whole, and returns up to eleven words in registers (`docs/content/internals/optimiser.md`). It has to prove each time that it may. Here it becomes the rule.
 
@@ -44,6 +44,9 @@ Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's
 3. **Records up to a limit, everywhere.** A record of so many words is laid out inside the record, tuple or case around it, is passed to a function as its words, and lies side by side in a `Vec`. The limit starts at 2 and goes to 4 and then 11, the number of words a function takes and gives back in registers.
    - *Where.* A pass over the checked program, beside the one that takes out records of one field. `fields_of` and `cases_of` answer with the words, so the layout, regions and stored constants follow by themselves, and no type changes its name.
    - *Tried without the `Vec`,* on 28 December 2026. Every test and the fuzzer passed, and the compiler built itself 8% slower and with 925 MB in place of 804. A syntax tree is mostly `Vec`s of small records, and each record read from one and put in another took a new block. So these three parts are one step.
+   - *Built for two words,* on 28 December 2026, with the `Vec`. The compiler makes 15% fewer blocks for a small program (3.91 to 3.31 million). It builds itself in the same time and memory as before (10.37 and 10.44 s, 758.5 and 759.8 MiB). Building the new source with the old layout took 11.33 s and with the new one 10.95 s, so the layout saves about 3%, and the new passes spent it. Making the ownership pass and `names_bound_once` cheaper paid for the rest.
+   - *What it needed.* A record bound whole at the start of a function took a second hold on the `Vec` inside it, and every push copied the `Vec`. `compiler/ir/late` now makes a record in the branch that needs it. The only field of a union case is spread too, or each `Some` of a pair would be a block that the `Vec` used to lend.
+   - *Left for later.* Functions used as values still take such a record as one address, and so does a `Vec` when a field is a float.
 4. **A `Vec` of such records.** Part of step 3. An item takes the bytes of its record, and the functions of `std/collections/vec` that move raw items learn the size from the type, as they do for a SIMD vector.
 5. **Unions.** A value is its case number and the words of its largest case, or fewer by the rules for numbers and addresses that are built. `Option[i64]` is two words then, and never a block.
 6. **Large values.** A record above the limit lives in the frame of the function that makes it, and is passed as an address the callee only reads. `&mut` changes it in place. Until this step such records keep their blocks.
