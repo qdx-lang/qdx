@@ -53,7 +53,7 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `v.at(index: i64)` | `T` | The item at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
+| `v.at(index: i64)` | `&T` | The item at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
 | `v.get(index: i64)` | `Option[T]` | `Some` with the item at `index`, or `None()` outside `v`. | |
 | `v.with_at(index: i64, value: T)` | `Vec[T]` | A `Vec` with `value` at `index`. Stops if `index` is outside `v`. | |
 | `v.push(value: T)` | `Vec[T]` | A `Vec` with `value` appended at the end. | |
@@ -87,7 +87,7 @@ In `std/collections/slice/`. `&[T]` is a view of the items of a `Vec[T]`, made w
 | --- | --- | --- | --- |
 | `s.len()` | `i64` | The number of items in the slice. | |
 | `s.is_empty()` | `bool` | Whether the slice has no items. | |
-| `s.at(index: i64)` | `T` | The item at `index`, counted from the start of the slice. Stops if `index` is outside it. | One load and two checks. |
+| `s.at(index: i64)` | `&T` | The item at `index`, counted from the start of the slice. Stops if `index` is outside it. | One load and two checks. |
 | `s.to_vec()` | `Vec[T]` | A new `Vec` with the items of the slice. | Copies the items. |
 | `s.contains(item: T)` | `bool` | Whether some item equals `item`, for `T: Equal`. | Grows with the length. |
 | `s.map(f: fn(T) -> U)` | `Vec[U]` | Each item transformed by `f`. | One allocation. |

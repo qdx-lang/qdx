@@ -185,6 +185,7 @@ A parameter whose borrow no result or field takes writes no lifetime, as `count`
 
 - Passing an owned value to a `T` parameter, or placing it in a record, union or returned value, moves it. Using it after the move is refused, and the error names the move and suggests `.clone()`.
 - `let q = p` moves `p` as well, with or without `mut`. `let q = &p` borrows it, and `q` is a `&T`. A part of a borrowed value is taken with `&d.name` or `d.name.clone()`, and `let n = d.name` is refused there.
+- **A call that gives back a `&'a T` stands for the value itself,** as a field does, for every function and not only for `at`. `let s = v.at(0)` copies a number. For any other type it is refused, and `&names.at(0)` or `names.at(0).clone()` says which is meant. Mojo reads its `ref` results this way, and Rust reads only `v[0]` so. It holds for a whole result, so the borrow in an `Option[&'a V]` stays one, and a number is taken out of it with `.copied()`.
 - `match p` moves the parts its names take, and `match &p` borrows them. A match on a value that is borrowed already gives borrowed parts.
 - `.clone()` always clones, inside and outside regions. Turning a `&T` into an owned `T` takes `.clone()`.
 - A copied value is never moved, and `.clone()` on it is refused as having no effect.

@@ -383,7 +383,7 @@ fn best['a](players: &'a Vec[Player], fallback: &'a Player) -> &'a Player {
 fn main() -> i64 {
   let nobody = Player(name: "nobody", score: 0);
   let players = [Player(name: "ada", score: 7), Player(name: "bo", score: 3)].to_vec();
-  print("{}", name_of(best(&players, &nobody)));
+  print("{}", name_of(&best(&players, &nobody)));
   0
 }
 ```
@@ -392,6 +392,7 @@ fn main() -> i64 {
 ada
 ```
 
+- **The call gives the value itself,** as a field does. A number is copied, so `let mut n = scores.at(0)` is an `i64`. `&name_of(p)` borrows the result, to keep it or to pass it on, and `name_of(p).clone()` makes a second one.
 - **Every borrowed result has a lifetime,** also inside another type, as in `Option[&'a Player]`. Nothing is guessed from the parameters. A `&[T]` in a result may leave it out for now.
 - **A parameter has one only when the result borrows from it.** A lifetime that no parameter has, or that the result does not use, is refused.
 - **Only a function declares one,** before its type parameters, as in `fn item['a, T](v: &'a Vec[T], i: i64) -> &'a T`. A trait and its `impl` write the same ones.
