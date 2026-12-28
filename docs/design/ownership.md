@@ -293,7 +293,9 @@ A record holds its fields inline, so its size is the sum of theirs. The table co
 
 - **A linked list is the wrong shape for inline values.** `Cons(head: T, tail: Box[List[T]])` holds its first item inside every record that has such a list, so a field that is one word today becomes as large as the item.
 - **An `OrderedMap` has the same fault.** Its first node is stored inside every record that has a map. It becomes `OmLeaf()` or `OmNode(node: Box[...])`, which is one word by the rule for unions of one address. It waits for that rule, since before it each node would be two blocks.
-- **`Solver` needs no `Box`.** Counted again on 28 December 2026 with a `Vec` and a `string` at 3 words, it took 389 words. Its four lists are `Vec`s now, which leaves 78, and 29 once a map is one word. `Copies` (677 words) and `Running` (218) are next.
+- **`Solver` needs no `Box`.** Counted again on 28 December 2026 with a `Vec` and a `string` at 3 words, it took 389 words. Its four lists are `Vec`s now, which leaves 78, and 29 once a map is one word.
+- **`Copies` and `Running` have one `Box` each,** around the part that never changes once it is made (`LastRound` and `Finishing`). `Copies` goes from 677 words to 343, and to 144 once a map is one word. `Running` goes from 218 to 136, and to 127.
+- **A `Vec` in state that is shared is copied whole by a `push`.** A `List` is not, so `Copies` keeps one, `fresh`, until it is changed through `&mut`. The `Vec` cost 7.5 MB there.
 - **State of the checker** (`Context`, `Running` and `Copies`) is passed and returned whole and is hundreds of words, so it has to be changed through `&mut`.
 - **`Pos`** is copied more than any other small type, because it holds the name of its file as text. With a number for the file it is a copied value of 3 words or fewer.
 

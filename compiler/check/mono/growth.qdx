@@ -1,10 +1,10 @@
 #[derive(Equal)]
-pub record AskedCopy { copied: Instance@compiler/check/context, needs: List[Wanted@compiler/check/context], in_code: bool }
+pub record AskedCopy { copied: Instance@compiler/check/context, needs: Vec[Wanted@compiler/check/context], in_code: bool }
 
 pub record Growth {
-  last: LastRound, generics: Instancing, state: Checking@compiler/check/rounds, seen: InstancesSeen, made: Map[string, MadeVariant],
-  paths: OrderedMap@std/collections/ordered_map[string, List[Instance@compiler/check/context]], later: List[AskedCopy],
-  renamed: List[Instance@compiler/check/context]
+  last: Box[LastRound], generics: Instancing, state: Checking@compiler/check/rounds, seen: InstancesSeen, made: Map[string, MadeVariant],
+  paths: OrderedMap@std/collections/ordered_map[string, Vec[Instance@compiler/check/context]], later: Vec[AskedCopy],
+  renamed: Vec[Instance@compiler/check/context]
 }
 
 pub record Grown { growth: Growth, funcs: Vec[Func@compiler/check/checked] }
@@ -18,8 +18,8 @@ pub fn copy_to_call(self: ClosureCall) -> Instance@compiler/check/context {
 }
 
 fn start_growth(last: LastRound, generics: Instancing, state: Checking@compiler/check/rounds, seen: InstancesSeen, made: Map[string, MadeVariant]) -> Growth {
-  Growth(last: last, generics: generics, state: { let mut updated = state; updated.checked = empty_vec(); updated }, seen: seen, made: made,
-    paths: empty_ordered_map@std/collections/ordered_map(), later: [], renamed: [])
+  Growth(last: box(last), generics: generics, state: { let mut updated = state; updated.checked = empty_vec(); updated }, seen: { let mut updated = seen; updated.order = empty_vec(); updated }, made: made,
+    paths: empty_ordered_map@std/collections/ordered_map(), later: empty_vec(), renamed: empty_vec())
 }
 
 fn first_missing(self: Growth, needs: &[TypeConstraint@compiler/source], given: Map[string, Ty@compiler/source], type: Ty@compiler/source)
@@ -55,21 +55,21 @@ fn lack_problem(self: Growth, type: Ty@compiler/source, fn_type: Ty@compiler/sou
 fn is_plain(self: Instance@compiler/check/context) -> bool { self.args.all(|t| t.type_size() == 1) }
 
 pub fn grow(self: Growth, place: Pos@compiler/source, copied: Instance@compiler/check/context, from: string) -> Grown {
-  self.grow_copy(place, AskedCopy(copied: copied, needs: [], in_code: false), from)
+  self.grow_copy(place, AskedCopy(copied: copied, needs: empty_vec(), in_code: false), from)
 }
 
-fn needs_of_call(self: Growth, call: ClosureCall) -> List[Wanted@compiler/check/context] {
+fn needs_of_call(self: Growth, call: ClosureCall) -> Vec[Wanted@compiler/check/context] {
   match call.fn_type {
     TPolyFn(params, constraints, _, _, _) =>
-      self.last.ctx.want_by_constraints@compiler/check/impls(&constraints, params.bindings_of@compiler/source(call.types), []),
+      self.last.ctx.want_by_constraints@compiler/check/impls(&constraints, params.bindings_of@compiler/source(call.types), empty_vec()),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
-      | TUnion(..) | TParam(_) | TFn(..) | TVec(_) | TSimd(_) | TTuple(_) => []
+      | TUnion(..) | TParam(_) | TFn(..) | TVec(_) | TSimd(_) | TTuple(_) => empty_vec()
   }
 }
 
 pub fn grow_closure(self: Growth, place: Pos@compiler/source, call: ClosureCall, in_code: bool) -> Grown {
   let copied = call.copy_to_call();
-  if self.paths.value_of(call.from).unwrap_or([]).has_instance_not_larger(copied) {
+  if self.paths.value_of(call.from).unwrap_or(empty_vec()).has_instance_not_larger(copied) {
     fail@compiler/report(call.at, "polymorphic closures keep creating deeper types without ending")
   };
   self.grow_copy(place, AskedCopy(copied: copied, needs: self.needs_of_call(call), in_code: in_code), call.from)
@@ -78,29 +78,29 @@ pub fn grow_closure(self: Growth, place: Pos@compiler/source, call: ClosureCall,
 fn grow_copy(self: Growth, place: Pos@compiler/source, wants: AskedCopy, from: string) -> Grown {
   let copied = wants.copied;
   let last = self.last;
-  let checked = last.ctx.check_wants@compiler/check/rounds(last.d, last.ctx.want_at@compiler/check/rounds([copied], last.d.by_func, wants.needs), self.state);
+  let checked = last.ctx.check_wants@compiler/check/rounds(last.d, last.ctx.want_at@compiler/check/rounds([copied].to_vec(), last.d.by_func, wants.needs), self.state);
   if not checked.errors.is_empty() { fail_all@compiler/report(&checked.errors) };
   let more = checked.checked.resolve_trait_calls(last.calls, self.generics.shapes);
   let generics = { let mut updated = self.generics; updated.generics = more.generic_table(self.generics.generics); updated };
-  let path = if copied.is_plain() { [] } else { self.paths.value_of(from).unwrap_or([]) };
-  let sites = more.calls_in_funcs(if copied.args.is_empty() { [] } else { [copied] });
-  let seen = generics.shapes.instances_needed(generics, sites, path, self.seen);
-  let funcs = generics.instance_funcs(seen.order.newest(seen.made_count - self.seen.made_count), more.concrete_funcs());
+  let path = if copied.is_plain() { empty_vec() } else { self.paths.value_of(from).unwrap_or(empty_vec()) };
+  let sites = more.calls_in_funcs(if copied.args.is_empty() { empty_vec() } else { [copied].to_vec() });
+  let seen = generics.instances_needed(sites, path, self.seen);
+  let funcs = generics.instance_funcs(seen.order, more.concrete_funcs());
   let mut now = self;
   now.generics = generics;
   now.state = { let mut updated = checked; updated.checked = empty_vec(); updated };
-  now.seen = { let mut updated = seen; updated.waiting = []; updated.wanted = empty_map(); updated };
-  now.paths = funcs.fold(self.paths, |paths, f| paths.with_entry(f.name, Cons(head: copied, tail: path)));
-  now.later = if seen.waiting.len() > 0 { Cons(head: wants, tail: self.later) } else { self.later };
+  now.seen = { let mut updated = seen; updated.order = empty_vec(); updated.waiting = empty_vec(); updated.wanted = empty_map(); updated };
+  now.paths = funcs.fold(self.paths, |paths, f| paths.with_entry(f.name, path.push(copied)));
+  now.later = if seen.waiting.is_empty() { self.later } else { self.later.push(wants) };
   Grown(growth: now, funcs: funcs)
 }
 
 pub fn rename_copy(self: Growth, copy: Instance@compiler/check/context) -> Growth {
-  let mut updated = self; updated.renamed = Cons(head: copy, tail: self.renamed); updated
+  let mut updated = self; updated.renamed = self.renamed.push(copy); updated
 }
 
 pub fn keep_path(self: Growth, from: string, to: string) -> Growth {
-  let mut updated = self; updated.paths = self.paths.with_entry(to, self.paths.value_of(from).unwrap_or([])); updated
+  let mut updated = self; updated.paths = self.paths.with_entry(to, self.paths.value_of(from).unwrap_or(empty_vec())); updated
 }
 
 pub fn find_written(self: Growth, name: string) -> Option[Func@compiler/check/checked] { self.generics.generics.value_of(name).map(|made| made.value) }
@@ -135,17 +135,7 @@ pub fn closures_reaching(self: Growth, label: string) -> Option[Vec[FnCase@compi
   }
 }
 
-pub fn copies_in_code(self: Growth) -> Vec[string] { self.last.extra.filter(|e| e.in_code).map(|e| e.copied.label()).to_vec() }
-
-fn newest(self: List[Instance@compiler/check/context], count: i64) -> List[Instance@compiler/check/context] {
-  if count == 0 { [] }
-  else {
-    match self {
-      Nil() => [],
-      Cons(head, tail) => Cons(head: head, tail: tail.newest(count - 1))
-    }
-  }
-}
+pub fn copies_in_code(self: Growth) -> Vec[string] { self.last.extra.filter(|e| e.in_code).map(|e| e.copied.label()) }
 
 pub fn round_after(self: Growth, finished: Vec[Func@compiler/check/checked]) -> Option[LastRound] {
   let last = self.last;
@@ -155,12 +145,12 @@ pub fn round_after(self: Growth, finished: Vec[Func@compiler/check/checked]) -> 
     else {
       last.known_reaches.merge_reaches(reachable_variant_closures(finished, last.templates, last.calls.fn_type_name, closures).entries())
     };
-  if asked == [] and not self.made.entries().variants_grew(closures, reaches) { None() }
+  if asked.is_empty() and not self.made.entries().variants_grew(closures, reaches) { None() }
   else {
     let mut next = last;
     next.known = closures;
     next.known_reaches = reaches;
-    next.extra = asked ++ last.extra;
+    next.extra = last.extra.append(asked);
     Some(value: next)
   }
 }
