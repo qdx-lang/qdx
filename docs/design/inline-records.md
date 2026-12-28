@@ -37,10 +37,10 @@ By size, 11.6% take 8 bytes, 28.7% take 16 and 13.4% take 24.
 
 ## The steps
 
-Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's own time and memory before and after.
+Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's own instructions, time and memory before and after.
 
 1. **Count.** `--profile` says for each place in the source how many records it put on the heap, and their bytes. This is built. The compiler's own numbers give the order of what follows, and show later whether a step did what it should.
-2. **Records of one field.** A value is its field. It stays one word, so calls, `Vec`s and closures do not change. This puts the layout, regions, stored constants and the reading and making of fields on the new rule while everything is still one word wide. `NonZero` and other records around a number then cost nothing. This is built. The compiler builds itself in 14 MB less, at the same speed, since a block of 8 bytes is quick to make.
+2. **Records of one field.** A value is its field. It stays one word, so calls, `Vec`s and closures do not change. This puts the layout, regions, stored constants and the reading and making of fields on the new rule while everything is still one word wide. `NonZero` and other records around a number then cost nothing. This is built. The compiler builds itself in 14 MB less. It runs 0.7% fewer instructions for a small program (844.5 to 838.3 million), too few to see in its time, since a block of 8 bytes is quick to make. Hashing a text takes 36 instructions around its loop instead of 50.
 3. **Records up to a limit, in registers and in other records.** The lowering to `compiler/ir` gives such a record a name for each of its words, so parameters, results, `let`s and `match` see words only. A field that is a record takes its words in the block of the record around it. The limit starts at 2 and goes to 4 and then 11, the number of words a function takes and gives back in registers. In a `Vec` such a record keeps its block for now.
 4. **Side by side in a `Vec`.** An item takes the bytes of its record. The functions of `std/collections/vec` that move raw items learn the size from the type, as they do for a SIMD vector.
 5. **Unions.** A value is its case number and the words of its largest case, or fewer by the rules for numbers and addresses that are built. `Option[i64]` is two words then, and never a block.
