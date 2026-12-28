@@ -361,7 +361,40 @@ fn main() -> i64 {
 - **Reading.** Fields, methods, `match` and `for` work on a `&T` as they do on a `T`, and a `&T` is accepted where a `T` is expected.
 - **Before the dot.** The value before a dot needs no `&`, as in `ada.is_ahead(&bo)`.
 - **Slices.** `&[T]` borrows the items of a `Vec` and `&Vec[T]` the whole `Vec`. A `&Vec[T]` is accepted where a `&[T]` is expected.
-- **Where it is written.** `&T` is written only before the type of a parameter, also in a function type. A result, a `let` and a record field cannot have such a type.
+- **In a `let`.** `let q = &p;` gives `p` a borrowed name, and `let q: &Player = &p;` writes its type.
+- **Where it is written.** `&T` is written before the type of a parameter, also in a function type, before the type of a `let`, and in a [result](#borrowed-results). A record field cannot have such a type.
+
+## Borrowed results
+
+A function that gives back a part of what it reads returns a borrow. The result names the parameter it borrows from by a lifetime, which is a name after a `'`, declared in the brackets after the function's name.
+
+```qdx
+record Player { name: string, score: i64 }
+
+fn name_of['a](p: &'a Player) -> &'a string { &p.name }
+
+fn best['a](players: &'a Vec[Player], fallback: &'a Player) -> &'a Player {
+  let mut found = fallback;
+  for p in players { if p.score > found.score { found = &p; } }
+  found
+}
+
+fn main() -> i64 {
+  let nobody = Player(name: "nobody", score: 0);
+  let players = [Player(name: "ada", score: 7), Player(name: "bo", score: 3)].to_vec();
+  print("{}", name_of(best(&players, &nobody)));
+  0
+}
+```
+
+```output
+ada
+```
+
+- **Every borrowed result has a lifetime,** also inside another type, as in `Option[&'a Player]`. Nothing is guessed from the parameters. A `&[T]` in a result may leave it out for now.
+- **A parameter has one only when the result borrows from it.** A lifetime that no parameter has, or that the result does not use, is refused.
+- **Only a function declares one,** before its type parameters, as in `fn item['a, T](v: &'a Vec[T], i: i64) -> &'a T`. A trait and its `impl` write the same ones.
+- **What is not checked yet** is that the borrowed value stays unchanged for as long as the borrow is used. Values are copied where that matters today, so the program is right either way.
 
 ## `&mut` parameters
 

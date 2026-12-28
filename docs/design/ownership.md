@@ -184,6 +184,8 @@ A parameter whose borrow no result or field takes writes no lifetime, as `count`
 - **What is not a clone.** Moving a value moves its words and leaves one owner. A `Vec` that grows moves its items to a larger buffer. A number is copied, and so is a type with an `impl copy`, which is written once at the type and is refused for a type that holds heap memory.
 
 - Passing an owned value to a `T` parameter, or placing it in a record, union or returned value, moves it. Using it after the move is refused, and the error names the move and suggests `.clone()`.
+- `let q = p` moves `p` as well, with or without `mut`. `let q = &p` borrows it, and `q` is a `&T`. A part of a borrowed value is taken with `&d.name` or `d.name.clone()`, and `let n = d.name` is refused there.
+- `match p` moves the parts its names take, and `match &p` borrows them. A match on a value that is borrowed already gives borrowed parts.
 - `.clone()` always clones, inside and outside regions. Turning a `&T` into an owned `T` takes `.clone()`.
 - A copied value is never moved, and `.clone()` on it is refused as having no effect.
 
@@ -321,10 +323,11 @@ Steps 1 and 2 are built, and part of step 4. The checker comes before the rest o
    It is built in parts, and each is useful alone.
    1. `&T` for a parameter of every type, and `&x` for what is passed to it. It only says that the function reads the value. Built on 28 December 2026, as a record of one field in `std/borrow` that is taken out of the finished program like `Box`. A `&T` is still accepted where a `T` is wanted, until the check of moves.
    2. `.clone()` and the trait `Clone`. Built on 28 December 2026 in `std/clone`. `--profile` does not list clones yet.
-   3. The check of moves. It is turned on one directory at a time, and a directory that has it on can no longer clone in silence.
-   4. `std/` and then `compiler/`, directory by directory.
-   5. Lifetimes, for results and fields that hold a borrow.
-   6. The passes use what is written. An owned value and a `&mut` are changed in place without a proof, and the copy that `push` falls back to today is removed.
+   3. Lifetimes for results, so that `at` and `value_of` can give back a part of what they read. Built on 28 December 2026, with the parameters a result borrows from kept in its signature. That a borrow outlives nothing it reads is part of the check of moves, and `&[T]` in a result needs no name until `std/` and `compiler/` write one. They come before `std/` is converted, because without them each such function would have to clone what it gives back, or be converted twice.
+   4. The check of moves. It is turned on one directory at a time, and a directory that has it on can no longer clone in silence.
+   5. `std/` and then `compiler/`, directory by directory.
+   6. Lifetimes for fields that hold a borrow.
+   7. The passes use what is written. An owned value and a `&mut` are changed in place without a proof, and the copy that `push` falls back to today is removed.
 4. **Representation.** In the steps of `inline-records.md`. After `Vec` has taken the place of the linked list (`library.md`), make records, tuples and unions of every size inline, write `Box[T]`, which is built, in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
 5. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
 6. **Drop and lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower `&mut` parameters and returned `&mut` as addresses, lower closures and two-word slices, free `Vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
