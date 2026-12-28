@@ -38,7 +38,7 @@ Today every record and every union case with fields is a heap block, and making 
 
 - **Inline values.** A record, tuple or union value of any size is its words, kept in registers or on the stack and moved by copying them, with no allocation. The compiler never puts one on the heap by itself. Moving a large one copies all its words, and a writer who wants to avoid that writes `box`.
 - **Recursive fields.** A field whose type contains the type itself, such as a list's tail or a tree's children, is written `Box[T]`. Without it the type is refused, and the error shows where to put the `box`.
-- **Unions.** A union value is its case number and the words of its largest case. A union whose one case holds a single address and whose other cases have no fields is one word, with each fieldless case a small number no address can be, so `Option[Box[T]]` costs what a pointer costs.
+- **Unions.** A union value is its case number and the words of its largest case. A union whose one case holds a single address and whose other cases have no fields is one word, with each fieldless case a small number no address can be, so `Option[Box[T]]` costs what a pointer costs. The rule for one address is built, for a union that is a word already.
 - **Items.** A `Vec` and a record field hold inline values themselves, side by side, which settles records inside a `Vec`.
 
 ### `Box[T]`
