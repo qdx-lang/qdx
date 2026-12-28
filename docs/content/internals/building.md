@@ -14,7 +14,7 @@ bootstrap/qdx run tasks -- check
 `tasks/` is the project's build program, an ordinary qdx program that the qdx tool knows nothing about. Its first argument picks the task. `check`:
 
 1. Compiles the compiler three times, each build using the one before it.
-2. Prints the processor time and memory of a build and the number of copies of generic functions it made. Compare them with the numbers from before your change to see whether it made the compiler slower to build. [`--stats`]({{< relref "/reference/commands#see-what-a-build-costs" >}}) shows which phase the time went to.
+2. Prints the processor time of a build, the number of copies of generic functions it made, and, once the last build is done, the memory the new compiler takes to build itself. Compare them with the numbers from before your change to see whether it made the compiler slower to build. [`--stats`]({{< relref "/reference/commands#see-what-a-build-costs" >}}) shows which phase the time went to.
 3. Stops unless the last two builds are identical, byte for byte.
 4. Runs every test against the last build, and 40 random programs of the compiler's fuzzer.
 5. Compiles and runs `examples/scores`, and builds `tasks/` with the last build so that a seed made from it can still run the build program.

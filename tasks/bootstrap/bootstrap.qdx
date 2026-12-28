@@ -20,33 +20,47 @@ test read_copies_takes_the_number_after_the_label {
   read_copies("total 7.900 s\ncopies 29792\n") == 29792
 }
 
+const total_label: string = "total "
+
+fn read_megabytes(written: string) -> i64 {
+  match written.split("\n").first_where(|line| line.starts_with(total_label)) {
+    Some(line) => line.split(" ").at(3).parse().unwrap(),
+    None() => panic("the compiler gave no memory it had used, only {}", written)
+  }
+}
+test read_megabytes_takes_the_memory_of_the_whole_build {
+  read_megabytes("generate 1.003 s, 809 MB\ntotal 9.856 s, 810 MB\ncopies 31508\n") == 810
+}
+
 const microseconds_in_second: f64 = 1000000.0
 
-const bytes_in_megabyte: f64 = 1000000.0
-
-record BuildCost { cpu_microseconds: i64, peak_memory: i64, copies: i64 }
+record BuildCost { cpu_microseconds: i64, megabytes: i64, copies: i64 }
 
 fn cost_line(self: BuildCost) -> string {
-  format("the compiler built itself in {:.1} s of processor time and {:.0} MB, and made {} copies of generic functions",
-    f64(self.cpu_microseconds) / microseconds_in_second, f64(self.peak_memory) / bytes_in_megabyte, self.copies)
+  format("the compiler built itself in {:.1} s of processor time and made {} copies of generic functions",
+    f64(self.cpu_microseconds) / microseconds_in_second, self.copies)
 }
-test cost_line_gives_seconds_memory_and_copies {
-  BuildCost(cpu_microseconds: 7940000, peak_memory: 959000000, copies: 29792).cost_line()
-    == "the compiler built itself in 7.9 s of processor time and 959 MB, and made 29792 copies of generic functions"
+test cost_line_gives_seconds_and_copies {
+  BuildCost(cpu_microseconds: 7940000, megabytes: 959, copies: 29792).cost_line()
+    == "the compiler built itself in 7.9 s of processor time and made 29792 copies of generic functions"
+}
+
+fn print_memory(megabytes: i64) -> () using (io) { print("the new compiler takes {} MB to build itself", megabytes); }
+
+fn read_messages(output: string) -> string using (io) { read_file@std/os(output ++ ".err").unwrap().readable@compiler/report() }
+
+fn stage_command(compiler: string, output: string) -> Command@std/os/exec {
+  let mut command = command_of@std/os/exec(compiler, &["build", "compiler", "-o", output, "--stats"]);
+  command.stderr = File@std/os/exec(path: output ++ ".err");
+  command
 }
 
 fn build_stage(compiler: string, output: string) -> BuildCost using (io) {
   region {
-    let messages = output ++ ".err";
-    let command = {
-      let mut updated = command_of@std/os/exec(compiler, &["build", "compiler", "-o", output, "--stats"]);
-      updated.stderr = File@std/os/exec(path: messages);
-      updated
-    };
-    let usage = command.measure().unwrap();
-    let written = read_file@std/os(messages).unwrap().readable@compiler/report();
+    let usage = stage_command(compiler, output).measure().unwrap();
+    let written = read_messages(output);
     panic_if_error@tasks/report(status_error(usage.status, format("could not build {output}\n{written}")));
-    BuildCost(cpu_microseconds: usage.cpu_microseconds, peak_memory: usage.peak_memory_bytes, copies: read_copies(written))
+    BuildCost(cpu_microseconds: usage.cpu_microseconds, megabytes: read_megabytes(written), copies: read_copies(written))
   }
 }
 
@@ -91,16 +105,17 @@ pub fn prepare_compiler() -> BootstrapPlan using (io) {
     let seed_cost = build_stage(committed_compiler, "build/qdx1");
     let stage1 = read_file@std/os("build/qdx1").unwrap();
     match stage_after(seed, stage1) {
-      StageFixed() => { print("{}", seed_cost.cost_line()); publish_compiler(stage1); BootstrapDone() },
+      StageFixed() => { print("{}", seed_cost.cost_line()); print_memory(seed_cost.megabytes); publish_compiler(stage1); BootstrapDone() },
       StageContinue() => {
-        print("{}", build_stage("build/qdx1", "build/qdx2").cost_line());
+        let cost = build_stage("build/qdx1", "build/qdx2");
+        print("{}", cost.cost_line());
         let stage2 = read_file@std/os("build/qdx2").unwrap();
         match stage_after(stage1, stage2) {
-          StageFixed() => { publish_compiler(stage2); BootstrapDone() },
+          StageFixed() => { print_memory(cost.megabytes); publish_compiler(stage2); BootstrapDone() },
           StageContinue() =>
             BootstrapNeedsStage3(
               compiler_for_tests: "build/qdx2",
-              stage3_cmd: command_of@std/os/exec("build/qdx2", &["build", "compiler", "-o", built_compiler@tasks/report]))
+              stage3_cmd: stage_command("build/qdx2", built_compiler@tasks/report))
         }
       }
     }
@@ -109,10 +124,13 @@ pub fn prepare_compiler() -> BootstrapPlan using (io) {
 
 pub fn finish_stage3(status_code: i64) -> i64 using (io) {
   region {
-    panic_if_error@tasks/report(status_error(status_code, format("could not build {}", built_compiler@tasks/report)));
+    let written = read_messages(built_compiler@tasks/report);
+    panic_if_error@tasks/report(status_error(status_code, format("could not build {}\n{}", built_compiler@tasks/report, written)));
     let stage2 = read_file@std/os("build/qdx2").unwrap();
     let stage3 = read_file@std/os(built_compiler@tasks/report).unwrap();
-    panic_if_error@tasks/report(reproduction_error(stage2, stage3))
+    panic_if_error@tasks/report(reproduction_error(stage2, stage3));
+    print_memory(read_megabytes(written));
+    0
   }
 }
 
