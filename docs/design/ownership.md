@@ -1,6 +1,6 @@
 # Ownership and memory (`O1`)
 
-Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime speed, with written ownership modes, first-class `&T` and `&mut T`, written lifetimes, and regions as an allocation strategy instead of a second set of rules. Updated 23 December 2026 with returned `&mut` as a plain address, field-path disjoint borrows, three closure kinds that are static unless written `dyn`, zero-copy slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), and `linear` types. Gives qdx programs deterministic freeing everywhere without a tracing GC or runtime reference counting. Updated 28 December 2026 so that `&T` means a borrowed `T` for every type, with `&str` for a part of a text.
+Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime speed, with written ownership modes, first-class `&T` and `&mut T`, written lifetimes, and regions as an allocation strategy instead of a second set of rules. Updated 23 December 2026 with returned `&mut` as a plain address, field-path disjoint borrows, three closure kinds that are static unless written `dyn`, zero-copy slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), and `linear` types. Gives qdx programs deterministic freeing everywhere without a tracing GC or runtime reference counting. Updated 28 December 2026 so that `&T` means a borrowed `T` for every type, with `&str` for a part of a text, so that every clone is written, and with the checker before records of every size are stored inline.
 
 ## Problem
 
@@ -22,7 +22,7 @@ Runtime speed is the goal. Where a choice trades the speed of the program agains
 - **While a value is changing, only one can see it.** There is no `Cell` and no `RefCell`, and graphs use indexes into a `Vec`.
 - **A region never changes what a program computes.** Removing one changes only its speed and peak memory, as `docs/content/reference/language/regions.md` says today.
 - **No hidden heap use.** A value of a fixed size is not on the heap, whatever its size. What can vary in size is, which means `string`, `bytes`, `Vec` and `Map`. `box`, `rc` and `arc` are on the heap because the writer asked. Text written in the source is part of the program and needs no heap.
-- **No GC, no per-object headers, no hidden copies.** Every value is freed deterministically, layouts stay header-free, and a copy that allocates is always written.
+- **No GC, no per-object headers, no hidden copies.** Every value is freed deterministically, layouts stay header-free, and a clone is always written. If the program clones when it runs, `.clone()` stands in its source.
 
 ## Values
 
@@ -175,8 +175,16 @@ A parameter whose borrow no result or field takes writes no lifetime, as `count`
 
 ## Moves and `.clone()`
 
+**Every clone is written.** The compiler never clones by itself, in any program and at any level of optimising. Where a value would have to be cloned and no `.clone()` stands there, the program is refused. The error names the value, says what else still uses it, and suggests a borrow or `.clone()`.
+
+- **Changing a value never clones it.** `v.push(x)` changes `v` in place or is refused. Today it copies the whole `Vec` when the compiler cannot prove that nothing else uses it, and nothing tells the writer.
+- **No pass adds a clone.** A pass of `compiler/ir` may take one out when nothing can tell, and may never put one in. The fuzzer checks this after every pass, as it checks names today.
+- **Generic code says so too.** A function that clones a `T` asks for `T: Clone`, so the caller sees it in the signature.
+- **Each one can be found.** `--profile` lists every `.clone()` that ran, with its place, how often it ran and its bytes.
+- **What is not a clone.** Moving a value moves its words and leaves one owner. A `Vec` that grows moves its items to a larger buffer. A number is copied, and so is a type with an `impl copy`, which is written once at the type and is refused for a type that holds heap memory.
+
 - Passing an owned value to a `T` parameter, or placing it in a record, union or returned value, moves it. Using it after the move is refused, and the error names the move and suggests `.clone()`.
-- `.clone()` always copies, inside and outside regions. Turning a `&T` into an owned `T` takes `.clone()`.
+- `.clone()` always clones, inside and outside regions. Turning a `&T` into an owned `T` takes `.clone()`.
 - A copied value is never moved, and `.clone()` on it is refused as having no effect.
 
 ```qdx
@@ -211,7 +219,7 @@ Where each allocation goes is decided at compile time. A function gets one varia
 
 The stack never moves (`stack.md`), so a value on it can be passed by its address.
 
-- A `&T` to a small value passes its words, and a `&T` to a large one passes its address, on the stack or on the heap. Nothing can change the value while the borrow is alive, so both mean the same and only speed differs. The size of the type alone decides, so every function has one form. Where the border lies is measured in step 3. Reading a record of 20 fields took 1.83 ns a call by words and 1.36 ns by address, with no difference up to 8 fields (`stack.md`).
+- A `&T` to a small value passes its words, and a `&T` to a large one passes its address, on the stack or on the heap. Nothing can change the value while the borrow is alive, so both mean the same and only speed differs. The size of the type alone decides, so every function has one form. Where the border lies is measured in step 4. Reading a record of 20 fields took 1.83 ns a call by words and 1.36 ns by address, with no difference up to 8 fields (`stack.md`).
 - A block that a borrow points into is kept whole for as long as the borrow is alive.
 - A `&mut T` passes the address of its place, whether the place is on the heap or on the stack. A value whose `&mut` is taken is kept on the stack for as long as the borrow is alive, unless the call is inlined and it can stay in registers.
 - A returned `&mut T` is that same kind of address, so `Option[&mut V]` is one word and a function that returns one is compiled once. It cannot borrow a local of the function that returns it, so the place is still there when the caller uses it.
@@ -265,7 +273,7 @@ These are expectations from the benchmarks of 15 December 2026, not measurements
 | `sha256` | 4.2x slower | Some gain, part of it is a library fix |
 | `fib`, `floats` | about 3x slower | Almost none, this is call cost and code generation |
 
-Most of the gain needs `std` rewritten on the new rules, so `nbody`, `strings` and `map` are measured before and after step 3.
+Most of the gain needs `std` rewritten on the new rules, so `nbody`, `strings` and `map` are measured before and after step 4.
 
 ## The audit
 
@@ -305,13 +313,20 @@ A record holds its fields inline, so its size is the sum of theirs. The table co
 
 ## Order of work
 
-Steps 1 and 2 are built.
+Steps 1 and 2 are built, and part of step 4. The checker comes before the rest of it. Storing larger records inline showed why, since each change to a pass could make the compiler copy a `Vec` or a `Map` again without a word, and each such place had to be found by its memory.
 
 1. **Plain verb names.** Rename the past-participle functions in `std/` (`pushed` to `push`, `truncated` to `truncate`, `reversed` to `reverse`, `sorted` to `sort`, `sorted_by` to `sort_by`, `joined` to `join`, `filtered` to `filter`, `folded` to `fold`, `mapped` to `map`, `mapped_err` to `map_err`), keep `self`-function families apart from type names in the symbol table, and update callers and docs.
 2. **Audit `compiler/` and `std/`.** The section above holds the result.
-3. **Representation.** In the steps of `inline-records.md`. After `Vec` has taken the place of the linked list (`library.md`), make records, tuples and unions of every size inline, write `Box[T]`, which is built, in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
-4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
-5. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away. `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&str`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` would end.
+3. **Checker.** A `for` borrows what it goes through and gives a borrowed item, and a value given away in a loop is refused with the round that gave it away. `&[T]` and its pattern `[first, ..rest]` are built before this step (`roadmap.md`) and get lifetimes here. Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&str`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` would end.
+   It is built in parts, and each is useful alone.
+   1. `&T` for a parameter of every type, and `&x` for what is passed to it. It only says that the function reads the value.
+   2. `.clone()` and the trait `Clone`.
+   3. The check of moves. It is turned on one directory at a time, and a directory that has it on can no longer clone in silence.
+   4. `std/` and then `compiler/`, directory by directory.
+   5. Lifetimes, for results and fields that hold a borrow.
+   6. The passes use what is written. An owned value and a `&mut` are changed in place without a proof, and the copy that `push` falls back to today is removed.
+4. **Representation.** In the steps of `inline-records.md`. After `Vec` has taken the place of the linked list (`library.md`), make records, tuples and unions of every size inline, write `Box[T]`, which is built, in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
+5. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
 6. **Drop and lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower `&mut` parameters and returned `&mut` as addresses, lower closures and two-word slices, free `Vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
 7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile`.
 8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.

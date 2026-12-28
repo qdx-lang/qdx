@@ -1,4 +1,4 @@
-# Records stored inline (`O1`, step 3)
+# Records stored inline (`O1`, step 4)
 
 Status: 28 December 2026, a plan. Steps 1 and 2 are built, and step 3 for records of two words. `ownership.md` says what a record is under ownership, and this says in which order the compiler gets there. "Measured" means on 28 December 2026.
 
@@ -37,6 +37,8 @@ By size, 11.6% take 8 bytes, 28.7% take 16 and 13.4% take 24.
 
 ## The steps
 
+Steps 4 and later wait for the checker, which is step 3 of `ownership.md`. Until then the compiler has to guess whether a value has one owner, and larger records make every wrong guess cost more.
+
 Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's own instructions, time and memory before and after.
 
 1. **Count.** `--profile` says for each place in the source how many records it put on the heap, and their bytes. This is built. The compiler's own numbers give the order of what follows, and show later whether a step did what it should.
@@ -51,7 +53,7 @@ Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's
    - *Four words again,* with all of that. The compiler took 11.8 s and 1,062 MB. The new layout alone, for the same work, cost 5% of its time and 219 MB, and the names of the additional words cost the rest. So steps 4 and 5 come first.
    - *Found while trying four words.* A function that could panic returned its record on the heap, and so did every call through a function value. A field read before and after its record was passed whole was merged into one read, and then the `Vec` or `Map` in it was copied by the next update. These are fixed for every size. With them the compiler builds itself with four words in 947 MB in place of 1,062.
    - *Left for later.* A `Vec` holds the address of such a record when a field is a float.
-4. **A small `Pos`.** It takes 24 bytes, for a text and two numbers, and nearly every node of a syntax tree has one. While a record was an address, many nodes shared one, so its size did not matter.
+4. **A small `Pos`.** It takes 24 bytes, for a text and two numbers, and nearly every node of a syntax tree has one. While a record was an address, many nodes shared one, so its size did not matter. Two words, with line and column in one number, made the compiler use 20 MB more with a limit of 2, since the nodes no longer share one. It has to be one word, with a number for the file.
 5. **A record changed in place.** `let mut updated = self; updated.n = 1` makes a new record today. When nothing else uses the old one, the field is written into it, as is done for a `Vec`. A record of many maps is then not copied for each new value of one field.
 6. **Every record.** The limit goes to 4 and then 11, measured each time, with one rule for every record whatever its fields are. A record above that lives in the frame of the function that makes it, and is passed as an address the callee only reads. After this no record has a limit, and the compiler puts none on the heap by itself.
 7. **Unions.** A value is its case number and the words of its largest case, or fewer by the rules for numbers and addresses that are built. `Option[i64]` is two words then, and never a block.
@@ -74,4 +76,4 @@ The first plan raised the limit before a record could be changed in place. Tryin
 
 ## Not in this plan
 
-`string`, `bytes` and `Vec` stay one address, with their length in the block. Making them an address, a length and a capacity belongs with the allocator and borrowed parts (steps 4 and 5 of `ownership.md`), which are what need it.
+`string`, `bytes` and `Vec` stay one address, with their length in the block. Making them an address, a length and a capacity belongs with the allocator and borrowed parts (steps 5 and 3 of `ownership.md`), which are what need it.
