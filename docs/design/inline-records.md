@@ -1,0 +1,51 @@
+# Records stored inline (`O1`, step 3)
+
+Status: 28 December 2026, a plan. Nothing here is built. `ownership.md` says what a record is under ownership, and this says in which order the compiler gets there. "Measured" means on 28 December 2026.
+
+## Where it starts
+
+A record that outlives the function that makes it is a block on the heap, and whatever holds it holds the address of that block. **Measured**, in bytes for each item of a `Vec`, beside the 8 the `Vec` itself takes.
+
+| Record | Extra today | Inline |
+| --- | --- | --- |
+| `One { n: i64 }` | 8 | 0 |
+| `Two { a: i64, b: i64 }` | 16 | 8 |
+| `Line { from: Two, to: Two }` | 48 | 24 |
+
+The compiler already keeps a record as its fields where nothing needs it whole, and returns up to eleven words in registers (`docs/content/internals/optimiser.md`). It has to prove each time that it may. Here it becomes the rule.
+
+With maps, texts and `Vec`s at one word, as they are today, 544 of the 689 records of `compiler/` and `std/` take eleven words or fewer. 145 take more.
+
+## Two things that decide the order
+
+- **Values and memory have to change together.** Were a record its fields in registers but still a block in memory, reading it from one place and storing it in another would make a new block, where today it copies one address. So a size of record goes inline everywhere at once, and the steps raise the size.
+- **Nothing may point into the middle of a block.** A region moves whole blocks, and finds each by its first word. So a record read out of another is copied out as its fields, and never as an address into the block that holds it.
+
+## The steps
+
+Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's own time and memory before and after.
+
+1. **Count.** `--profile` says for each type how many blocks and bytes it took. The compiler's own numbers give the order of what follows, and show later whether a step did what it should.
+2. **Records of one field.** A value is its field. It stays one word, so calls, `Vec`s and closures do not change. This puts the layout, regions, stored constants and the reading and making of fields on the new rule while everything is still one word wide. `NonZero` and other records around a number then cost nothing.
+3. **Records up to a limit, in registers and in other records.** The lowering to `compiler/ir` gives such a record a name for each of its words, so parameters, results, `let`s and `match` see words only. A field that is a record takes its words in the block of the record around it. The limit starts at 2 and goes to 4 and then 11, the number of words a function takes and gives back in registers. In a `Vec` such a record keeps its block for now.
+4. **Side by side in a `Vec`.** An item takes the bytes of its record. The functions of `std/collections/vec` that move raw items learn the size from the type, as they do for a SIMD vector.
+5. **Unions.** A value is its case number and the words of its largest case, or fewer by the rules for numbers and addresses that are built. `Option[i64]` is two words then, and never a block.
+6. **Large values.** A record above the limit lives in the frame of the function that makes it, and is passed as an address the callee only reads. `&mut` changes it in place. Until this step such records keep their blocks.
+7. **What is left.** `List` gets a `Box` in its tail, a type that contains itself without one is refused, and the parts of `compiler/ir/unbox` that have nothing left to do are removed.
+
+## What a program can notice
+
+- `heap_size()` grows less.
+- A type that contains itself needs a `Box`, from step 7.
+- Nothing else. Records are values already, so no program can tell whether two names share a block.
+
+## Risks
+
+- **More moves.** A record of eleven words fills every register a call has. If a limit makes the compiler slower, the limit before it stays, and the reason is found before going on.
+- **Function values.** A closure is called without knowing which one it is, so all of one type have to take their words in the same places. The entry of a closure (`compiler/runtime/closures`) does this for words and vectors today.
+- **Regions.** A region gives back one address. A record with two texts in it has two, so the copy has to start from several.
+- **Size of the compiler.** Each field of a `let` becomes a name, and names are what most passes spend their time on.
+
+## Not in this plan
+
+`string`, `bytes` and `Vec` stay one address, with their length in the block. Making them an address, a length and a capacity belongs with the allocator and borrowed parts (steps 4 and 5 of `ownership.md`), which are what need it.
