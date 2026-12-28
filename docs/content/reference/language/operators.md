@@ -128,8 +128,8 @@ The machine handles every operator on integers, floats and SIMD vectors that the
 
 | Operator | Trait | Function |
 | --- | --- | --- |
-| `a == b`, `a != b` | `Equal[R = self]` | `equals(self, other: R) -> bool` |
-| `a < b`, `a <= b`, `a > b`, `a >= b` | `Order[R = self]` | `order(self, other: R) -> i64` |
+| `a == b`, `a != b` | `Equal[R = self]` | `equals(&self, other: &R) -> bool` |
+| `a < b`, `a <= b`, `a > b`, `a >= b` | `Order[R = self]` | `order(&self, other: &R) -> i64` |
 | `a + b` | `Add[R = self, out O = self]` | `add(self, other: R) -> O` |
 | `a - b` | `Subtract[R = self, out O = self]` | `sub(self, other: R) -> O` |
 | `a * b` | `Multiply[R = self, out O = self]` | `mul(self, other: R) -> O` |

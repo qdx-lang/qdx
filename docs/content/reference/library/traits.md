@@ -11,11 +11,11 @@ In `std/ops/`. Each operator a type other than a machine number can take is a tr
 
 ```text
 pub trait Equal[R = self] {
-  const fn equals(self, other: R) -> bool { ... }
+  const fn equals(&self, other: &R) -> bool { ... }
 }
 
 pub trait Order[R = self] {
-  const fn order(self, other: R) -> i64 { ... }
+  const fn order(&self, other: &R) -> i64 { ... }
 }
 
 pub trait Add[R = self, out O = self] {
@@ -29,7 +29,7 @@ In `std/clone/`. `x.clone()` gives a second value equal to `x` that shares no me
 
 ```text
 pub trait Clone {
-  const fn clone(self) -> self { ... }
+  const fn clone(&self) -> self { ... }
 }
 ```
 
@@ -67,7 +67,7 @@ pub trait Hasher {
 }
 
 pub trait Hash {
-  const fn hash[H: Hasher](self, state: H) -> H { ... }
+  const fn hash[H: Hasher](&self, state: H) -> H { ... }
 }
 ```
 
@@ -147,7 +147,7 @@ In `std/fmt/`. The trait `Show` writes any value the way it would be written in 
 
 ```text
 pub trait Show {
-  fn show(self) -> string { ... }
+  fn show(&self) -> string { ... }
 }
 ```
 
@@ -168,11 +168,11 @@ The trait `Display` writes a value as the hole `{}` of a [template]({{< relref "
 
 ```text
 pub trait Display: Show {
-  fn display(self) -> string { self.show() }
+  fn display(&self) -> string { self.show() }
 
   const fn spelling() -> string { ... }
 
-  fn spell(self, how: i64, upper: bool) -> string { ... }
+  fn spell(&self, how: i64, upper: bool) -> string { ... }
 }
 ```
 
@@ -181,7 +181,7 @@ pub trait Display: Show {
 record Version { major: i64, minor: i64 }
 
 impl Display for Version {
-  fn display(self: Version) -> string { format("v{}.{}", self.major, self.minor) }
+  fn display(self: &Version) -> string { format("v{}.{}", self.major, self.minor) }
 }
 
 fn main() -> i64 { print("{} {:?}", Version(major: 1, minor: 4), Version(major: 1, minor: 4)) }
@@ -201,7 +201,7 @@ In `std/encoding/binary/`. The traits `Encode` and `Decode` turn a value into by
 
 ```text
 pub trait Encode {
-  fn encode(self, out: bytes) -> bytes { ... }
+  fn encode(&self, out: bytes) -> bytes { ... }
 }
 
 pub trait Decode {

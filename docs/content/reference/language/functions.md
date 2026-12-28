@@ -362,6 +362,7 @@ fn main() -> i64 {
 - **Before the dot.** The value before a dot needs no `&`, as in `ada.is_ahead(&bo)`.
 - **Operators and written text.** The two sides of `++` need none either, and neither does a text written in the source, as in `name.starts_with("a")`. Such a text is part of the program and nothing owns it.
 - **Slices.** `&[T]` borrows the items of a `Vec` and `&Vec[T]` the whole `Vec`. A `&Vec[T]` is accepted where a `&[T]` is expected.
+- **In a trait.** A trait function that only reads its receiver writes `&self`, as in `fn label(&self) -> string`, and an `impl` for `Player` writes `self: &Player`.
 - **In a `let`.** `let q = &p;` gives `p` a borrowed name, and `let q: &Player = &p;` writes its type.
 - **Where it is written.** `&T` is written before the type of a parameter, also in a function type or inside another type as in `Option[&T]`, before the type of a `let`, and in a [result](#borrowed-results). A record field cannot have such a type.
 
