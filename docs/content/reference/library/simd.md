@@ -32,7 +32,7 @@ Provided by the compiler. No file is needed.
 
 ## In the library
 
-In `std/arch/simd/`. The closed trait `Simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `Show`, `Hash` and `Report`, and `std/ops` gives them `Equal` and the operators they take.
+In `std/arch/simd/`. The closed trait `Simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `Show`, `Hash`, `Clone` and `Report`, and `std/ops` gives them `Equal` and the operators they take.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -44,4 +44,4 @@ In `std/arch/simd/`. The closed trait `Simd` covers all eight 256-bit integer ve
 | `f32x8_from@std/arch/simd(a0..a7)`, `f64x4_from@std/arch/simd(a0..a3)` | `f32x8`, `f64x4` | Pack 8 `f32` or 4 `f64` lanes into a float vector. |
 | `b.f32x8_le_at(offset: i64)`, `b.f64x4_le_at(offset: i64)` | `Option[f32x8]`, `Option[f64x4]` | 32 bytes loaded little-endian from `b` at `offset`, or `None()` when any lane holds the bits of an infinity or a NaN. Stops if outside `b`. |
 
-The closed trait `FloatSimd` covers `f32x8` and `f64x4` and implements `Show`, `Hash` and `Report` the same way, with `-0.0` given as `0.0`, and `std/ops` gives them `Equal`, `Add`, `Subtract`, `Multiply`, `Divide` and `Negate`. `x.splat()` on an `f32` or `f64` gives the float vector with every lane set to `x`.
+The closed trait `FloatSimd` covers `f32x8` and `f64x4` and implements `Show`, `Hash`, `Clone` and `Report` the same way, with `-0.0` given as `0.0`, and `std/ops` gives them `Equal`, `Add`, `Subtract`, `Multiply`, `Divide` and `Negate`. `x.splat()` on an `f32` or `f64` gives the float vector with every lane set to `x`.

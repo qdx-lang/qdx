@@ -23,6 +23,37 @@ pub trait Add[R = self, out O = self] {
 }
 ```
 
+## Cloning
+
+In `std/clone/`. `x.clone()` gives a second value equal to `x` that shares no memory with it.
+
+```text
+pub trait Clone {
+  const fn clone(self) -> self { ... }
+}
+```
+
+`bytes`, `string`, `Vec`, `List`, `Map`, `OrderedMap`, `Box`, `Option`, `Result`, tuples and function values have `Clone` when what they hold has it. A record or a union gets it with `#[derive(Clone)]`, which clones each field. An opaque type writes its own `impl`.
+
+```qdx
+#[derive(Clone)]
+record Team { name: string, points: Vec[i64] }
+
+fn twice[T: Clone](x: &T) -> (T, T) { (x.clone(), x.clone()) }
+
+fn main() -> i64 {
+  let (first, second) = twice(&Team(name: "red", points: [3, 1].to_vec()));
+  print("{} {}", first.name, second.points);
+  0
+}
+```
+
+```output
+red Vec[3, 1]
+```
+
+A function that clones a `T` asks for `T: Clone`. Numbers, `bool`, `char`, SIMD vectors and unions without fields are copied wherever they are used. They have `Clone` so that generic code and records can hold them, and `.clone()` written on one of them is refused as having no effect.
+
 ## Hashing
 
 In `std/hash/`, the trait `Hasher` names what a hash state does, without choosing an algorithm, and the trait `Hash` feeds any value into any `H: Hasher`.
@@ -236,6 +267,7 @@ In `std/function/`. The record `Function` stands for every function type in an `
 | --- | --- |
 | `Equal`, `Order` | Compares the values' places among the program's functions and closures of their type, which follow the order of their hashes, then compares any captured values in order, so two values are equal when their code and captures are. |
 | `Hash` | Mixes the 32-byte hash of the code, then hashes any captured values in order. |
+| `Clone` | Gives the same function, with a clone of each captured value. |
 | `Show` | `fn#` and the first 8 bytes of the hash in hex for a plain function, as `fn#76d1a0bc40c364d1`, or `closure#` with the hash and captured values in parentheses for a closure. |
 | `Encode`, `Decode` | Writes the 32-byte hash followed by any captured values. Reading finds the function or closure with that hash by a binary search over the program's functions of that type, rebuilds any captures, and gives `UnknownFunction(hash)` when there is none. |
 | `Report` | Reports differences by code hash and captured values, treating a plain function as flat and walking a closure's captures when they differ. |

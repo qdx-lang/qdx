@@ -49,7 +49,7 @@ lines: one | two
 
 ## Dynamic arrays
 
-In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_push` and `vec_truncate`. `Vec[T]` implements `Equal`, `Order`, `Hash`, `Show`, `Encode`, `Decode` and `Report` when `T` does, and supports `++` through `append`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
+In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_push` and `vec_truncate`. `Vec[T]` implements `Equal`, `Order`, `Hash`, `Clone`, `Show`, `Encode`, `Decode` and `Report` when `T` does, and supports `++` through `append`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
