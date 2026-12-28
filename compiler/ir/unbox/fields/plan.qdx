@@ -23,8 +23,9 @@ fn leaf_of(self: Term@compiler/ir/tree, params: Vec[string]) -> LeafKind {
     },
     VCall(name, type_args, _) => LCall(label: name.call_label@compiler/ir/tree(type_args)),
     VBuiltin(which, _) => if which == MHalt@compiler/check/builtins() or which == MStop@compiler/check/builtins() { LStop() } else { LOther() },
+    VCallIndirect(_, _, _, given) => if given.is_empty() { LOther() } else { LMake(count: given.len()) },
     VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-      | VCompare(..) | VIf(..) | VCallIndirect(..)
+      | VCompare(..) | VIf(..)
       | VBlock(_) | VGet(..) | VRegion(..)
       | VSwitch(..) => LOther()
   }
@@ -118,11 +119,11 @@ fn never_comes_back(self: LeafKind, stops: OrderedMap@std/collections/ordered_ma
   }
 }
 
-fn candidates(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[Candidate] {
+fn candidates(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool], in_words: OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[Candidate] {
   let stops = self.stopping_funcs@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map());
   let mut found: Vec[Candidate] = empty_vec();
   for f in self {
-    if fixed.contains(f.name) or f.ret_ymm { continue; }
+    if (fixed.contains(f.name) and not in_words.contains(f.name)) or f.ret_ymm { continue; }
     let leaves = f.body.leaves(f.params, empty_vec()).filter(|leaf| not leaf.never_comes_back(stops));
     if not leaves.has_other() { found = found.push(Candidate(func: f, leaves: leaves, params: leaves.leaf_params(empty_vec()))); }
   }
@@ -422,8 +423,44 @@ fn force_params(self: Vec[Candidate], counts: OrderedMap@std/collections/ordered
   self.fold(before, |forced, c| if counts.contains(c.func.name) and not c.params.is_empty() { forced.with_entry(c.func.name, c.params) } else { forced })
 }
 
-pub fn field_plan_of(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool]) -> FieldPlan {
-  let found_candidates = self.candidates(fixed);
+fn with_words_called(self: Map[string, IrFunc@compiler/ir/tree], waiting: Vec[string]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  let mut pending = waiting;
+  let mut found: OrderedMap@std/collections/ordered_map[string, bool] = empty_ordered_map@std/collections/ordered_map();
+  while not pending.is_empty() {
+    let label = pending.at(pending.len() - 1);
+    pending = pending.without_last();
+    if found.contains(label) { continue; }
+    match self.value_of(label) {
+      Some(f) => {
+        if not f.ret_places.words_given_back@compiler/ir/tree().is_empty() {
+          found = found.with_entry(label, true);
+          for leaf in f.body.leaves(f.params, empty_vec()) {
+            match leaf {
+              LCall(called) => { pending = pending.push(called); },
+              LMake(_) | LCase(_) | LParam(_) | LStop() | LOther() => {}
+            }
+          }
+        }
+      },
+      None() => {}
+    }
+  }
+  found
+}
+
+pub fn giving_words(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  self.funcs_by_label@compiler/ir/tree(empty_map()).with_words_called(self.fn_refs_in_funcs@compiler/ir/tree(empty_vec()) ++ self.filter(|f| not fixed.contains(f.name)).map(|f| f.name))
+}
+
+fn all_in_words(self: FieldPlan, in_words: OrderedMap@std/collections/ordered_map[string, bool]) -> FieldPlan {
+  for called in in_words.entries() {
+    if not self.counts.contains(called.key) { panic("a function that returns a small record does not give its words back: {}", called.key) }
+  }
+  self
+}
+
+pub fn field_plan_of(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/collections/ordered_map[string, bool], in_words: OrderedMap@std/collections/ordered_map[string, bool]) -> FieldPlan {
+  let found_candidates = self.candidates(fixed, in_words);
   let wanted = found_candidates.returning_params(empty_ordered_map@std/collections/ordered_map());
   let param_counted: OrderedMap@std/collections/ordered_map[string, i64] = if wanted.size() == 0 { empty_ordered_map@std/collections/ordered_map() } else { self.param_counts(wanted, empty_ordered_map@std/collections/ordered_map()) };
   let (counts, cased) = found_candidates.chosen(self, Judging(counts: empty_ordered_map@std/collections/ordered_map(), possible: found_candidates.possible_set(empty_ordered_map@std/collections/ordered_map()),
@@ -431,7 +468,7 @@ pub fn field_plan_of(self: Vec[IrFunc@compiler/ir/tree], fixed: OrderedMap@std/c
   FieldPlan(counts: counts, forced: found_candidates.force_params(counts, empty_ordered_map@std/collections/ordered_map()),
     cased: found_candidates.settle_shapes(cased, empty_ordered_map@std/collections/ordered_map()),
     places: found_candidates.fold(empty_ordered_map@std/collections/ordered_map(), |done, each|
-      if counts.contains(each.func.name) { done.with_entry(each.func.name, each.func.ret_places) } else { done }))
+      if counts.contains(each.func.name) { done.with_entry(each.func.name, each.func.ret_places) } else { done })).all_in_words(in_words)
 }
 
 fn with_shape(self: Vec[CaseShape], shape: CaseShape) -> Vec[CaseShape] {

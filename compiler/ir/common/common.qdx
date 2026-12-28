@@ -1,4 +1,4 @@
-record Sharing { once: Option[OrderedMap@std/collections/ordered_map[string, bool]], seen: OrderedMap@std/collections/ordered_map[string, string] }
+record Sharing { once: Option[OrderedMap@std/collections/ordered_map[string, bool]], seen: OrderedMap@std/collections/ordered_map[string, string], given: OrderedMap@std/collections/ordered_map[string, bool], passed: OrderedMap@std/collections/ordered_map[string, i64] }
 
 fn takes_part(self: Sharing, name: string) -> bool {
   match self.once {
@@ -66,6 +66,24 @@ fn operands_take_part(self: Sharing, work: ValueKind@compiler/ir/tree, renames: 
   }
 }
 
+fn times_passed(self: Sharing, read: Value@compiler/ir/tree) -> string {
+  match read.kind {
+    VGet(target, _, place) => match target.kind {
+      AVar(name) => if place.stored == AsWord@compiler/check/checked() { "#" ++ self.passed.value_of(name).unwrap_or(0).to_text() } else { "" },
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => ""
+    },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..) | VShort(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+      | VMake(..) | VBlock(_) | VRegion(..) | VSwitch(..) => ""
+  }
+}
+
+fn names_given(self: Value@compiler/ir/tree, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  match self.kind {
+    VAtom(_) | VCall(..) | VCallIndirect(..) | VMake(..) | VBuiltin(..) => self.names_read_in(found),
+    others => self.kind.fold_parts[Value@compiler/ir/tree](found, |names, v| v.names_given(names))
+  }
+}
+
 fn shares(self: Term@compiler/ir/tree, s: Sharing, renames: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {
   let mut sharing = s;
   let mut known = renames;
@@ -76,9 +94,11 @@ fn shares(self: Term@compiler/ir/tree, s: Sharing, renames: OrderedMap@std/colle
       StLet(name, _, _) => match bound.kind.work_key(known) {
         Some(key) => {
           if sharing.takes_part(name) and sharing.operands_take_part(bound.kind, known) {
-            match sharing.seen.value_of(key) {
+            let since_passed = key ++ sharing.times_passed(bound);
+            let read = if sharing.given.contains(name) { since_passed } else { key };
+            match sharing.seen.value_of(read) {
               Some(earlier) => { known = known.with_entry(name, earlier); },
-              None() => { sharing.seen = sharing.seen.with_entry(key, name); }
+              None() => { sharing.seen = sharing.seen.with_entry(key, name).with_entry(since_passed, name); }
             }
           }
         },
@@ -86,6 +106,8 @@ fn shares(self: Term@compiler/ir/tree, s: Sharing, renames: OrderedMap@std/colle
       },
       StRun(_) | StFields(..) => {}
     }
+    sharing.passed = bound.names_given(empty_ordered_map@std/collections/ordered_map()).entries()
+      .fold(sharing.passed, |passed, given| passed.with_entry(given.key, passed.value_of(given.key).unwrap_or(0) + 1));
   }
   self.result.shares_inside(sharing, known)
 }
@@ -144,8 +166,8 @@ self.fold(empty_ordered_map@std/collections/ordered_map(), |targets, e| targets.
 }
 
 fn share_func(self: IrFunc@compiler/ir/tree) -> IrFunc@compiler/ir/tree {
-  let any_repeated = not self.body.shares(Sharing(once: None(), seen: empty_ordered_map@std/collections/ordered_map()), empty_ordered_map@std/collections/ordered_map()).is_empty();
-  let renames = if any_repeated { self.body.shares(Sharing(once: Some(value: self.names_bound_once()), seen: empty_ordered_map@std/collections/ordered_map()), empty_ordered_map@std/collections/ordered_map()) } else { empty_ordered_map@std/collections/ordered_map() };
+  let any_repeated = not self.body.shares(Sharing(once: None(), seen: empty_ordered_map@std/collections/ordered_map(), given: empty_ordered_map@std/collections/ordered_map(), passed: empty_ordered_map@std/collections/ordered_map()), empty_ordered_map@std/collections/ordered_map()).is_empty();
+  let renames = if any_repeated { self.body.shares(Sharing(once: Some(value: self.names_bound_once()), seen: empty_ordered_map@std/collections/ordered_map(), given: self.body.fold_parts[Value@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |names, v| v.names_given(names)), passed: empty_ordered_map@std/collections/ordered_map()), empty_ordered_map@std/collections/ordered_map()) } else { empty_ordered_map@std/collections/ordered_map() };
   if renames.is_empty() { self }
   else { let mut updated = self; updated.body = self.body.rename_shared(Renaming(renames: renames, targets: renames.entries().targets_of())); updated }
 }
@@ -168,4 +190,17 @@ test share_common_values_binds_a_repeated_value_once {
   let prog = ir_program_of@compiler/ir/tree(empty_shapes, [func("once", repeated), func("rebound", rebound)].to_vec(), "once", empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash());
   let once = { let mut updated = func("once", empty_vec()); updated.body = Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: "a", made: false, value: less)].to_vec(), result: twice_sum); updated };
   prog.share_common_values().program_funcs() == [once, func("rebound", rebound)].to_vec()
+}
+test share_common_values_reads_a_field_again_after_its_record_was_passed_whole {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name));
+  let bind: fn(string, ValueKind@compiler/ir/tree) -> Step@compiler/ir/tree = |name, kind| StLet@compiler/ir/tree(name: name, made: false, value: Value@compiler/ir/tree(at: at, kind: box(kind)));
+  let read = VGet@compiler/ir/tree(target: named("r"), index: 0, place: word_place@compiler/check/checked(0));
+  let call: fn(string) -> ValueKind@compiler/ir/tree = |name| VCall@compiler/ir/tree(name: "f", type_args: empty_vec(), args: [named(name)].to_vec());
+  let func: fn(Vec[Step@compiler/ir/tree]) -> IrFunc@compiler/ir/tree = |steps| IrFunc@compiler/ir/tree(name: "g", params: ["r", "q"].to_vec(), param_ymm: [false, false].to_vec(), ret_ymm: false, ret_places: empty_vec(),
+    body: Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: at, kind: box(call("b")))));
+  let shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map(), inlined: empty_map());
+  let program: fn(string) -> IrProgram@compiler/ir/tree = |passed| ir_program_of@compiler/ir/tree(shapes, [func([bind("a", read), bind("x", call(passed)), bind("b", read)].to_vec())].to_vec(), "g",
+    empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash());
+  program("r").share_common_values().program_funcs().at(0).body.steps.len() == 3 and program("q").share_common_values().program_funcs().at(0).body.steps.len() == 2
 }

@@ -1,0 +1,72 @@
+fn count_reads(self: Atom@compiler/ir/tree, once: Map[string, bool]) -> Map[string, bool] {
+  match self.kind {
+    AVar(name) => match once.value_of(name) {
+      Some(is_once) => if is_once { once.with_entry(name, false) } else { once },
+      None() => once.with_entry(name, true)
+    },
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => once
+  }
+}
+
+fn promises_too_much(self: Step@compiler/ir/tree, once: Map[string, bool]) -> bool {
+  match self {
+    StLet(name, made, _) => made and once.value_of(name) == Some(value: false),
+    StRun(_) | StFields(..) => false
+  }
+}
+
+trait Kept {
+  fn kept_beyond_one_read(self, once: Map[string, bool]) -> self {
+    $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: Kept]|part| code { $part.kept_beyond_one_read(once) }))
+  }
+}
+
+impl Kept for Value@compiler/ir/tree {}
+
+impl Kept for ValueKind@compiler/ir/tree {}
+
+impl Kept for IrArm@compiler/ir/tree {}
+
+impl[T: Kept] Kept for Vec[T] {}
+
+impl[T: Kept] Kept for Box[T] {}
+
+impl Kept for Step@compiler/ir/tree {
+  fn kept_beyond_one_read(self: Step@compiler/ir/tree, once: Map[string, bool]) -> Step@compiler/ir/tree {
+    let value = self.value_in().kept_beyond_one_read(once);
+    match self {
+      StLet(name, _, _) => if self.promises_too_much(once) { StLet@compiler/ir/tree(name: name, made: false, value: value) } else { self.with_value(value) },
+      StRun(_) | StFields(..) => self.with_value(value)
+    }
+  }
+}
+
+impl Kept for Term@compiler/ir/tree {
+  fn kept_beyond_one_read(self: Term@compiler/ir/tree, once: Map[string, bool]) -> Term@compiler/ir/tree {
+    Term@compiler/ir/tree(steps: self.steps.kept_beyond_one_read(once), result: self.result.kept_beyond_one_read(once))
+  }
+}
+
+fn any_promises_too_much(self: Step@compiler/ir/tree, once: Map[string, bool]) -> bool {
+  self.promises_too_much(once) or self.fold_parts[Step@compiler/ir/tree](false, |seen, s| seen or s.any_promises_too_much(once))
+}
+
+pub fn with_honest_temporaries(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().map(|f| region {
+    let once = f.body.fold_parts[Atom@compiler/ir/tree](empty_map(), |once, a| a.count_reads(once));
+    if not f.body.fold_parts[Step@compiler/ir/tree](false, |seen, s| seen or s.any_promises_too_much(once)) { f } else {
+      let mut updated = f; updated.body = f.body.kept_beyond_one_read(once); updated
+    }
+  }))
+}
+test with_honest_temporaries_keeps_only_a_name_that_is_read_once {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let read: fn(string) -> Value@compiler/ir/tree = |name| Value@compiler/ir/tree(at: at, kind: box(VNot@compiler/ir/tree(operand: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name)))));
+  let bind: fn(string, string, bool) -> Step@compiler/ir/tree = |name, held, made| StLet@compiler/ir/tree(name: name, made: made, value: read(held));
+  let steps: fn(bool) -> Vec[Step@compiler/ir/tree] = |made| [bind("a", "p", made), bind("b", "a", true), bind("c", "a", true)].to_vec();
+  let func: fn(bool) -> IrFunc@compiler/ir/tree = |made| IrFunc@compiler/ir/tree(name: "f", params: ["p"].to_vec(), param_ymm: [false].to_vec(), ret_ymm: false, ret_places: empty_vec(),
+    body: Term@compiler/ir/tree(steps: steps(made), result: read("c")));
+  let shapes = Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map(), inlined: empty_map());
+  let program = ir_program_of@compiler/ir/tree(shapes, [func(true)].to_vec(), "f", empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash());
+  program.with_honest_temporaries().program_funcs() == [func(false)].to_vec()
+}
