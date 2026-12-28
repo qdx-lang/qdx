@@ -368,7 +368,7 @@ record Settings {
 
 const fn count_documented[T]() -> i64 {
   cases_of[T]().fold(0, |done, c| c.fields.fold(done, |count, f| {
-    if not f.notes.has_note("help") { fail_at(f.at, "field '" ++ f.name ++ "' needs a 'help' note") };
+    if not f.notes.has_note("help") { fail_at(&f.at, "field '" ++ f.name ++ "' needs a 'help' note") };
     count + 1
   }))
 }

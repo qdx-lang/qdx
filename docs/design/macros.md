@@ -81,7 +81,7 @@ const fn pushes[E, T](start: Code[Vec[E]], items: Code[T]) -> Code[Vec[E]] {
       let value = held.get(item);
       code { $made.push($value) }
     },
-    None() => fail_at(f.at, "every item of a vec has the type of the first")
+    None() => fail_at(&f.at, "every item of a vec has the type of the first")
   }))
 }
 

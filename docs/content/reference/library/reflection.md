@@ -19,7 +19,7 @@ pub record Note { name: string, value: NoteValue }
 | `find_case[T](name: string)` | `Option[i64]` | The number of the case of `T` called `name`, counted from 0, or `None()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
 | `notes.has_note(name: string)` | `bool` | Whether `notes` (`Vec[Note]`) contains a note named `name`. | Grows with the length. |
 | `notes.note_of(name: string)` | `Option[NoteValue]` | `Some` with the first value for `name`, or `None()`. | Grows with the length. |
-| `notes.note_text_of(name: string)` | `Option[string]` | `Some` with the text value of the first `NoteText` named `name`, or `None()`. | Grows with the length. |
+| `notes.note_text_of(name: string)` | `Option[&string]` | `Some` with the text value of the first `NoteText` named `name`, or `None()`. | Grows with the length. |
 | `notes.note_int_of(name: string)` | `Option[i64]` | `Some` with the `i64` value of the first `NoteInt` named `name`, or `None()`. | Grows with the length. |
 | `notes.note_bool_of(name: string)` | `Option[bool]` | `Some` with the `bool` value of the first `NoteBool` named `name`, or `None()`. | Grows with the length. |
 
@@ -90,7 +90,7 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | `c.make(pieces: Vec[Made[T]])` | `Code[T]` | A value of the case `c`, with one piece for each field. |
 | `c.try_make(step: fn[F: C](Field[T, F]) -> Code[Result[F, E]])` | `Code[Result[T, E]]` | A value of the case `c`, whose fields are made one after the other by the code `step` returns. The first error ends it and is the result. It is in `std/reflect/make/`. |
 | `f.written()`, `c.written()` | `string` | The name of a field or a case as the notes `rename` and `rename_all` spell it. It is in `std/reflect/name/`. |
-| `fail_at(at: Place, message: string)` | `never` | Fails the build with `message` at a place in the source, such as `f.at`. |
+| `fail_at(at: &Place, message: string)` | `never` | Fails the build with `message` at a place in the source, such as `f.at`. |
 
 `C` is a [trait parameter]({{< relref "/reference/language/generics#trait-parameters" >}}), so the closure decides which traits every field has to have.
 

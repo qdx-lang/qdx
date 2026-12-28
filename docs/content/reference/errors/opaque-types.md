@@ -53,7 +53,7 @@ fn main() -> i64 { 0 }
 'compared as' needs a function of this directory with no constraints, taking one 'Reading' and returning a type with ==
 ```
 
-The function after `compared as` or `ordered as` takes one value of the type, has the same type parameters as the type with no constraints, and returns a type that can be compared, or ordered for `ordered as`. When the name is not a function of the directory at all, the message is `'compared as' names 'nothing', which is not a function of this directory`.
+The function after `compared as` or `ordered as` takes one value of the type or a borrow of one, has the same type parameters as the type with no constraints, and returns a type that can be compared, or ordered for `ordered as`. When the name is not a function of the directory at all, the message is `'compared as' names 'nothing', which is not a function of this directory`.
 
 ## 'compared as' is only for an opaque type
 

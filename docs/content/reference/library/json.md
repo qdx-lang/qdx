@@ -104,13 +104,13 @@ pub union Json {
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `value.as_bool()`, `value.as_string()` | `Result[bool, Mismatch]`, `Result[string, Mismatch]` | The `bool` or the text `value` holds. |
+| `value.as_bool()`, `value.as_string()` | `Result[bool, Mismatch]`, `Result[&string, Mismatch]` | The `bool` or the text `value` holds. |
 | `value.as_i64()`, `value.as_f64()` | `Result[i64, Mismatch]`, `Result[f64, Mismatch]` | The number `value` holds, for `as_f64` the nearest there is. |
 | `value.as_number[T]()` | `Result[T, Mismatch]` | The same for any integer or float type. |
-| `value.as_array()` | `Result[Vec[Json], Mismatch]` | The items of an array. |
-| `value.as_object()` | `Result[Map[string, Json], Mismatch]` | The members of an object. |
+| `value.as_array()` | `Result[&Vec[Json], Mismatch]` | The items of an array, still in `value`. |
+| `value.as_object()` | `Result[&Map[string, Json], Mismatch]` | The members of an object, still in `value`. |
 | `json_of_number@std/encoding/json/value(value)` | `Json` | An integer or a float of any type as a JSON number. |
-| `number_text@std/encoding/json/value(number: WrittenNumber)` | `string` | A number as it is written in the document. |
+| `number_text@std/encoding/json/value(number: &WrittenNumber)` | `string` | A number as it is written in the document. |
 
 ```qdx
 fn main() -> i64 {
