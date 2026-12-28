@@ -61,7 +61,7 @@ let t = Node(left: box(Leaf()), right: box(Leaf()));
 - **Making one** is written `box(x)`, because it allocates.
 - **Reading one** needs no mark, because it allocates nothing. Fields, methods and `match` reach through it, and it is accepted where a `T` is asked for.
 
-Built on 27 December 2026, ahead of inline values. Every record is still behind a pointer, so a box is that same pointer. `without_boxes` in `compiler/check/checked` takes boxes out of the finished program, and inline values will give them a block of their own there. A type that contains itself is refused without a `Box` once values are inline.
+Built on 27 December 2026, ahead of inline values. Every record is still behind a pointer, so a box is that same pointer. `without_wrappers` in `compiler/check/checked` takes boxes out of the finished program with every other record of one field, and inline values will give them a block of their own there. A type that contains itself is refused without a `Box` once values are inline.
 
 ## Modes
 

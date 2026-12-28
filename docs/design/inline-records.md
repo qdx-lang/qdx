@@ -1,6 +1,6 @@
 # Records stored inline (`O1`, step 3)
 
-Status: 28 December 2026, a plan. Nothing here is built. `ownership.md` says what a record is under ownership, and this says in which order the compiler gets there. "Measured" means on 28 December 2026.
+Status: 28 December 2026, a plan. Steps 1 and 2 are built. `ownership.md` says what a record is under ownership, and this says in which order the compiler gets there. "Measured" means on 28 December 2026.
 
 ## Where it starts
 
@@ -28,7 +28,7 @@ With maps, texts and `Vec`s at one word, as they are today, 544 of the 689 recor
 | Made | Share of those | Bytes each | Goes away with |
 | --- | --- | --- | --- |
 | `OrderedNode` | 31.5% | 40 | Nothing here. It is behind a `Box`, and `S4` or the numbers of `I2` make fewer |
-| `FastHasher` | 11.3% | 8 | Step 2, one field |
+| `FastHasher` | 11.3% | 8 | Step 2, one field. Gone now |
 | `MapSlot` | 5.2% | 31 | Step 4 |
 | `MapEntry` | 4.1% | 16 | Steps 3 and 4 |
 | `Slice` | 3.1% | 16 | Step 3, two fields |
@@ -40,7 +40,7 @@ By size, 11.6% take 8 bytes, 28.7% take 16 and 13.4% take 24.
 Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's own time and memory before and after.
 
 1. **Count.** `--profile` says for each place in the source how many records it put on the heap, and their bytes. This is built. The compiler's own numbers give the order of what follows, and show later whether a step did what it should.
-2. **Records of one field.** A value is its field. It stays one word, so calls, `Vec`s and closures do not change. This puts the layout, regions, stored constants and the reading and making of fields on the new rule while everything is still one word wide. `NonZero` and other records around a number then cost nothing.
+2. **Records of one field.** A value is its field. It stays one word, so calls, `Vec`s and closures do not change. This puts the layout, regions, stored constants and the reading and making of fields on the new rule while everything is still one word wide. `NonZero` and other records around a number then cost nothing. This is built. The compiler builds itself in 14 MB less, at the same speed, since a block of 8 bytes is quick to make.
 3. **Records up to a limit, in registers and in other records.** The lowering to `compiler/ir` gives such a record a name for each of its words, so parameters, results, `let`s and `match` see words only. A field that is a record takes its words in the block of the record around it. The limit starts at 2 and goes to 4 and then 11, the number of words a function takes and gives back in registers. In a `Vec` such a record keeps its block for now.
 4. **Side by side in a `Vec`.** An item takes the bytes of its record. The functions of `std/collections/vec` that move raw items learn the size from the type, as they do for a SIMD vector.
 5. **Unions.** A value is its case number and the words of its largest case, or fewer by the rules for numbers and addresses that are built. `Option[i64]` is two words then, and never a block.
