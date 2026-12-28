@@ -43,7 +43,7 @@ If you just need a default value, use `unwrap_or`.
 ```qdx
 fn main() -> i64 {
   let rounds = [7, 20, 5].to_vec();
-  let points = rounds.first_where(|points| points > 100).unwrap_or(0);
+  let points = rounds.first_where(|points| points > 100).copied().unwrap_or(0);
   print("{points}")
 }
 ```

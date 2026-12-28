@@ -358,7 +358,7 @@ fn main() -> i64 {
 }
 ```
 
-- **Reading.** Fields, methods, `match` and `for` work on a `&T` as they do on a `T`, and a `&T` is accepted where a `T` is expected.
+- **Reading.** Fields, methods, `match` and `for` work on a `&T` as they do on a `T`, and a `&T` is accepted where a `T` is expected, also inside another type, so an `Option[&T]` is accepted for an `Option[T]`.
 - **Before the dot.** The value before a dot needs no `&`, as in `ada.is_ahead(&bo)`.
 - **Operators and written text.** The two sides of `++` need none either, and neither does a text written in the source, as in `name.starts_with("a")`. Such a text is part of the program and nothing owns it.
 - **Slices.** `&[T]` borrows the items of a `Vec` and `&Vec[T]` the whole `Vec`. A `&Vec[T]` is accepted where a `&[T]` is expected.

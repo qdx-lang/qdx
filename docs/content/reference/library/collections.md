@@ -76,7 +76,7 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.filter(keep: fn(T) -> bool)` | `Vec[T]` | Items for which `keep` is true. | One allocation, with room for every item of `v`. |
 | `v.fold(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
 | `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
-| `v.first_where(holds: fn(T) -> bool)` | `Option[T]` | The first item satisfying `holds`, or `None()`. | |
+| `v.first_where(holds: fn(T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
 | `v.sort()`, `v.sort_by(key: fn(T) -> K)` | `Vec[T]` | Sorted by item order or by `key`, with equal items kept in their order. Items already in order are given back as they are. | O(n log n). Uses room for `2n` items while it works. |
 
 ## Slices
@@ -94,7 +94,7 @@ In `std/collections/slice/`. `&[T]` is a view of the items of a `Vec[T]`, made w
 | `s.filter(keep: fn(T) -> bool)` | `Vec[T]` | The items for which `keep` is true. | |
 | `s.fold(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | |
 | `s.any(holds: fn(T) -> bool)`, `s.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | Stops at the item that decides it. |
-| `s.first_where(holds: fn(T) -> bool)` | `Option[T]` | The first item satisfying `holds`, or `None()`. | |
+| `s.first_where(holds: fn(T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
 
 `&v` stands for `slice_of(v)`, and `&[a, b]` for `slice_of_list([a, b])`.
 
@@ -199,9 +199,9 @@ In `std/collections/map/map.qdx`. The key type has `Equal` and `Hash`, as intege
 | `m.entries()` | `Vec[MapEntry[K, V]]` | Every entry, in the order its key was first added. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `Map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Constant on average. |
 | `m.with_first_entry(key: K, value: V)` | `Map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Constant on average. |
-| `m.without(key: K)` | `Map[K, V]` | `m` without `key`. The other entries keep their order. | Constant on average. |
-| `m.value_of(key: K)` | `Option[V]` | The value `key` holds, or `None()`. | Constant on average. |
-| `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Constant on average. |
+| `m.without(key: &K)` | `Map[K, V]` | `m` without `key`. The other entries keep their order. | Constant on average. |
+| `m.value_of(key: &K)` | `Option[&V]` | The value `key` holds, or `None()`. | Constant on average. |
+| `m.contains(key: &K)` | `bool` | Whether `m` holds an entry for `key`. | Constant on average. |
 
 The costs of `with_entry`, `with_first_entry` and `without` hold when nothing else still uses the map being changed. When something does, as when a program changes a map and then goes back to the earlier one, the change copies the whole map.
 
@@ -248,6 +248,6 @@ In `std/collections/ordered_map/ordered_map.qdx`. The key type has [ordering]({{
 | `m.entries()` | `Vec[MapEntry[K, V]]` | Every entry, in key order. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `OrderedMap[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
 | `m.with_first_entry(key: K, value: V)` | `OrderedMap[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
-| `m.value_of(key: K)` | `Option[V]` | The value `key` holds, or `None()`. | Grows with the logarithm of the entry count. |
-| `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
+| `m.value_of(key: &K)` | `Option[&V]` | The value `key` holds, or `None()`. | Grows with the logarithm of the entry count. |
+| `m.contains(key: &K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
 | `m.map_height()` | `i64` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | Constant. |

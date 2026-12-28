@@ -36,10 +36,10 @@ fn main() -> i64 {
   let scores = [("mira", 12), ("tomas", 7), ("mira", 5)];
   let mut totals: Map[string, i64] = empty_map();
   for (player, points) in scores {
-    let so_far = totals.value_of(&player).unwrap_or(0);
+    let so_far = totals.value_of(&player).copied().unwrap_or(0);
     totals = totals.with_entry(player, so_far + points);
   }
-  print("{}", totals.value_of("mira").unwrap_or(0))
+  print("{}", totals.value_of("mira").copied().unwrap_or(0))
 }
 ```
 
@@ -122,7 +122,7 @@ test a_line_needs_points {
 fn add_up(self: Vec[Score]) -> Map[string, i64] {
   let mut totals = empty_map();
   for score in self {
-    let so_far = totals.value_of(&score.player).unwrap_or(0);
+    let so_far = totals.value_of(&score.player).copied().unwrap_or(0);
     totals = totals.with_entry(score.player, so_far + score.points);
   }
   totals
@@ -132,7 +132,7 @@ test points_of_one_player_are_added {
     Score(player: "mira", points: 12),
     Score(player: "mira", points: 5)
   ].to_vec();
-  scores.add_up().value_of("mira") == Some(value: 17)
+  scores.add_up().value_of("mira") == Some(value: &17)
 }
 
 fn describe(self: Map[string, i64]) -> string {
@@ -194,13 +194,13 @@ fn count_words(self: string) -> Map[string, i64] {
   for line in self.lines() {
     for word in line.split(" ") {
       if word.len() > 0 {
-        counts = counts.with_entry(word, counts.value_of(&word).unwrap_or(0) + 1);
+        counts = counts.with_entry(word, counts.value_of(&word).copied().unwrap_or(0) + 1);
       }
     }
   }
   counts
 }
-test a_word_is_counted_each_time { "a b a".count_words().value_of("a") == Some(value: 2) }
+test a_word_is_counted_each_time { "a b a".count_words().value_of("a") == Some(value: &2) }
 ```
 
 ```output
