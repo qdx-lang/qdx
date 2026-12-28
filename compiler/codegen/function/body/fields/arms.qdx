@@ -320,7 +320,7 @@ pub fn general_stubs(self: FnInfo@compiler/codegen/function/state, word: CaseWor
 pub record BoundFields { code: Code@compiler/x86[Destination@compiler/destination], env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], pushed: i64 }
 
 pub record TakenFields { code: Code@compiler/x86[Destination@compiler/destination], env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], pushed: i64, moves: Vec[RegMove@compiler/places],
-  ymm_moves: Vec[RegMove@compiler/places] }
+  ymm_moves: Vec[RegMove@compiler/places], loads: Code@compiler/x86[Destination@compiler/destination] }
 
 pub record FieldSources { gpr: Vec[i64], ymm: Vec[i64] }
 
@@ -337,7 +337,7 @@ pub fn fields_taken(self: FnInfo@compiler/codegen/function/state, names: Vec[str
       if not self.unread.contains(name) { taken = self.vector_taken(name, sources.ymm.at(vectored), depth, taken); }
       vectored = vectored + 1;
     } else {
-      if not self.unread.contains(name) { taken = self.word_taken(name, sources.gpr.at(words), depth, taken); }
+      if not self.unread.contains(name) { taken = if words < sources.gpr.len() { self.word_taken(name, sources.gpr.at(words), depth, taken) } else { self.word_loaded(name, returned_slot(words - sources.gpr.len()), depth, taken) }; }
       words = words + 1;
     }
   }
@@ -358,6 +358,38 @@ fn word_taken(self: FnInfo@compiler/codegen/function/state, name: string, source
       updated.env = done.env.with_entry(name, InFrame(disp: local_disp@compiler/places(depth + done.pushed)));
       updated.pushed = done.pushed + 1;
       updated
+    }
+  }
+}
+
+fn returned_slot(index: i64) -> i64 { -(word_size@std/arch * (first_returned_word@std/runtime + index)) }
+
+fn word_loaded(self: FnInfo@compiler/codegen/function/state, name: string, slot: i64, depth: i64, done: TakenFields) -> TakenFields {
+  let mut updated = done;
+  match self.registers.value_of(name) {
+    Some(number) => {
+      updated.env = done.env.with_entry(name, InRegister(number: number));
+      updated.loads = done.loads.seq(load@compiler/x86(number, register_r13@compiler/x86, slot));
+    },
+    None() => {
+      updated.env = done.env.with_entry(name, InFrame(disp: local_disp@compiler/places(depth + done.pushed)));
+      updated.loads = done.loads.seq3(load@compiler/x86(register_rax@compiler/x86, register_r13@compiler/x86, slot), store_slot@compiler/codegen/function/calls(depth + done.pushed, register_rax@compiler/x86));
+      updated.pushed = done.pushed + 1;
+    }
+  }
+  updated
+}
+
+fn word_returned(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], a: Atom@compiler/ir/tree, slot: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  let stored: fn(i64) -> Code@compiler/x86[Destination@compiler/destination] = |number| store@compiler/x86(register_r13@compiler/x86, slot, number);
+  let through_rax = push_rax@compiler/x86[Destination@compiler/destination]().seq4(self.load_rax@compiler/places(a), stored(register_rax@compiler/x86), pop_rax@compiler/x86());
+  match a.atom_name@compiler/places() {
+    None() => through_rax,
+    Some(name) => match self.place_of@compiler/places(name) {
+      InRegister(number) => stored(number),
+      InRax() => stored(register_rax@compiler/x86),
+      InFrame(_) => through_rax,
+      InYmmFrame(_) | InYmm(_) | InYmm0() => panic("a vector is not returned as a word")
     }
   }
 }
@@ -385,8 +417,13 @@ pub fn return_atoms(self: Vec[PlacedAtom@compiler/ir/tree], vectors: bool) -> Ve
 }
 
 pub fn return_fields(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], fields: Vec[PlacedAtom@compiler/ir/tree]) -> Code@compiler/x86[Destination@compiler/destination] {
-  let placed = self.arrange_into@compiler/places(fields.return_atoms(false), return_registers@compiler/places());
-  placed.moves.sequence@compiler/places().seq(self.perform@compiler/places(placed.loads))
+  let registers = return_registers@compiler/places();
+  let words = fields.return_atoms(false);
+  let in_registers = words.len().min(registers.len());
+  let mut beside: Code@compiler/x86[Destination@compiler/destination] = CEmpty();
+  for index in in_registers..words.len() { beside = beside.seq(self.word_returned(words.at(index), returned_slot(index - in_registers))); }
+  let placed = self.arrange_into@compiler/places(words.slice(0, in_registers), registers);
+  beside.seq3(placed.moves.sequence@compiler/places(), self.perform@compiler/places(placed.loads))
 }
 
 pub union Subject { InSubjectFrame(disp: i64), InSubjectRegister(number: i64) }

@@ -11,7 +11,7 @@ fn is_spread(self: Span) -> bool { self.words.len() > 1 }
 fn words_spread(self: Shapes, t: Ty@compiler/source) -> Option[Vec[Ty@compiler/source]] {
   let held = match t {
     TRecord(name, args) => if self.inlined.contains(name) { self.fields_of(name, args).param_types@compiler/source() } else { empty_vec() },
-    TTuple(items) => if items.len() > inline_words_most or self.inlined.is_empty() or items.any(|item| self.words_spread(item) != None()) { empty_vec() } else { items },
+    TTuple(items) => if self.inlined.is_empty() { empty_vec() } else { self.tuple_words(items) },
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_) | TFn(..)
       | TPolyFn(..) | TVec(_) | TSimd(_) => empty_vec()
   };
@@ -26,6 +26,10 @@ test words_spread_takes_records_and_tuples_of_two_words_and_nothing_larger {
     and shapes.words_spread(TTuple@compiler/source(items: [number, record_named("two")].to_vec())) == None() and shapes.words_spread(number) == None()
 }
 
+pub fn tuple_words(self: Shapes, items: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
+  if self.inlined.is_empty() or not items.any(|item| self.words_spread(item) != None()) { items } else { items.fold(empty_vec(), |words, item| words ++ self.words_inside(item)) }
+}
+
 fn words_inside(self: Shapes, t: Ty@compiler/source) -> Vec[Ty@compiler/source] {
   match self.words_spread(t) {
     Some(words) => words,
@@ -33,28 +37,53 @@ fn words_inside(self: Shapes, t: Ty@compiler/source) -> Vec[Ty@compiler/source] 
   }
 }
 
-const first_of_pair: string = "%pair0"
+const item_mark: string = "%item"
 
-const second_of_pair: string = "%pair1"
+fn word_of_item(self: Vec[Ty@compiler/source], at: i64) -> Ty@compiler/source { TRecord@compiler/source(name: item_mark ++ at.to_text(), args: self) }
 
-pub fn pair_word(self: Ty@compiler/source) -> Option[i64] {
+pub fn item_word(self: Ty@compiler/source) -> Option[i64] {
   match self {
-    TRecord(name, _) => if name == first_of_pair { Some(value: 0) } else if name == second_of_pair { Some(value: 1) } else { None() },
+    TRecord(name, _) => if name.starts_with(item_mark) { Some(value: i64(name.byte_at(item_mark.len()) - '0')) } else { None() },
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_) | TFn(..)
       | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
   }
 }
 
-pub fn pair_words(self: Shapes, t: Ty@compiler/source) -> Option[Vec[Ty@compiler/source]] {
-  let words = self.words_spread(t)?;
-  if words.len() == 2 and not words.any(|word| word.lives_in_ymm()) { Some(value: words) } else { None() }
-}
-test pair_words_leaves_out_a_record_with_a_float {
-  let shapes = spread_shapes();
-  shapes.pair_words(record_named("two")) != None() and shapes.words_spread(record_named("mixed")) != None() and shapes.pair_words(record_named("mixed")) == None()
+pub fn words_of_item(self: Ty@compiler/source) -> Vec[Ty@compiler/source] {
+  match self {
+    TRecord(_, words) => if self.item_word() == None() { [self].to_vec() } else { words },
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_) | TFn(..)
+      | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => [self].to_vec()
+  }
 }
 
-fn pair_of(self: Shapes, t: Ty@compiler/source) -> Option[Ty@compiler/source] { self.pair_words(t).map(|words| TRecord@compiler/source(name: first_of_pair, args: words)) }
+pub fn item_places(self: &[Ty@compiler/source]) -> Vec[FieldPlace] { self.map(|t| number_storage(t.storage_kind())).pack_places(0) }
+
+pub fn places_size(self: &[FieldPlace]) -> i64 {
+  let end = self.fold(1, |end, p| end.max(p.offset + p.stored.storage_size()));
+  let mut size = 1;
+  while size < end { size = size * 2; }
+  size
+}
+test places_size_is_a_power_of_two_that_an_index_is_shifted_by {
+  let number = t_i64@compiler/source();
+  let small = TBool@compiler/source();
+  [number, small, number].to_vec().item_places().places_size() == 32 and [number, number].to_vec().item_places().places_size() == 16
+    and [small, small, small].to_vec().item_places().places_size() == 4
+}
+
+pub fn item_words(self: Shapes, t: Ty@compiler/source) -> Option[Vec[Ty@compiler/source]] {
+  let words = self.words_spread(t)?;
+  if words.any(|word| word.lives_in_ymm()) { None() } else { Some(value: words) }
+}
+test item_words_leaves_out_a_record_with_a_float {
+  let shapes = spread_shapes();
+  shapes.item_words(record_named("two")) != None() and shapes.words_spread(record_named("mixed")) != None() and shapes.item_words(record_named("mixed")) == None()
+}
+
+fn stored_as_item(self: Shapes, t: Ty@compiler/source) -> Option[Ty@compiler/source] {
+  self.item_words(t).map(|words| words.map(|word| self.storage_type(word)).word_of_item(0))
+}
 
 fn spans_of(self: Shapes, fields: &[Param@compiler/source]) -> Vec[Span] {
   let mut spans = vec_with_capacity(fields.len());
@@ -102,8 +131,10 @@ fn case_spans(self: Shapes, of: Ty@compiler/source, case_index: i64) -> Vec[Span
   match of {
     TRecord(name, args) => self.spans_of(&self.written_fields_of(name, args)),
     TUnion(name, args) => self.spans_of(&self.written_cases_of(name, args).at(case_index).fields),
-    TTuple(_) | TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TFn(..)
-      | TPolyFn(..) | TVec(_) | TSimd(_) => empty_vec()
+    TFn(captures, _, _) | TPolyFn(_, _, captures, _, _) => self.spans_of(&([t_i64@compiler/source()].to_vec() ++ captures).map(|t| plain_param@compiler/source("", t))),
+    TTuple(items) => self.spans_of(&items.map(|t| plain_param@compiler/source("", t))),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_)
+      | TVec(_) | TSimd(_) => empty_vec()
   }
 }
 
@@ -148,7 +179,7 @@ fn fresh_word() -> string {
   spread_mark ++ n.to_text()
 }
 
-union Form { NameForm(name: string), ConstantForm(), MadeForm(fields: Vec[Placed]), ReadForm(target: Expr), FunctionForm(name: string), OtherForm() }
+union Form { NameForm(name: string), ConstantForm(), MadeForm(fields: Vec[Placed]), ReadForm(target: Expr), OtherForm() }
 
 fn form(self: Expr) -> Form {
   match self.kind {
@@ -156,16 +187,16 @@ fn form(self: Expr) -> Form {
     KInt(_) | KBool(_) | KBytes(_) => ConstantForm(),
     KMake(_, _, fields) => MadeForm(fields: fields),
     KGet(target, _, _) => ReadForm(target: target),
-    KFn(name, _, _, _) => FunctionForm(name: name),
+    KFn(_, _, _, captures) => if captures.is_empty() { ConstantForm() } else { OtherForm() },
     KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..)
       | KBlock(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..)
       | KPut(..) | KLoop(..) | KLeave(_) => OtherForm()
   }
 }
 
-fn is_name(self: Expr) -> bool { match self.form() { NameForm(_) => true, ConstantForm() | MadeForm(_) | ReadForm(_) | FunctionForm(_) | OtherForm() => false } }
+fn is_name(self: Expr) -> bool { match self.form() { NameForm(_) => true, ConstantForm() | MadeForm(_) | ReadForm(_) | OtherForm() => false } }
 
-fn is_ready(self: Expr) -> bool { match self.form() { NameForm(_) | ConstantForm() => true, MadeForm(_) | ReadForm(_) | FunctionForm(_) | OtherForm() => false } }
+fn is_ready(self: Expr) -> bool { match self.form() { NameForm(_) | ConstantForm() => true, MadeForm(_) | ReadForm(_) | OtherForm() => false } }
 
 fn words_read(self: Expr, span: Span) -> Vec[Expr] {
   let mut words = vec_with_capacity(span.words.len());
@@ -180,7 +211,7 @@ fn words_made(self: Expr) -> Vec[Expr] {
       for at in 0..fields.len() { if fields.at(at).slot == at { words = words.push(fields.at(at).value); } }
       if words.len() == fields.len() { words } else { empty_vec() }
     },
-    NameForm(_) | ConstantForm() | ReadForm(_) | FunctionForm(_) | OtherForm() => empty_vec()
+    NameForm(_) | ConstantForm() | ReadForm(_) | OtherForm() => empty_vec()
   }
 }
 
@@ -231,14 +262,14 @@ fn is_read_of_name(self: Expr) -> bool {
   match self.form() {
     ReadForm(target) => target.is_name(),
     NameForm(_) | ConstantForm() => true,
-    MadeForm(_) | FunctionForm(_) | OtherForm() => false
+    MadeForm(_) | OtherForm() => false
   }
 }
 
 fn bound_to(self: Expr, value: Expr) -> Stmt {
   match self.form() {
     NameForm(name) => SBind(name: name, value: value),
-    ConstantForm() | MadeForm(_) | ReadForm(_) | FunctionForm(_) | OtherForm() => panic("only a name is bound to the value a word is read from")
+    ConstantForm() | MadeForm(_) | ReadForm(_) | OtherForm() => panic("only a name is bound to the value a word is read from")
   }
 }
 
@@ -323,12 +354,48 @@ impl Spread for Expr {
           }
         }
       },
+      KCallIndirect(called, written, taken, ret) => {
+        let callee = called.spread(w);
+        let args = written.spread(w);
+        let spans = w.shapes.spans_of(&taken.map(|t| plain_param@compiler/source("", t)));
+        if not spans.any(|span| span.is_spread()) { self.with_kind(KCallIndirect(callee: callee, args: args, taken: taken, ret: ret)) } else {
+          let spread = spread_values(args.placed_in_order(0), spans);
+          let words = spans.fold(empty_vec(), |types, span| types ++ span.words);
+          let held = if spread.stmts.is_empty() or callee.is_ready() { callee } else { callee.with_kind(KVar(name: fresh_word())) };
+          let first: Vec[Stmt] = if held == callee { empty_vec() } else { [held.bound_to(callee)].to_vec() };
+          self.with_kind(KCallIndirect(callee: held, args: spread.placed.map(|p| p.value), taken: words, ret: ret)).after_steps(first ++ spread.stmts, ret)
+        }
+      },
+      KTry(written, given) => {
+        let operand = written.spread(w);
+        let mut shape = given;
+        let spans = w.shapes.spans_of(&given.kept_types.map(|t| plain_param@compiler/source("", t)));
+        shape.kept = spread_values(given.kept.spread(w).placed_in_order(0), spans).placed.map(|p| p.value);
+        shape.kept_types = spans.fold(empty_vec(), |types, span| types ++ span.words);
+        self.with_kind(KTry(operand: operand, shape: shape))
+      },
+      KFn(name, type_args, fn_type, written) => {
+        let captures = written.spread(w);
+        let spans = w.shapes.spans_of(&captures.map(|c| plain_param@compiler/source("", c.type)));
+        if not spans.any(|span| span.is_spread()) { self.with_kind(KFn(name: name, type_args: type_args, fn_type: fn_type, captures: captures)) } else {
+          let spread = spread_values(captures.capture_values().placed_in_order(0), spans);
+          let mut words: Vec[Captured] = vec_with_capacity(spread.placed.len());
+          for at in 0..captures.len() {
+            let span = spans.at(at);
+            for word in 0..span.words.len() {
+              let name = if span.is_spread() { captures.at(at).name.word_name(word) } else { captures.at(at).name };
+              words = words.push(Captured(name: name, type: span.words.at(word), value: spread.placed.at(span.offset + word).value));
+            }
+          }
+          self.with_kind(KFn(name: name, type_args: type_args, fn_type: fn_type, captures: words)).after_steps(spread.stmts, fn_type)
+        }
+      },
       KBuiltin(which, written) => {
         let args = written.spread(w);
         let same = self.with_kind(KBuiltin(which: which, args: args));
-        match w.items_in_pairs(which) {
+        match w.items_in_words(which) {
           None() => same,
-          Some(item) => self.spread_items(which, args, item)
+          Some(item) => self.spread_items(w.shapes, which, args, item)
         }
       },
       others => self.with_kind(self.kind.spread(w))
@@ -336,9 +403,9 @@ impl Spread for Expr {
   }
 }
 
-fn items_in_pairs(self: Spreading, which: MachineOp@compiler/check/builtins) -> Option[Span] {
+fn items_in_words(self: Spreading, which: MachineOp@compiler/check/builtins) -> Option[Span] {
   let item = match which.vec_item() { Some(elem) => elem, None() => which.stored_item()? };
-  let words = self.shapes.pair_words(item)?;
+  let words = self.shapes.item_words(item)?;
   Some(value: Span(offset: 0, words: words, type: item))
 }
 
@@ -356,7 +423,7 @@ fn stored_item(self: MachineOp@compiler/check/builtins) -> Option[Ty@compiler/so
   }
 }
 
-fn spread_items(self: Expr, which: MachineOp@compiler/check/builtins, args: Vec[Expr], item: Span) -> Expr {
+fn spread_items(self: Expr, shapes: Shapes, which: MachineOp@compiler/check/builtins, args: Vec[Expr], item: Span) -> Expr {
   let elem = item.type;
   let read = which == MVec@compiler/check/builtins(op: VoAt@compiler/check/builtins(elem: elem)) or which == MVec@compiler/check/builtins(op: VoAtUnchecked@compiler/check/builtins(elem: elem));
   if read {
@@ -369,10 +436,16 @@ fn spread_items(self: Expr, which: MachineOp@compiler/check/builtins, args: Vec[
         ready = ready.push(name);
       }
     }
-    let first = self.with_kind(KBuiltin(which: which.specialize_vec(&[TRecord@compiler/source(name: first_of_pair, args: item.words)].to_vec()), args: ready));
-    let second = self.with_kind(KBuiltin(which: MVec@compiler/check/builtins(op: VoAtUnchecked@compiler/check/builtins(elem: TRecord@compiler/source(name: second_of_pair, args: item.words))), args: ready));
-    let names = [self.with_kind(KVar(name: fresh_word())), self.with_kind(KVar(name: fresh_word()))].to_vec();
-    let bound = stmts.push(names.at(0).bound_to(first)).push(names.at(1).bound_to(second));
+    let words = item.words.map(|word| shapes.storage_type(word));
+    let mut bound = stmts;
+    let mut names: Vec[Expr] = vec_with_capacity(words.len());
+    for at in 0..words.len() {
+      let word = words.word_of_item(at);
+      let name = self.with_kind(KVar(name: fresh_word()));
+      let op = if at == 0 { which.specialize_vec(&[word].to_vec()) } else { MVec@compiler/check/builtins(op: VoAtUnchecked@compiler/check/builtins(elem: word)) };
+      bound = bound.push(name.bound_to(self.with_kind(KBuiltin(which: op, args: ready))));
+      names = names.push(name);
+    }
     self.with_kind(KMake(of: elem, case_index: 0, fields: names.placed_in_order(0))).after_steps(bound, elem)
   } else {
     let mut spans = vec_with_capacity(args.len());
@@ -387,10 +460,10 @@ fn spread_items(self: Expr, which: MachineOp@compiler/check/builtins, args: Vec[
   }
 }
 
-pub fn writes_pair(self: MachineOp@compiler/check/builtins) -> bool {
+pub fn writes_words(self: MachineOp@compiler/check/builtins) -> bool {
   match self.vec_item() {
     None() => false,
-    Some(elem) => elem.pair_word() != None() and (self == MVec@compiler/check/builtins(op: VoWithAt@compiler/check/builtins(elem: elem))
+    Some(elem) => elem.item_word() != None() and (self == MVec@compiler/check/builtins(op: VoWithAt@compiler/check/builtins(elem: elem))
       or self == MVec@compiler/check/builtins(op: VoWithAtInPlace@compiler/check/builtins(elem: elem)) or self == MVec@compiler/check/builtins(op: VoPushed@compiler/check/builtins(elem: elem))
       or self == MVec@compiler/check/builtins(op: VoPushedInPlace@compiler/check/builtins(elem: elem)))
   }
@@ -413,19 +486,10 @@ record TakenWords { spans: Vec[Span], ret: Ty@compiler/source }
 
 record Spreading { shapes: Shapes, params: Map[string, TakenWords] }
 
-fn functions_kept(self: Expr, found: Map[string, bool]) -> Map[string, bool] {
-  let inside = self.kind.fold_parts[Expr](found, |names, e| e.functions_kept(names));
-  match self.form() {
-    FunctionForm(name) => inside.with_entry(name, true),
-    NameForm(_) | ConstantForm() | MadeForm(_) | ReadForm(_) | OtherForm() => inside
-  }
-}
-
 fn spreading(self: Shapes, funcs: Vec[Func]) -> Spreading {
-  let kept = funcs.fold(empty_map[string, bool](), |found, f| f.body.fold_parts[Expr](found, |names, e| e.functions_kept(names)));
   let mut params: Map[string, TakenWords] = empty_map();
   for f in funcs {
-    if not kept.contains(f.name) and not f.name.contains(address_mark@compiler/source ++ "<") {
+    if not f.name.contains(address_mark@compiler/source ++ "<") {
       let spans = self.spans_of(&f.concrete_param_types().map(|t| plain_param@compiler/source("", t)));
       if spans.any(|span| span.is_spread()) { params = params.with_entry(f.name, TakenWords(spans: spans, ret: f.concrete_ret())); }
     }
@@ -462,8 +526,8 @@ pub fn with_records_inline(self: Shapes, funcs: Vec[Func]) -> Unwrapped {
   let mut done = vec_with_capacity(funcs.len());
   for f in funcs {
     let made = region {
-      let given = match w.params.value_of(f.name) { Some(taken) => f.with_words_taken(taken), None() => f };
-      with mut spread_next = 0 { let mut updated = given; updated.body = given.body.spread(w); updated }
+      let spread = { let mut updated = f; updated.body = with mut spread_next = 0 { f.body.spread(w) }; updated };
+      match w.params.value_of(f.name) { Some(taken) => spread.with_words_taken(taken), None() => spread }
     };
     done = done.push(made);
   }

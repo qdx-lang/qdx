@@ -176,6 +176,7 @@ fn main() -> i64 { print("{}", word_bits@std/arch) }
 
 - **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values` and `cache_line_size`, the bytes the processor's caches move as one line.
 - **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, which name the counts of `--profile` and `qdx bench` that the code generator writes and `raw_count` reads.
+- **Returned words:** `first_returned_word` and `words_beside_registers`, which name where the code generator puts the words of a result that do not fit in registers, and how many there can be.
 
 ## Linux
 
