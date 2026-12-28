@@ -63,7 +63,7 @@ In `std/hash/`, the trait `Hasher` names what a hash state does, without choosin
 ```text
 pub trait Hasher {
   fn mix(self, value: i64) -> self
-  fn mix_bytes(self, data: bytes) -> self
+  fn mix_bytes(self, data: &bytes) -> self
 }
 
 pub trait Hash {

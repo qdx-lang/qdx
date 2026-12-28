@@ -1,0 +1,499 @@
+record Held { type: Ty@compiler/source, places: Vec[string], borrowed: bool }
+
+#[derive(Equal, Show, Report)]
+union Why { GivenAway(at: Pos@compiler/source), OnlyBorrowed(), Changed(at: Pos@compiler/source) }
+
+#[derive(Equal, Show, Report)]
+record Refusal { at: Pos@compiler/source, place: string, type: Ty@compiler/source, why: Why }
+
+record Moves {
+  ctx: Context@compiler/check/context, held: Map[string, Held],
+  gone: OrderedMap@std/collections/ordered_map[string, Pos@compiler/source],
+  stale: OrderedMap@std/collections/ordered_map[string, Pos@compiler/source],
+  again: Vec[Option[OrderedMap@std/collections/ordered_map[string, Pos@compiler/source]]], done: Vec[Option[OrderedMap@std/collections/ordered_map[string, Pos@compiler/source]]],
+  ended: bool, found: Vec[Refusal]
+}
+
+const place_mark: string = "."
+
+fn fresh(type: Ty@compiler/source) -> Held { Held(type: type, places: empty_vec(), borrowed: false) }
+
+fn unknown() -> Held { fresh(TNever@compiler/source()) }
+
+fn holds_place(self: string, inner: string) -> bool { self == inner or inner.starts_with(&(self ++ place_mark)) }
+test holds_place_takes_a_whole_value_and_its_parts {
+  "a".holds_place("a") and "a".holds_place("a.0.1") and not "a.0".holds_place("a") and not "a".holds_place("ab.0")
+}
+
+fn overlaps(self: string, other: string) -> bool { self.holds_place(other) or other.holds_place(self) }
+
+fn is_read_only(self: Ty@compiler/source) -> bool {
+  match self {
+    TRecord(name, _) => name == borrow_type@compiler/source or name == slice_type@compiler/source,
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+const macro_types: Vec[string] = ["Code", "Case", "Field", "FieldInfo", "FieldsLeft", "Held", "Items", "Made", "Origin", "View"].to_vec()
+
+const reflect_home: string = "std/reflect/core"
+
+fn is_one_of(self: string, ctx: Context@compiler/check/context, names: &[string], home: string) -> bool {
+  let bare = self.bare_name@compiler/source();
+  names.contains(&bare) and ctx.find_library(bare, home) == self
+}
+
+fn is_free(self: Context@compiler/check/context, t: Ty@compiler/source) -> bool {
+  match t {
+    TNever() | TFn(..) | TPolyFn(..) | TTraits(_) => true,
+    TTuple(items) => items.all(|item| self.is_free(item)),
+    TUnion(name, args) => if name.is_one_of(self, &["Option"], "std/option") or name.is_one_of(self, &["Result"], "std/result") { args.all(|arg| self.is_free(arg)) } else { self.is_copied@compiler/check/traits(t) },
+    TRecord(name, _) => t.is_read_only() or name.is_one_of(self, &macro_types, reflect_home),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TPointer() | TParam(_) | TVec(_) | TSimd(_) => self.is_copied@compiler/check/traits(t)
+  }
+}
+
+fn part(self: Held, index: string, type: Ty@compiler/source) -> Held {
+  Held(type: type, places: self.places.map(|p| p ++ place_mark ++ index), borrowed: self.borrowed or self.type.is_read_only())
+}
+
+fn joined(self: Held, other: Held) -> Held {
+  if self.type.is_never@compiler/check/context() { other } else if other.type.is_never@compiler/check/context() { self } else {
+    Held(type: self.type, places: self.places ++ other.places, borrowed: self.borrowed or other.borrowed)
+  }
+}
+
+fn first_gone(self: OrderedMap@std/collections/ordered_map[string, Pos@compiler/source], place: string) -> Option[Pos@compiler/source] {
+  self.entries().first_where(|e| e.key.overlaps(place)).map(|e| e.value)
+}
+
+fn apart_from(self: OrderedMap@std/collections/ordered_map[string, Pos@compiler/source], name: string) -> OrderedMap@std/collections/ordered_map[string, Pos@compiler/source] {
+  if not self.entries().any(|e| name.holds_place(e.key)) { self } else {
+    self.entries().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if name.holds_place(e.key) { kept } else { kept.with_entry(e.key, e.value) })
+  }
+}
+
+fn with_all(self: OrderedMap@std/collections/ordered_map[string, Pos@compiler/source], other: OrderedMap@std/collections/ordered_map[string, Pos@compiler/source]) -> OrderedMap@std/collections/ordered_map[string, Pos@compiler/source] {
+  other.entries().fold(self, |all, e| all.with_entry(e.key, e.value))
+}
+
+fn refuse(self: &mut Moves, at: Pos@compiler/source, place: string, type: Ty@compiler/source, why: Why) -> () {
+  let refusal = Refusal(at: at, place: place, type: type, why: why);
+  if not self.found.contains(&refusal) { self.found = self.found.push(refusal); }
+}
+
+fn check_there(self: &mut Moves, at: Pos@compiler/source, value: Held) -> () {
+  for place in value.places {
+    match self.gone.first_gone(place) {
+      Some(where) => { self.refuse(at, place, value.type, GivenAway(at: where)); },
+      None() => {}
+    }
+  }
+}
+
+fn names_a_place(self: Expr@compiler/check/checked) -> bool {
+  match self.kind {
+    KVar(_) | KGet(..) => true,
+    KInt(_) | KBool(_) | KBytes(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..) | KCallIndirect(..)
+      | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_)
+      | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => false
+  }
+}
+
+fn read(self: &mut Moves, e: Expr@compiler/check/checked) -> Held {
+  let value = self.walk(e, false);
+  if e.names_a_place() { self.check_there(e.at, value); }
+  value
+}
+
+fn take(self: &mut Moves, e: Expr@compiler/check/checked) -> Held {
+  let value = self.walk(e, true);
+  if e.names_a_place() { self.check_there(e.at, value); }
+  self.given_away(e.at, value)
+}
+
+fn given_away(self: &mut Moves, at: Pos@compiler/source, value: Held) -> Held {
+  if self.ctx.is_free(value.type) { value }
+  else {
+    if value.borrowed { self.refuse(at, if value.places.is_empty() { "" } else { value.places.at(0) }, value.type, OnlyBorrowed()); }
+    else { for place in value.places { self.gone = self.gone.with_entry(place, at); } }
+    fresh(value.type)
+  }
+}
+
+fn read_all(self: &mut Moves, values: Vec[Expr@compiler/check/checked]) -> Vec[Held] {
+  let mut made: Vec[Held] = empty_vec();
+  for e in values { made = made.push(self.read(e)); }
+  made
+}
+
+fn take_all(self: &mut Moves, values: Vec[Expr@compiler/check/checked]) -> () { for e in values { self.take(e); } }
+
+fn value(self: &mut Moves, e: Expr@compiler/check/checked, takes: bool) -> Held { if takes { self.take(e) } else { self.read(e) } }
+
+fn is_made_by_the_compiler(self: string) -> bool { self.starts_with("%") }
+
+fn comes_from_a_pattern(self: Expr@compiler/check/checked) -> bool {
+  match self.kind {
+    KVar(name) => name.is_made_by_the_compiler(),
+    KGet(target, _, _) => target.comes_from_a_pattern(),
+    KBuiltin(which, _) => match which {
+      MVec(op) => match op {
+        VoAtUnchecked(_) => true,
+        VoEmpty() | VoOfLength(_) | VoPutRange(_) | VoWithCapacity(_) | VoAt(_) | VoWithAt(_) | VoPushed(_) | VoTruncated(_) | VoWithAtInPlace(_)
+          | VoPushedInPlace(_) | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) => false
+      },
+      MHalt() | MStop() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MByte() | MNoPointer() | MByteAt()
+        | MByteAtUnchecked() | MSlice() | MExpect() | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_)
+        | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_)
+        | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MRaw(_) | MSimd(_) | MOpaque(_) | MFloat(_) => false
+    },
+    KInt(_) | KBool(_) | KBytes(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..) | KCallIndirect(..)
+      | KCallPoly(..) | KMake(..) | KBlock(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_)
+      | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => false
+  }
+}
+
+fn bound(self: &mut Moves, name: string, e: Expr@compiler/check/checked) -> Held {
+  if name.is_made_by_the_compiler() { self.read(e) }
+  else if e.comes_from_a_pattern() {
+    let value = self.read(e);
+    if value.borrowed { value } else { self.given_away(e.at, value) }
+  }
+  else { self.take(e) }
+}
+
+fn bind(self: &mut Moves, name: string, value: Held) -> () {
+  self.gone = self.gone.apart_from(name);
+  self.stale = self.stale.entries().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if e.key == name { kept } else { kept.with_entry(e.key, e.value) });
+  let named = if value.places.is_empty() and not value.borrowed { Held(type: value.type, places: [name].to_vec(), borrowed: false) } else { value };
+  self.held = self.held.with_entry(name, named);
+}
+
+fn block(self: &mut Moves, b: Block@compiler/check/checked, takes: bool) -> Held {
+  for s in b.stmts {
+    match s {
+      SBind(name, value) => {
+        let bound = self.bound(name, value);
+        if name != ignored_field@compiler/source { self.bind(name, bound); }
+      },
+      SRun(value) => { self.read(value); }
+    }
+  }
+  self.value(b.result, takes)
+}
+
+fn changed(self: &mut Moves, at: Pos@compiler/source, name: string) -> () {
+  self.gone = self.gone.apart_from(name);
+  for e in self.held.entries() {
+    if e.key != name and not self.ctx.is_free(e.value.type) and e.value.places.any(|p| name.holds_place(p)) { self.stale = self.stale.with_entry(e.key, at); }
+  }
+}
+
+fn walk(self: &mut Moves, e: Expr@compiler/check/checked, takes: bool) -> Held {
+  match e.kind {
+    KVar(name) => {
+      let known = self.held.value_of(&name).unwrap_or(&unknown());
+      match self.stale.value_of(&name) {
+        Some(where) => { self.refuse(e.at, name, known.type, Changed(at: where)); },
+        None() => {}
+      }
+      known
+    },
+    KInt(_) | KBool(_) | KAmbient(_) | KCode(..) | KPut(..) => unknown(),
+    KBytes(_) => fresh(TBytes@compiler/source()),
+    KFn(_, _, fn_type, captures) => {
+      self.read_all(captures.capture_values@compiler/check/checked());
+      fresh(fn_type)
+    },
+    KNeg(_, operand) | KNot(operand) | KCast(_, _, operand) => { self.read(operand); unknown() },
+    KBinary(op, _, left, right) => {
+      self.read(left);
+      self.read(right);
+      if op == ArithAppend@compiler/check/checked() { fresh(TBytes@compiler/source()) } else { unknown() }
+    },
+    KCompare(_, _, left, right) => { self.read(left); self.read(right); unknown() },
+    KIf(cond, then_block, else_block, made) => {
+      self.read(cond);
+      let before = self.gone;
+      let one = self.block(then_block, takes);
+      let after_one = self.after_branch();
+      self.gone = before;
+      let other = self.block(else_block, takes);
+      self.meet([after_one].to_vec());
+      let mut joined = one.joined(other);
+      joined.type = made;
+      joined
+    },
+    KSwitch(scrutinee, arms, of, made) => {
+      let whole = self.read(scrutinee);
+      let before = self.gone;
+      let mut joined = fresh(TNever@compiler/source());
+      let mut ends = empty_vec();
+      for arm in arms {
+        self.gone = before;
+        for c in arm.cases { self.bind_case(arm.body.at, whole, of, c); }
+        joined = joined.joined(self.value(arm.body, takes));
+        ends = ends.push(self.after_branch());
+      }
+      self.gone = before;
+      self.ended = true;
+      self.meet(ends);
+      joined.type = made;
+      joined
+    },
+    KCall(name, type_args, args) => self.call(e, name, type_args, args),
+    KCallIndirect(callee, args, taken, ret) => {
+      self.read(callee);
+      for i in 0..args.len() { if i < taken.len() and taken.at(i).is_read_only() { self.read(args.at(i)); } else { self.take(args.at(i)); } }
+      self.given(ret, empty_vec())
+    },
+    KCallPoly(callee, _, _, args, ret) => { self.read(callee); self.take_all(args); self.given(ret, empty_vec()) },
+    KBuiltin(which, args) => self.machine(which, args),
+    KMake(of, _, fields) => {
+      if of.is_read_only() {
+        let parts = self.read_all(fields.map(|f| f.value));
+        Held(type: of, places: parts.fold(empty_vec(), |all, p| all ++ p.places), borrowed: true)
+      } else { self.take_all(fields.map(|f| f.value)); fresh(of) }
+    },
+    KBlock(body, made) | KRegion(body, made) => { let mut value = self.block(body, takes); value.type = made; value },
+    KGet(target, index, of) => {
+      let mut whole = self.walk(target, false);
+      whole.type = of;
+      whole.part(index.to_text(), self.ctx.type_of_field(of, index))
+    },
+    KShape(_, _, args) => { self.read_all(args); unknown() },
+    KByType(_, _, other) => self.read(other),
+    KTry(operand, shape) => {
+      self.take(operand);
+      if self.ctx.type_of_field(shape.operand_type, shape.ok_index).is_never@compiler/check/context() { self.ended = true; };
+      fresh(self.ctx.type_of_field(shape.operand_type, shape.ok_index))
+    },
+    KWith(bindings, body) => { self.take_all(bindings.ambient_bind_values@compiler/check/checked()); self.block(body, takes) },
+    KSet(name, is_ambient, value) => {
+      self.take(value);
+      if not is_ambient { self.changed(e.at, name); }
+      unknown()
+    },
+    KMutArg(name, is_ambient, _) => {
+      if not is_ambient {
+        self.check_there(e.at, self.held.value_of(&name).unwrap_or(unknown()));
+        self.changed(e.at, name);
+      }
+      unknown()
+    },
+    KLoop(cond, body, next, _) => {
+      let outer_again = self.again;
+      let outer_done = self.done;
+      self.again = empty_vec();
+      self.done = empty_vec();
+      let mut leaving = self.gone;
+      for _ in 0..2 {
+        self.read(cond);
+        leaving = self.gone;
+        self.block(body, false);
+        let ends = [self.after_branch()].to_vec() ++ self.again;
+        self.again = empty_vec();
+        if ends.all(|end| end == None()) { break; }
+        self.ended = true;
+        self.meet(ends);
+        self.block(next, false);
+      }
+      self.ended = true;
+      self.meet([Some(value: leaving)].to_vec() ++ self.done);
+      self.again = outer_again;
+      self.done = outer_done;
+      unknown()
+    },
+    KLeave(again) => {
+      let now = [Some(value: self.gone)].to_vec();
+      if again { self.again = self.again ++ now; } else { self.done = self.done ++ now; }
+      self.ended = true;
+      unknown()
+    }
+  }
+}
+
+fn after_branch(self: &mut Moves) -> Option[OrderedMap@std/collections/ordered_map[string, Pos@compiler/source]] {
+  let after = if self.ended { None() } else { Some(value: self.gone) };
+  self.ended = false;
+  after
+}
+
+fn meet(self: &mut Moves, ends: Vec[Option[OrderedMap@std/collections/ordered_map[string, Pos@compiler/source]]]) -> () {
+  for end in ends {
+    match end {
+      Some(gone) => { self.gone = if self.ended { gone } else { self.gone.with_all(gone) }; self.ended = false; },
+      None() => {}
+    }
+  }
+}
+
+fn type_of_field(self: Context@compiler/check/context, of: Ty@compiler/source, index: i64) -> Ty@compiler/source {
+  let fields = self.field_types(of);
+  if index < fields.len() { fields.at(index) } else { TNever@compiler/source() }
+}
+
+fn bind_case(self: &mut Moves, at: Pos@compiler/source, whole: Held, of: Ty@compiler/source, c: CaseMatch@compiler/check/checked) -> () {
+  let fields = match of {
+    TUnion(name, args) => self.ctx.cases_of(name, args).at(c.case_index).fields.param_types@compiler/source(),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => empty_vec()
+  };
+  for i in 0..c.binders.len() {
+    if c.binders.at(i) != ignored_field@compiler/source and i < fields.len() {
+      let name = c.binders.at(i);
+      let part = whole.part(c.case_index.to_text() ++ "_" ++ i.to_text(), fields.at(i));
+      self.bind(name, if part.borrowed or name.is_made_by_the_compiler() { part } else { self.given_away(at, part) });
+    }
+  }
+}
+
+fn given(self: &mut Moves, ret: Ty@compiler/source, args: Vec[Held]) -> Held {
+  if ret.is_never@compiler/check/context() { self.ended = true; }
+  if ret.is_read_only() { Held(type: ret, places: args.filter(|a| a.type.is_read_only()).fold(empty_vec(), |all, a| all ++ a.places), borrowed: true) }
+  else { fresh(ret) }
+}
+
+fn lent(self: &mut Moves, ret: Ty@compiler/source, args: Vec[Held], from: Vec[i64]) -> Held {
+  if from.is_empty() { self.given(ret, args) } else {
+    Held(type: ret, places: from.fold(empty_vec(), |all, i| all ++ args.at(i).places), borrowed: true)
+  }
+}
+
+fn is_slice_maker(self: string) -> bool {
+  let name = self.bare_name@compiler/source();
+  (name == slice_of_name@compiler/source or name == slice_of_list_name@compiler/source) and self.contains(&slice_module@compiler/source)
+}
+
+fn is_const_at(self: &[Passing@compiler/source], index: i64) -> bool { index < self.len() and self.at(index).is_const() }
+test is_const_at_is_false_past_the_end {
+  let passing = [ByValue@compiler/source(), ByConst@compiler/source()].to_vec();
+  passing.is_const_at(1) and not passing.is_const_at(0) and not passing.is_const_at(2)
+}
+
+fn call(self: &mut Moves, e: Expr@compiler/check/checked, name: string, type_args: Vec[Ty@compiler/source], args: Vec[Expr@compiler/check/checked]) -> Held {
+  match self.ctx.find_signature(name) {
+    None() => { self.read_all(args); unknown() },
+    Some(sig) => {
+      let known = sig.type_params.bindings_of@compiler/source(type_args);
+      let ret = sig.ret.substitute(known);
+      if name.is_slice_maker() {
+        let read = self.read_all(args);
+        Held(type: ret, places: read.fold(empty_vec(), |all, a| all ++ a.places), borrowed: true)
+      } else {
+        let mut given: Vec[Held] = empty_vec();
+        for i in 0..args.len() {
+          given = given.push(self.value(args.at(i), i < sig.params.len() and not sig.params.at(i).is_read_only() and not sig.passing.is_const_at(i)));
+        }
+        self.lent(ret, given, sig.lent)
+      }
+    }
+  }
+}
+
+fn machine(self: &mut Moves, which: MachineOp@compiler/check/builtins, args: Vec[Expr@compiler/check/checked]) -> Held {
+  match which {
+    MVec(op) => match op {
+      VoAt(elem) | VoAtUnchecked(elem) => {
+        let read = self.read_all(args);
+        let mut item = read.at(0).part("[]", elem);
+        item.borrowed = true;
+        item
+      },
+      VoWithAt(elem) | VoPushed(elem) | VoTruncated(elem) => { self.take_all(args); fresh(TVec@compiler/source(elem: box(elem))) },
+      VoPutRange(elem) => { self.take(args.at(0)); self.read_all(args.slice(1, args.len())); fresh(TVec@compiler/source(elem: box(elem))) },
+      others => op.only_read(&mut self, args)
+    },
+    MSlice() | MByte() => { self.read_all(args); fresh(TBytes@compiler/source()) },
+    others => which.only_read(&mut self, args)
+  }
+}
+
+fn only_read[T](self: T, moves: &mut Moves, args: Vec[Expr@compiler/check/checked]) -> Held {
+  moves.read_all(args);
+  unknown()
+}
+
+fn moves_refused(self: Context@compiler/check/context, f: Func@compiler/check/checked) -> Vec[Refusal] {
+  let nothing: OrderedMap@std/collections/ordered_map[string, Pos@compiler/source] = empty_ordered_map@std/collections/ordered_map();
+  let mut moves = Moves(ctx: self, held: empty_map(), gone: nothing, stale: nothing, again: empty_vec(), done: empty_vec(), ended: false, found: empty_vec());
+  let passing = match self.find_signature(f.name) { Some(sig) => sig.passing, None() => empty_vec() };
+  for i in 0..f.params.len() {
+    moves.bind(f.params.at(i), if passing.is_const_at(i) { unknown() } else { fresh(f.param_types.at(i)) });
+  }
+  moves.block(f.body, true);
+  moves.found
+}
+
+const checked_directories: Vec[string] = [
+  "std/arch", "std/box", "std/bytes", "std/cli", "std/cli/types",
+  "std/crypto/blake3", "std/crypto/sha256", "std/encoding/json/parse", "std/encoding/json/scan", "std/encoding/json/text",
+  "std/fmt/digits", "std/function", "std/hash", "std/hash/fast", "std/math",
+  "std/math/bf16", "std/math/f128", "std/math/f16", "std/math/f32", "std/math/f64",
+  "std/math/generic/constants", "std/math/generic/decimal", "std/math/generic/pair", "std/math/generic/series", "std/math/generic/tables/circle",
+  "std/math/generic/tables/power", "std/math/generic/tables/power_of_ten", "std/math/generic/tables/reciprocal", "std/math/generic/tables/short_asin", "std/math/generic/tables/short_atan",
+  "std/math/generic/tables/short_exp", "std/math/generic/tables/short_ln", "std/math/generic/tables/short_sinh", "std/math/generic/tables/short_tanh", "std/math/generic/tables/sine_arc",
+  "std/math/generic/tables/tangent_arc", "std/math/generic/tables/turn", "std/math/generic/tables/wide_arc", "std/math/generic/tables/wide_circle", "std/math/generic/tables/wide_power",
+  "std/math/generic/tables/wide_reciprocal", "std/math/generic/tables/wide_shares", "std/math/generic/tables/wide_turn", "std/math/generic/word", "std/ops",
+  "std/os/sys", "std/os/sys/arguments", "std/os/sys/clock", "std/os/sys/fs", "std/os/sys/process",
+  "std/os/sys/process/image", "std/os/sys/process/system", "std/os/sys/process/wait", "std/os/syscall", "std/os/syscall/linux",
+  "std/os/syscall/windows", "std/prelude", "std/ptr", "std/reflect/make", "std/runtime",
+  "std/runtime/panic", "std/test", "std/test/bench", "std/test/bench/args", "std/test/bench/count",
+  "std/test/bench/inputs", "std/test/bench/time", "std/text/char", "std/tuple"
+].to_vec()
+
+fn shown_place(self: string) -> string {
+  let root = self.split(&place_mark).at(0);
+  match root.index_of("%", 0) {
+    Some(end) => if end == 0 { "this value" } else { "'" ++ root.slice(0, end) ++ "'" },
+    None() => if root == "" { "this value" } else { "'" ++ root ++ "'" }
+  }
+}
+test shown_place_gives_the_name_as_it_was_written {
+  "items%n4.0".shown_place() == "'items'" and "p".shown_place() == "'p'" and "%items%n2.[]".shown_place() == "this value" and "".shown_place() == "this value"
+}
+
+fn message(self: Refusal) -> string {
+  let name = self.place.shown_place();
+  format_error@compiler/report(self.at, match self.why {
+    GivenAway(at) => name ++ " was given away on line " ++ at.line.to_text() ++ ", so it cannot be used again. Lend it there with '&', or give a '.clone()' of it",
+    OnlyBorrowed() => name ++ " is only borrowed here, so it cannot be given away. Lend it on with '&', or give a '.clone()' of it",
+    Changed(at) => name ++ " reads a value that was changed on line " ++ at.line.to_text() ++ ", so read it before the change or take a '.clone()'"
+  })
+}
+test message_says_where_the_value_went {
+  let at = Pos@compiler/source(file: "a.qdx", line: 3, col: 2);
+  let gone = Pos@compiler/source(file: "a.qdx", line: 2, col: 9);
+  let refusal: fn(Why) -> Refusal = |why| Refusal(at: at, place: "p%n1", type: TString@compiler/source(), why: why);
+  refusal(GivenAway(at: gone)).message().contains("'p' was given away on line 2") and refusal(OnlyBorrowed()).message().contains("'p' is only borrowed here")
+    and refusal(Changed(at: gone)).message().contains("changed on line 2")
+}
+
+pub fn check_moves(self: Context@compiler/check/context, module: string, f: Func@compiler/check/checked) -> Vec[string] {
+  if checked_directories.contains(&module) { self.moves_refused(f).map(|r| r.message()) } else { empty_vec() }
+}
+test check_moves_refuses_only_what_is_used_after_it_was_given_away {
+  let at: fn(i64) -> Pos@compiler/source = |line| Pos@compiler/source(file: "std/box/a.qdx", line: line, col: 1);
+  let ctx = Context@compiler/check/context(symbols: empty_map(), constraints: empty_vec(), impls: empty_map(), public: empty_map(), suggestions: empty_map(),
+    module: "std/box", layers: no_layers@compiler/resolve(), returning: None(), closed: empty_map(),
+    owner: OwnerFunc@compiler/check/context(name: "", type_params: empty_vec(), consts: empty_vec(), is_impl: false), mut_locals: empty_map(), language: empty_map(),
+    stage: program_stage@compiler/check/context(), known_types: empty_map(), constants: empty_map(), statics: empty_map());
+  let text = TString@compiler/source();
+  let lent = TRecord@compiler/source(name: borrow_type@compiler/source, args: [text].to_vec());
+  let number = t_i64@compiler/source();
+  let read: fn(i64, string) -> Expr@compiler/check/checked = |line, name| Expr@compiler/check/checked(at: at(line), kind: box(KVar@compiler/check/checked(name: name)));
+  let truth = Expr@compiler/check/checked(at: at(1), kind: box(KBool@compiler/check/checked(value: true)));
+  let ends: fn(Expr@compiler/check/checked) -> Block@compiler/check/checked = |e| Block@compiler/check/checked(stmts: empty_vec(), result: e);
+  let either = Expr@compiler/check/checked(at: at(2), kind: box(KIf@compiler/check/checked(cond: truth, then_block: ends(read(2, "p")), else_block: ends(read(3, "p")), made: text)));
+  let made: fn(Ty@compiler/source, Vec[Stmt@compiler/check/checked], Expr@compiler/check/checked) -> Func@compiler/check/checked = |type, stmts, last|
+    Func@compiler/check/checked(name: "f", params: ["p"].to_vec(), param_types: [type].to_vec(), modes: empty_vec(), ret: text, bindings: empty_map(),
+      assigned_types: empty_map(), body: Block@compiler/check/checked(stmts: stmts, result: last), is_const: false);
+  let moved = [SBind@compiler/check/checked(name: "q", value: read(2, "p"))].to_vec();
+  let moved_in_a_branch = [SBind@compiler/check/checked(name: "q", value: either)].to_vec();
+  ctx.check_moves("std/box", made(text, moved, read(3, "p"))).len() == 1 and ctx.check_moves("std/box", made(text, moved, read(3, "q"))).is_empty()
+    and ctx.check_moves("std/box", made(number, moved, read(3, "p"))).is_empty() and ctx.check_moves("std/box", made(lent, moved, read(3, "p"))).is_empty()
+    and ctx.check_moves("std/box", made(text, empty_vec(), either)).is_empty() and ctx.check_moves("std/box", made(text, moved_in_a_branch, read(4, "p"))).len() == 1
+    and ctx.check_moves("elsewhere", made(text, moved, read(3, "p"))).is_empty()
+}
