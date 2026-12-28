@@ -16,12 +16,13 @@ In `std/collections/list/`. Declares the type `List[T]`, with its cases `Nil` an
 | `items.reverse()` | `List[T]` | The items in opposite order, for any item type `T`. | |
 | `items.sort()` | `List[T]` | The items stably ordered by `<`, for any item type `T` with [ordering]({{< relref "/reference/language/generics#type-parameters" >}}). | Grows as n log n. |
 | `items.sort_by(key: fn(T) -> K)` | `List[T]` | The items stably ordered by `key`, for any key type `K` with [ordering]({{< relref "/reference/language/generics#type-parameters" >}}). | Grows as n log n. |
-| `items.map(f: fn(T) -> U)` | `List[U]` | The list of `f(item)` for each item, in order. | Constant stack, grows with the length. |
-| `items.filter(keep: fn(T) -> bool)` | `List[T]` | The items for which `keep` is true, in order. | Constant stack, grows with the length. |
-| `items.fold(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack, grows with the length. |
-| `items.any(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for some item. Stops at the first match. | Grows with the length. |
-| `items.all(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for every item. Stops at the first mismatch. | Grows with the length. |
-| `items.first_where(holds: fn(T) -> bool)` | `Option[T]` | `Some` with the first item for which `holds` is true, or `None()`. | Grows with the length. |
+| `items.map(f: fn(&T) -> U)` | `List[U]` | The list of `f(item)` for each item, in order. | Constant stack, grows with the length. |
+| `items.filter(keep: fn(&T) -> bool)` | `List[&T]` | Borrows of the items for which `keep` is true, in order. | Constant stack, grows with the length. |
+| `items.retain(keep: fn(&T) -> bool)` | `List[T]` | The items for which `keep` is true, in order. Takes `items`. | Constant stack, grows with the length. |
+| `items.fold(start: S, step: fn(S, &T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack, grows with the length. |
+| `items.any(holds: fn(&T) -> bool)` | `bool` | Whether `holds` is true for some item. Stops at the first match. | Grows with the length. |
+| `items.all(holds: fn(&T) -> bool)` | `bool` | Whether `holds` is true for every item. Stops at the first mismatch. | Grows with the length. |
+| `items.first_where(holds: fn(&T) -> bool)` | `Option[&T]` | `Some` with the first item for which `holds` is true, or `None()`. | Grows with the length. |
 | `items.join(separator)` | `string` or `bytes` | The items of a `List[string]` or a `List[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | One allocation, and one copy of each item. |
 | `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any item type `T` with [equality]({{< relref "/reference/language/generics#type-parameters" >}}). | Grows with the length. |
 | `text.lines()` | `Vec[string]` | The string `text` split at each line end. A line end at the very end adds no empty item. | |
@@ -73,7 +74,8 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: Equal`. | |
 | `v.index_of(item: T)` | `Option[i64]` | The first position holding `item`, or `None()`, for `T: Equal`. | Grows with the length. |
 | `v.map(f: fn(&T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |
-| `v.filter(keep: fn(&T) -> bool)` | `Vec[T]` | Items for which `keep` is true. | One allocation, with room for every item of `v`. |
+| `v.filter(keep: fn(&T) -> bool)` | `Vec[&T]` | Borrows of the items for which `keep` is true. `v` stays as it is. | One allocation, with room for every item of `v`. |
+| `v.retain(keep: fn(&T) -> bool)` | `Vec[T]` | `v` with only the items for which `keep` is true. Takes `v`. | No allocation when nothing else reads `v`. |
 | `v.fold(start: S, step: fn(S, &T) -> S)` | `S` | Reduces `v` from left to right. | |
 | `v.any(holds: fn(&T) -> bool)`, `v.all(holds: fn(&T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
 | `v.first_where(holds: fn(&T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
@@ -91,7 +93,7 @@ In `std/collections/slice/`. `&[T]` is a view of the items of a `Vec[T]`, made w
 | `s.to_vec()` | `Vec[T]` | A new `Vec` with the items of the slice. | Copies the items. |
 | `s.contains(item: T)` | `bool` | Whether some item equals `item`, for `T: Equal`. | Grows with the length. |
 | `s.map(f: fn(&T) -> U)` | `Vec[U]` | Each item transformed by `f`. | One allocation. |
-| `s.filter(keep: fn(&T) -> bool)` | `Vec[T]` | The items for which `keep` is true. | |
+| `s.filter(keep: fn(&T) -> bool)` | `Vec[&T]` | Borrows of the items for which `keep` is true. | |
 | `s.fold(start: S, step: fn(S, &T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | |
 | `s.any(holds: fn(&T) -> bool)`, `s.all(holds: fn(&T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | Stops at the item that decides it. |
 | `s.first_where(holds: fn(&T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
@@ -196,7 +198,8 @@ In `std/collections/map/map.qdx`. The key type has `Equal` and `Hash`, as intege
 | `empty_map()` | `Map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: Map[string, i64] = empty_map();`. | |
 | `m.len()` | `i64` | The number of entries. | Constant. |
 | `m.is_empty()` | `bool` | Whether `m` has no entries. | Constant. |
-| `m.entries()` | `Vec[MapEntry[K, V]]` | Every entry, in the order its key was first added. | Grows with the entry count. |
+| `m.entries()` | `Vec[MapEntry[&K, &V]]` | Every entry, in the order its key was first added. `m` stays as it is. | Grows with the entry count. |
+| `m.into_entries()` | `Vec[MapEntry[K, V]]` | The same entries, moved out of `m`. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `Map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Constant on average. |
 | `m.with_first_entry(key: K, value: V)` | `Map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Constant on average. |
 | `m.without(key: &K)` | `Map[K, V]` | `m` without `key`. The other entries keep their order. | Constant on average. |
@@ -245,7 +248,8 @@ In `std/collections/ordered_map/ordered_map.qdx`. The key type has [ordering]({{
 | --- | --- | --- | --- |
 | `empty_ordered_map@std/collections/ordered_map()` | `OrderedMap@std/collections/ordered_map[K, V]` | A map with no entries. | |
 | `m.is_empty()` | `bool` | Whether `m` has no entries. | Constant. |
-| `m.entries()` | `Vec[MapEntry[K, V]]` | Every entry, in key order. | Grows with the entry count. |
+| `m.entries()` | `Vec[MapEntry[&K, &V]]` | Every entry, in key order. `m` stays as it is. | Grows with the entry count. |
+| `m.into_entries()` | `Vec[MapEntry[K, V]]` | The same entries, moved out of `m`. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `OrderedMap[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
 | `m.with_first_entry(key: K, value: V)` | `OrderedMap[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
 | `m.value_of(key: &K)` | `Option[&V]` | The value `key` holds, or `None()`. | Grows with the logarithm of the entry count. |

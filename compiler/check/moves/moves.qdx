@@ -41,9 +41,9 @@ const reflect_home: string = "std/reflect/core"
 
 fn holds_a_borrow(self: Ty@compiler/source) -> bool {
   match self {
-    TUnion(_, args) => args.any(|arg| arg.is_read_only()),
-    TRecord(..) | TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_)
-      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+    TUnion(_, args) | TRecord(_, args) | TTuple(args) => args.any(|arg| arg.is_read_only() or arg.holds_a_borrow()),
+    TVec(item) => item.is_read_only() or item.holds_a_borrow(),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TFn(..) | TPolyFn(..) | TSimd(_) => false
   }
 }
 test holds_a_borrow_is_for_a_value_with_a_borrow_inside {
@@ -127,11 +127,11 @@ fn take(self: &mut Moves, e: Expr@compiler/check/checked) -> Held {
 }
 
 fn given_away(self: &mut Moves, at: Pos@compiler/source, value: Held) -> Held {
-  if self.ctx.is_free(value.type) or (value.borrowed and value.type.holds_a_borrow()) { value }
+  if self.ctx.is_free(value.type) { if value.type.is_read_only() or value.type.holds_a_borrow() { value } else { fresh(value.type) } }
   else {
     if value.borrowed { self.refuse(at, if value.places.is_empty() { "" } else { value.places.at(0) }, value.type, OnlyBorrowed()); }
     else { for place in value.places { self.gone = self.gone.with_entry(place, at); } }
-    fresh(value.type)
+    Held(type: value.type, places: empty_vec(), borrowed: false, reads: value.reads)
   }
 }
 
@@ -180,9 +180,7 @@ fn bound(self: &mut Moves, name: string, e: Expr@compiler/check/checked) -> Held
 fn bind(self: &mut Moves, name: string, value: Held) -> () {
   self.gone = self.gone.apart_from(name);
   self.stale = self.stale.entries().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if e.key == name { kept } else { kept.with_entry(e.key, e.value) });
-  let is_new = value.borrowed and value.type.holds_a_borrow() and not self.ctx.is_free(value.type);
-  let named = if is_new { Held(type: value.type, places: [name].to_vec(), borrowed: false, reads: value.places) }
-    else if value.places.is_empty() and not value.borrowed { Held(type: value.type, places: [name].to_vec(), borrowed: false, reads: empty_vec()) } else { value };
+  let named = if value.places.is_empty() and not value.borrowed { Held(type: value.type, places: [name].to_vec(), borrowed: false, reads: value.reads) } else { value };
   self.held = self.held.with_entry(name, named);
 }
 
@@ -286,7 +284,7 @@ fn walk(self: &mut Moves, e: Expr@compiler/check/checked, takes: bool) -> Held {
       let given = self.take(operand);
       if self.ctx.type_of_field(shape.operand_type, shape.ok_index).is_never@compiler/check/context() { self.ended = true; };
       let kept = self.ctx.type_of_field(shape.operand_type, shape.ok_index);
-      if kept.is_read_only() { Held(type: kept, places: given.places, borrowed: true, reads: empty_vec()) } else { fresh(kept) }
+      if kept.is_read_only() { Held(type: kept, places: given.places ++ given.reads, borrowed: true, reads: empty_vec()) } else { fresh(kept) }
     },
     KWith(bindings, body) => { self.take_all(bindings.ambient_bind_values@compiler/check/checked()); self.block(body, takes) },
     KSet(name, is_ambient, value) => {
@@ -370,13 +368,16 @@ fn bind_case(self: &mut Moves, at: Pos@compiler/source, whole: Held, of: Ty@comp
 
 fn given(self: &mut Moves, ret: Ty@compiler/source, args: Vec[Held]) -> Held {
   if ret.is_never@compiler/check/context() { self.ended = true; }
-  if ret.is_read_only() { Held(type: ret, places: args.filter(|a| a.type.is_read_only()).fold(empty_vec(), |all, a| all ++ a.places), borrowed: true, reads: empty_vec()) }
-  else { fresh(ret) }
+  let read = args.fold(empty_vec(), |all, a| if a.type.is_read_only() or a.type.holds_a_borrow() { all ++ a.places ++ a.reads } else { all });
+  if ret.is_read_only() { Held(type: ret, places: read, borrowed: true, reads: empty_vec()) }
+  else { Held(type: ret, places: empty_vec(), borrowed: false, reads: if ret.holds_a_borrow() { read } else { empty_vec() }) }
 }
 
 fn lent(self: &mut Moves, ret: Ty@compiler/source, args: Vec[Held], from: Vec[i64]) -> Held {
   if from.is_empty() { self.given(ret, args) } else {
-    Held(type: ret, places: from.fold(empty_vec(), |all, i| all ++ args.at(i).places), borrowed: true, reads: empty_vec())
+    let read = from.fold(empty_vec(), |all, i| all ++ args.at(i).places ++ args.at(i).reads);
+    if ret.is_read_only() { Held(type: ret, places: read, borrowed: true, reads: empty_vec()) }
+    else { Held(type: ret, places: empty_vec(), borrowed: false, reads: read) }
   }
 }
 
@@ -421,7 +422,7 @@ fn machine(self: &mut Moves, which: MachineOp@compiler/check/builtins, args: Vec
         item
       },
       VoWithAt(elem) | VoPushed(elem) | VoTruncated(elem) => { self.take_all(args); fresh(TVec@compiler/source(elem: box(elem))) },
-      VoPutRange(elem) => { self.take(args.at(0)); self.read_all(args.slice(1, args.len())); fresh(TVec@compiler/source(elem: box(elem))) },
+      VoPutRange(elem) => { self.read_all(args.slice(1, args.len())); self.take(args.at(0)); fresh(TVec@compiler/source(elem: box(elem))) },
       others => op.only_read(&mut self, args)
     },
     MSlice() | MByte() => { self.read_all(args); fresh(TBytes@compiler/source()) },
@@ -446,7 +447,7 @@ fn moves_refused(self: Context@compiler/check/context, f: Func@compiler/check/ch
 }
 
 const unchecked_directories: Vec[string] = [
-  "std/borrow", "std/collections/list", "std/collections/map", "std/collections/ordered_map", "std/collections/vec", "std/encoding/binary",
+  "std/borrow", "std/encoding/binary",
   "std/fmt/float", "std/os", "std/os/exec", "std/os/sys/process/spawn", "std/test/fuzz"
 ].to_vec()
 

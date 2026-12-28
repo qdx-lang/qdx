@@ -438,7 +438,7 @@ fn family_fn_choice(self: Context@compiler/check/context, e: Expr@compiler/sourc
         [] => None(),
         [raw_first, ..] => {
           let first = st.resolve(raw_first);
-          match first.head_ast_ty() {
+          match st.receiver_head(first) {
             None() => None(),
             Some(shape) =>
               if self.has_explicit_address(name) {
@@ -503,7 +503,7 @@ fn type_fn_sig(self: Context@compiler/check/context, e: Expr@compiler/source, na
   let shown = name.unlabell@compiler/source();
   s.check_is_a_plain_value(e.at, shown);
   let fn_ast_ty = TFn@compiler/source(params: s.params, ret: box(s.ret), modes: s.modes());
-  let filled = self.sig_bindings(e.at, shown, s, fn_ast_ty, explicit, expected, st);
+  let filled = self.with_plain_items(s, self.sig_bindings(e.at, shown, s, fn_ast_ty, explicit, expected, st));
   let inst_fn_ty = fn_ast_ty.substitute_to_itype(filled.bindings);
   let type_args = itype_args_for(&s.type_params, filled.bindings);
   Typed@compiler/check/context(type: filled.state.resolve(inst_fn_ty),
@@ -571,14 +571,15 @@ fn type_indirect_args(self: Context@compiler/check/context, env: OrderedMap@std/
 
 fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
   callee_typed: Typed@compiler/check/context, args: Vec[Expr@compiler/source], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
-  let rt = st.resolve(callee_typed.type);
+  let callee = self.opened({ let mut held = callee_typed; held.state = st; held });
+  let rt = st.resolve(callee.type);
   match rt {
     IvVar(_) => {
       let hole_got = st.reserve_hole();
       let fv = hole_got.state.fresh_var@compiler/check/func/unify(VkGeneral(), OResult(at: e.at));
       let res_ty = IvVar@compiler/check/context(id: fv.id);
       let item = DfCallIndirect@compiler/check/context(at: e.at, ctx: self, env: env, hole: hole_got.hole,
-        e: e, callee_typed: callee_typed, args: args, res_ty: res_ty);
+        e: e, callee_typed: callee, args: args, res_ty: res_ty);
       Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
@@ -592,7 +593,7 @@ fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@st
         targets.check_passed_once(shown, &args);
         let checked = self.type_indirect_args(env, &args.map(|a| a.without_mut()), param_types, st);
         Typed@compiler/check/context(type: checked.state.resolve(ret_type),
-          value: e.p_rebuilt(PeCallIndirect(callee: callee_typed.value, args: checked.value.with_mut_args(targets), taken: param_types, ret: ret_type)),
+          value: e.p_rebuilt(PeCallIndirect(callee: callee.value, args: checked.value.with_mut_args(targets), taken: param_types, ret: ret_type)),
           state: checked.state.assign_targets(targets))
       },
     IvPolyFn(tp, needs, param_types, ret_type, modes) =>
@@ -612,7 +613,7 @@ fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@st
         let checked = self.type_indirect_args(env, &args.map(|a| a.without_mut()), inst_params, filled.state);
         let type_args = itype_args_for(&tp, filled.bindings);
         Typed@compiler/check/context(type: checked.state.resolve(inst_ret),
-          value: e.p_rebuilt(PeCallPoly(ctx: self, callee: callee_typed.value, fn_type: rt, type_args: type_args,
+          value: e.p_rebuilt(PeCallPoly(ctx: self, callee: callee.value, fn_type: rt, type_args: type_args,
             args: checked.value.with_mut_args(targets), ret: inst_ret)),
           state: checked.state.assign_targets(targets))
       },
@@ -620,7 +621,7 @@ fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@st
       if t.is_never@compiler/check/context() {
         let checked = self.type_exprs_any(env, &args, st);
         Typed@compiler/check/context(type: rt,
-          value: e.p_rebuilt(PeCallIndirect(callee: callee_typed.value, args: checked.value, taken: empty_vec(), ret: rt)),
+          value: e.p_rebuilt(PeCallIndirect(callee: callee.value, args: checked.value, taken: empty_vec(), ret: rt)),
           state: checked.state)
       } else {
         fail@compiler/report(e.at, "cannot call a value of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "'")
@@ -676,7 +677,7 @@ fn type_function_call(self: Context@compiler/check/context, env: OrderedMap@std/
         };
         let targets = self.mut_targets(env, shown, &given, &value.modes(), dotted);
         targets.check_passed_once(shown, &given);
-        let filled = self.call_bindings(e.at, shown, value, explicit, expected, st);
+        let filled = self.with_items_read(e.at, value, first, self.call_bindings(e.at, shown, value, explicit, expected, st));
         let typed_args = self.type_args_after(env, shown, &given.map(|a| a.without_mut()), &value.params, filled.bindings, first.map(|head| self.lent_to(value.params.at(0), head)), e.is_operator(), filled.state);
         let checked = { let mut updated = typed_args; updated.state = self.outputs_chosen(e.at, shown, value, filled.bindings, typed_args.state); updated };
         let type_args = itype_args_for(&value.type_params, filled.bindings);
@@ -687,6 +688,66 @@ fn type_function_call(self: Context@compiler/check/context, env: OrderedMap@std/
       }
     }
   }
+}
+
+fn only_lends(self: Ty@compiler/source, param: &string) -> bool {
+  match self {
+    TParam(name) => name != param,
+    TRecord(name, args) => name == borrow_type@compiler/source or name == slice_type@compiler/source or args.all(|a| a.only_lends(param)),
+    TUnion(_, args) | TTuple(args) => args.all(|a| a.only_lends(param)),
+    TVec(item) => item.only_lends(param),
+    TFn(takes, ret, _) | TPolyFn(_, _, takes, ret, _) => takes.all(|a| a.only_lends(param)) and ret.only_lends(param),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TSimd(_) => true
+  }
+}
+test only_lends_holds_when_every_use_is_behind_a_borrow {
+  let item = TParam@compiler/source(name: "T");
+  let lent = TRecord@compiler/source(name: borrow_type@compiler/source, args: [item].to_vec());
+  lent.only_lends("T") and TVec@compiler/source(elem: box(lent)).only_lends("T") and not TVec@compiler/source(elem: box(item)).only_lends("T")
+}
+
+fn with_items_read(self: Context@compiler/check/context, at: Pos@compiler/source, sig: Signature@compiler/check/builtins, first: Option[Typed@compiler/check/context], filled: FilledBindings) -> FilledBindings {
+  match first {
+    None() => filled,
+    Some(given) => if sig.constraints.is_empty() or sig.params.is_empty() { filled } else {
+      let seen = filled.state.soft_extract(self.read_type_of(sig.params.at(0)), self.opened_type(given.type, filled.state), empty_ordered_map@std/collections/ordered_map(), false);
+      let mut made = filled;
+      for c in sig.constraints.filter(|c| sig.params.at(0).only_lends(&c.param)) {
+        match self.item_read_for(c.trait, seen.value_of(&c.param), false, made.state) {
+          Some(item) => { made.state = made.state.unify_assign@compiler/check/func/unify(at, "item of the receiver", made.bindings.value_of(&c.param).unwrap(), item); },
+          None() => {}
+        }
+      }
+      made
+    }
+  }
+}
+
+fn with_plain_items(self: Context@compiler/check/context, sig: Signature@compiler/check/builtins, filled: FilledBindings) -> FilledBindings {
+  let mut made = filled;
+  for c in sig.constraints {
+    match self.item_read_for(c.trait, made.bindings.value_of(&c.param), true, made.state) {
+      Some(item) => { made.bindings = made.bindings.with_entry(c.param, item); },
+      None() => {}
+    }
+  }
+  made
+}
+
+fn item_read_for(self: Context@compiler/check/context, trait: string, item: Option[Itype@compiler/check/context], only_copied: bool, st: Solver@compiler/check/context) -> Option[Itype@compiler/check/context] {
+  let inside = self.opened_type(self.borrowed_item(st.resolve(item?))?, st);
+  let known = match st.kind_of@compiler/check/func/unify(inside) {
+    Some(kind) => match kind {
+      VkText() => TString@compiler/source(),
+      VkInt() | VkNumber() => t_i64@compiler/source(),
+      VkFloat() => TFloat@compiler/source(kind: FkF64@compiler/source()),
+      VkChar() => TChar@compiler/source(),
+      VkGeneral() | VkTraits() => st.known_ty(inside)?
+    },
+    None() => st.known_ty(inside)?
+  };
+  let has_trait = self.impl_for(trait, known, self.default_inputs(trait, known)) != None();
+  if has_trait and (not only_copied or self.is_copied@compiler/check/traits(known)) { Some(value: inside) } else { None() }
 }
 
 fn handed_back(self: Context@compiler/check/context, ret: Ty@compiler/source, made: Typed@compiler/check/context) -> Typed@compiler/check/context {
@@ -861,7 +922,7 @@ fn result_as(self: Context@compiler/check/context, expected: Option[Itype@compil
 
 fn copied_out(self: Context@compiler/check/context, given: Typed@compiler/check/context) -> Typed@compiler/check/context {
   match self.borrowed_item(given.state.resolve(given.type)) {
-    Some(item) => if self.is_copied_item(given.state, item) { self.opened(given) } else { given },
+    Some(item) => if self.is_copied_item(given.state, self.opened_type(item, given.state)) { self.opened(given) } else { given },
     None() => given
   }
 }
