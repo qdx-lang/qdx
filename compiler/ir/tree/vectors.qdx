@@ -2,7 +2,7 @@ fn param_vector_names(params: &Vec[string], flags: &Vec[bool], acc: OrderedMap@s
   let mut found = acc;
   let mut at = 0;
   for name in params {
-    if flags.at(at) { found = found.with_entry(name, true); }
+    if flags.at(at) { found = found.with_entry(name.clone(), true); }
     at = at + 1;
   }
   found
@@ -12,7 +12,7 @@ fn case_vector_names(binders: &Vec[string], places: &Vec[FieldPlace@compiler/che
   let mut found = acc;
   let mut at = 0;
   for name in binders {
-    if places.at(at).stored.is_vector() and name != ignored_field@compiler/source { found = found.with_entry(name, true); }
+    if places.at(at).stored.is_vector() and name != ignored_field@compiler/source { found = found.with_entry(name.clone(), true); }
     at = at + 1;
   }
   found
@@ -22,7 +22,11 @@ fn cases_vector_names(self: &Vec[IrCase], acc: OrderedMap@std/collections/ordere
   self.fold(acc, |found, c| case_vector_names(&c.binders, &c.places, found))
 }
 
-pub fn is_vector_value(self: Value, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
+pub fn is_vector_value(self: &Value, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
+  self.is_vector_among(ret_ymm, &self.vector_names_in(ret_ymm, vars))
+}
+
+fn is_vector_among(self: &Value, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool], vars: &OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
   match self.kind {
     VAtom(a) => match a.kind {
       AVar(name) => vars.contains(&name),
@@ -31,9 +35,9 @@ pub fn is_vector_value(self: Value, ret_ymm: &OrderedMap@std/collections/ordered
     VBuiltin(which, _) => which.returns_ymm@compiler/check/checked(),
     VCall(name, type_args, _) => ret_ymm.contains(&name.call_label(&type_args)),
     VGet(_, _, place) => place.stored.is_vector(),
-    VIf(_, then_t, else_t) => then_t.gives_vector(ret_ymm, vars) or else_t.gives_vector(ret_ymm, vars),
-    VBlock(body) | VRegion(body, _, _) => body.gives_vector(ret_ymm, vars),
-    VSwitch(_, arms) => arms.arms_give_vectors(ret_ymm, &vars),
+    VIf(_, then_t, else_t) => then_t.result.is_vector_among(ret_ymm, vars) or else_t.result.is_vector_among(ret_ymm, vars),
+    VBlock(body) | VRegion(body, _, _) => body.result.is_vector_among(ret_ymm, vars),
+    VSwitch(_, arms) => arms.any(|arm| arm.body.result.is_vector_among(ret_ymm, vars)),
     VCallIndirect(_, _, ret_ymm, _) => ret_ymm,
     VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
       | VCompare(..)
@@ -41,16 +45,8 @@ pub fn is_vector_value(self: Value, ret_ymm: &OrderedMap@std/collections/ordered
   }
 }
 
-fn arms_give_vectors(self: &Vec[IrArm], ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool], vars: &OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
-  self.any(|arm| arm.body.gives_vector(ret_ymm, arm.cases.cases_vector_names(vars)))
-}
-
-fn gives_vector(self: Term, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
-  self.result.is_vector_value(ret_ymm, self.steps.vector_names_in(ret_ymm, vars))
-}
-
 pub trait VectorNames {
-  fn vector_names_in(self, ret_ymm: OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool])
+  fn vector_names_in(&self, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool])
     -> OrderedMap@std/collections/ordered_map[string, bool] {
     $(fold_fields[Step](code { self }, code { vars }, fn[F: VectorNames]|found, part| code { $part.vector_names_in(ret_ymm, $found) }))
   }
@@ -67,12 +63,12 @@ impl[T: VectorNames] VectorNames for Vec[T] {}
 impl[T: VectorNames] VectorNames for Box[T] {}
 
 impl VectorNames for Step {
-  fn vector_names_in(self: Step, ret_ymm: OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool])
+  fn vector_names_in(self: &Step, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool])
     -> OrderedMap@std/collections/ordered_map[string, bool] {
     match self {
       StLet(name, _, v) => {
         let v_vars = v.vector_names_in(ret_ymm, vars);
-        if v.is_vector_value(&ret_ymm, v_vars) { v_vars.with_entry(name, true) } else { v_vars }
+        if v.is_vector_among(ret_ymm, &v_vars) { v_vars.with_entry(name.clone(), true) } else { v_vars }
       },
       StFields(names, vectors, v) => param_vector_names(&names, &vectors, v.vector_names_in(ret_ymm, vars)),
       StRun(ran) => ran.vector_names_in(ret_ymm, vars)
@@ -81,16 +77,16 @@ impl VectorNames for Step {
 }
 
 impl VectorNames for IrArm {
-  fn vector_names_in(self: IrArm, ret_ymm: OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool])
+  fn vector_names_in(self: &IrArm, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool], vars: OrderedMap@std/collections/ordered_map[string, bool])
     -> OrderedMap@std/collections/ordered_map[string, bool] {
     self.body.vector_names_in(ret_ymm, self.cases.cases_vector_names(vars))
   }
 }
 
 pub fn vector_returns(self: &Vec[IrFunc]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  self.fold(empty_ordered_map@std/collections/ordered_map(), |found, f| if f.ret_ymm { found.with_entry(f.name, true) } else { found })
+  self.fold(empty_ordered_map@std/collections/ordered_map(), |found, f| if f.ret_ymm { found.with_entry(f.name.clone(), true) } else { found })
 }
 
-pub fn vector_names(self: IrFunc, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+pub fn vector_names(self: &IrFunc, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   self.body.vector_names_in(ret_ymm, param_vector_names(&self.params, &self.param_ymm, empty_ordered_map@std/collections/ordered_map()))
 }

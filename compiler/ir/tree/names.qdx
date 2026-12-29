@@ -7,7 +7,7 @@ pub fn name_atoms(self: &Vec[string], at: &Pos@compiler/source) -> Vec[Atom] {
 }
 test name_atoms_reads_each_name_in_its_order {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  ["a", "b"].to_vec().name_atoms(&at) == [Atom(at: at, kind: AVar(name: "a")), Atom(at: at, kind: AVar(name: "b"))].to_vec()
+  ["a", "b"].to_vec().name_atoms(&at) == [Atom(at: at.clone(), kind: AVar(name: "a")), Atom(at: at, kind: AVar(name: "b"))].to_vec()
 }
 
 pub trait NamesBound {
@@ -42,17 +42,20 @@ impl NamesBound for IrArm {
 
 pub fn names_bound_once(self: &IrFunc) -> OrderedMap@std/collections/ordered_map[string, bool] {
   self.body.names_bound([].bind_names@compiler/source(&self.params))
-    .fold(empty_ordered_map@std/collections/ordered_map(), |once, name| once.with_entry(name, not once.contains(&name)))
+    .fold(empty_ordered_map@std/collections/ordered_map(), |once, name| {
+      let is_new = not once.contains(&name);
+      once.with_entry(name.clone(), is_new)
+    })
 }
 test names_bound_once_leaves_out_a_name_bound_again {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let one = Value(at: at, kind: box(VAtom(a: Atom(at: at, kind: AInt(value: 1)))));
-  let body = Term(steps: [StLet(name: "n", made: false, value: one), StLet(name: "m", made: false, value: one)].to_vec(), result: one);
+  let one = Value(at: at.clone(), kind: box(VAtom(a: Atom(at: at, kind: AInt(value: 1)))));
+  let body = Term(steps: [StLet(name: "n", made: false, value: one.clone()), StLet(name: "m", made: false, value: one.clone())].to_vec(), result: one);
   let once = IrFunc(name: "f", params: ["n", "p"].to_vec(), param_ymm: [false, false].to_vec(), ret_ymm: false, ret_places: empty_vec(), body: body).names_bound_once();
   once.is_set("m") and once.is_set("p") and not once.is_set("n")
 }
 
-pub fn names_read_in[T](self: &T, used: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+pub fn names_read_in[T](self: &T, used: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   self.fold_parts[Atom](used, |found, a| a.names_read(found))
 }
 
@@ -113,28 +116,36 @@ pub fn mentions_from(self: &Vec[Step], start: i64, result: &Value, name: &string
   found or (not hidden and result.mentions(name))
 }
 
-pub fn without_unread(self: Term, can_go: fn(Value) -> bool) -> Term {
-  if not self.steps.any(|step| can_go(step.value_in())) { self } else {
-    let mut read = self.result.names_read_in(&empty_ordered_map@std/collections/ordered_map());
-    let mut last_first: Vec[Step] = vec_with_capacity(self.steps.len());
-    let mut at = self.steps.len() - 1;
-    while at >= 0 {
-      let step = self.steps.at(at);
-      at = at - 1;
-      let is_unread = match step {
-        StLet(name, _, value) => not read.contains(&name) and can_go(value),
-        StRun(_) | StFields(..) => false
-      };
-      if is_unread { continue; }
-      read = step.names_read_in(&read);
-      last_first = last_first.push(step);
-    }
-    Term(steps: last_first.reverse(), result: self.result)
+fn steps_that_stay(self: &Term, can_go: fn(&Value) -> bool) -> Vec[bool] {
+  let mut read = self.result.names_read_in(empty_ordered_map@std/collections/ordered_map());
+  let mut stays = vec_repeat(true, self.steps.len());
+  let mut at = self.steps.len() - 1;
+  while at >= 0 {
+    let step = &self.steps.at(at);
+    let is_unread = match step {
+      StLet(name, _, value) => not read.contains(&name) and can_go(&value),
+      StRun(_) | StFields(..) => false
+    };
+    if is_unread { stays = stays.with_at(at, false); } else { read = step.names_read_in(read); }
+    at = at - 1;
+  }
+  stays
+}
+
+record StepsLeft { steps: Vec[Step], at: i64 }
+
+pub fn without_unread(self: Term, can_go: fn(&Value) -> bool) -> Term {
+  if not self.steps.any(|step| can_go(&step.value_in())) { self } else {
+    let stays = self.steps_that_stay(can_go);
+    let count = self.steps.len();
+    let left = self.steps.into_fold(StepsLeft(steps: vec_with_capacity(count), at: 0), |left, step|
+      StepsLeft(steps: if stays.at(left.at) { left.steps.push(step) } else { left.steps }, at: left.at + 1));
+    Term(steps: left.steps, result: self.result)
   }
 }
 test without_unread_drops_a_name_that_only_a_dropped_one_reads {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let read: fn(string) -> Value = |name| Value(at: at, kind: box(VAtom(a: Atom(at: at, kind: AVar(name: name)))));
+  let read: fn(string) -> Value = |name| Value(at: at.clone(), kind: box(VAtom(a: Atom(at: at, kind: AVar(name: name)))));
   let bind: fn(string, string) -> Step = |name, held| StLet(name: name, made: true, value: read(held));
   let giving: fn(string) -> Term = |name| Term(steps: [bind("a", "x"), bind("b", "a"), bind("c", "x")].to_vec(), result: read(name));
   giving("c").without_unread(|_| true).steps == [bind("c", "x")].to_vec() and giving("b").without_unread(|_| true).steps == [bind("a", "x"), bind("b", "a")].to_vec()
