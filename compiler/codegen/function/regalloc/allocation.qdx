@@ -1,9 +1,10 @@
+#[derive(Clone)]
 pub record Active { end: i64, number: i64, name: string }
 
 pub fn after(self: List[Point], start: i64) -> List[Point] {
   match self {
     Nil() => [],
-    Cons(head, tail) => if head.at > start { self } else { tail.after(start) }
+    Cons(head, tail) => if head.at > start { Cons(head: head, tail: tail) } else { tail.after(start) }
   }
 }
 
@@ -37,10 +38,10 @@ test is_read_from_leaves_out_reads_of_another_branch {
   let here = Point(at: 5, arms: [ArmMark(switch: 1, arm: 0)]);
   let other = Point(at: 9, arms: [ArmMark(switch: 1, arm: 1)]);
   let joined = Point(at: 12, arms: []);
-  not [other].is_read_from(&here) and [other, joined].is_read_from(&here) and not [Point(at: 3, arms: [])].is_read_from(&here)
+  not [other.clone()].is_read_from(&here) and [other, joined].is_read_from(&here) and not [Point(at: 3, arms: [])].is_read_from(&here)
 }
 
-fn takes_over(self: &List[Active], hint: Option[i64], place: &Point, reads: &OrderedMap@std/collections/ordered_map[string, List[Point]], ahead: Lost, value_reads: &List[Point]) -> Option[i64] {
+fn takes_over(self: &List[Active], hint: Option[i64], place: &Point, reads: &OrderedMap@std/collections/ordered_map[string, List[Point]], ahead: &Lost, value_reads: &List[Point]) -> Option[i64] {
   match hint {
     None() => None(),
     Some(number) => if place.at > before_body and self.holds(number) and number.keeps_through(ahead, value_reads)
@@ -51,22 +52,24 @@ test takes_over_gives_a_register_to_a_later_value_but_not_to_a_parameter {
   let held = [Active(end: 9, number: 3, name: "a")];
   let none_lost = Lost(all: [], partial: []);
   let reads: OrderedMap@std/collections/ordered_map[string, List[Point]] = empty_ordered_map@std/collections/ordered_map();
-  held.takes_over(Some(value: 3), &Point(at: before_body, arms: []), &reads, none_lost, &[]) == None()
-    and held.takes_over(Some(value: 3), &Point(at: before_body + 1, arms: []), &reads, none_lost, &[]) == Some(value: 3)
+  held.takes_over(Some(value: 3), &Point(at: before_body, arms: []), &reads, &none_lost, &[]) == None()
+    and held.takes_over(Some(value: 3), &Point(at: before_body + 1, arms: []), &reads, &none_lost, &[]) == Some(value: 3)
 }
 
 pub fn still_active(self: &List[Active], start: i64, free: List[i64]) -> GotActives {
   let left = self.filter(|a| a.end >= start);
   let mut now_free = free;
-  for gone in self.filter(|a| a.end < start).reverse() {
-    if not left.holds(gone.number) and not now_free.contains(&gone.number) { now_free = Cons(head: gone.number, tail: now_free); }
+  let expired = self.filter(|a| a.end < start).reverse();
+  for gone in expired {
+    let already_free = now_free.contains(&gone.number);
+    if not left.holds(gone.number) and not already_free { now_free = Cons(head: gone.number, tail: now_free); }
   }
   GotActives(actives: left, free: now_free)
 }
 test still_active_frees_a_shared_register_only_when_nothing_holds_it {
   let first = Active(end: 9, number: 3, name: "a");
   let second = Active(end: 4, number: 3, name: "b");
-  [first, second].still_active(5, [1]).free == [1] and [second, first].still_active(5, [1]).free == [1]
+  [first.clone(), second.clone()].still_active(5, [1]).free == [1] and [second.clone(), first.clone()].still_active(5, [1]).free == [1]
     and [first, second].still_active(10, [1]).free == [3, 1]
 }
 
@@ -79,36 +82,41 @@ pub fn loses_before(self: &PartialLoss, read: &Point) -> bool {
 
 pub fn loses_before_any(self: &PartialLoss, reads: &List[Point]) -> bool { reads.any(|item| self.loses_before(item)) }
 
-pub fn keeps_through(self: i64, ahead: Lost, reads: &List[Point]) -> bool {
-  match ahead.partial {
+fn keeps_through_partial(self: i64, partial: &List[PartialLoss], reads: &List[Point]) -> bool {
+  match partial {
     Nil() => true,
     Cons(head, tail) =>
       not (head.registers.contains(&self) and head.loses_before_any(reads))
-        and self.keeps_through(Lost(all: ahead.all, partial: tail), reads)
+        and self.keeps_through_partial(&tail, reads)
   }
 }
 
+pub fn keeps_through(self: i64, ahead: &Lost, reads: &List[Point]) -> bool {
+  self.keeps_through_partial(&ahead.partial, reads)
+}
+
 fn ymm_losses(self: &List[PartialLoss]) -> List[PartialLoss] {
-  self.filter(|loss| not loss.ymm_registers.is_empty()).map(|loss| { let mut updated = loss; updated.registers = updated.ymm_registers; updated })
+  self.filter(|loss| not loss.ymm_registers.is_empty()).map(|loss|
+    PartialLoss(at: loss.at.clone(), registers: loss.ymm_registers.clone(), ymm_registers: loss.ymm_registers.clone(), after_reads: loss.after_reads))
 }
 
 pub fn partial_after(self: List[PartialLoss], start: i64) -> List[PartialLoss] {
   match self {
     Nil() => [],
-    Cons(head, tail) => if head.at.at > start { self } else { tail.partial_after(start) }
+    Cons(head, tail) => if head.at.at > start { Cons(head: head, tail: tail) } else { tail.partial_after(start) }
   }
 }
 
 pub record Chosen { number: i64, rest: List[i64] }
 
-pub fn latest_ending(self: List[Active], beyond: i64, ahead: Lost, reads: &List[Point]) -> Option[Active] {
+pub fn latest_ending(self: List[Active], beyond: i64, ahead: &Lost, reads: &List[Point]) -> Option[Active] {
   match self {
     Nil() => None(),
     Cons(head, tail) => {
       let later = tail.latest_ending(beyond, ahead, reads);
       let usable = head.end > beyond and head.number.keeps_through(ahead, reads);
       match later {
-        Some(other) => if usable and head.end > other.end { Some(value: head) } else { later },
+        Some(other) => if usable and head.end > other.end { Some(value: head) } else { Some(value: other) },
         None() => if usable { Some(value: head) } else { None() }
       }
     }
@@ -123,10 +131,10 @@ pub fn without_active(self: List[Active], gone: &Active) -> List[Active] {
 }
 
 pub fn without_evicted(self: &Vec[MapEntry[string, i64]], evicted: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, i64] {
-self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if evicted.contains(&e.key) { kept } else { kept.with_entry(e.key, e.value) })
+  self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if evicted.contains(&e.key) { kept } else { kept.with_entry(e.key.clone(), e.value) })
 }
 
-pub fn chosen_from(self: List[i64], ahead: Lost, reads: &List[Point]) -> Option[Chosen] {
+pub fn chosen_from(self: List[i64], ahead: &Lost, reads: &List[Point]) -> Option[Chosen] {
   match self {
     Nil() => None(),
     Cons(head, tail) => if head.keeps_through(ahead, reads) { Some(value: Chosen(number: head, rest: tail)) }
@@ -162,25 +170,46 @@ pub fn without_wanted(self: &List[i64], wanted: &OrderedMap@std/collections/orde
   self.filter(|n| not wanted.wanted_while(n, held))
 }
 
-pub fn unwanted_first(self: List[i64], wanted: &OrderedMap@std/collections/ordered_map[i64, List[i64]], held: &Span, ahead: Lost, reads: &List[Point]) -> Option[Chosen] {
-  match self.chosen_from(ahead, reads) {
+fn first_kept(self: &List[i64], ahead: &Lost, reads: &List[Point]) -> Option[i64] {
+  match self {
+    Nil() => None(),
+    Cons(head, tail) => if head.keeps_through(ahead, reads) { Some(value: head) } else { tail.first_kept(ahead, reads) }
+  }
+}
+
+fn unwanted_register(self: &List[i64], wanted: &OrderedMap@std/collections/ordered_map[i64, List[i64]], held: &Span, ahead: &Lost, reads: &List[Point]) -> Option[i64] {
+  match self.first_kept(ahead, reads) {
     None() => None(),
-    Some(first) => if not wanted.wanted_while(first.number, held) { Some(value: first) } else {
-      match self.without_wanted(wanted, held).chosen_from(ahead, reads) {
-        Some(c) => Some(value: Chosen(number: c.number, rest: self.without_register(c.number))),
+    Some(first) => if not wanted.wanted_while(first, held) { Some(value: first) } else {
+      match self.without_wanted(wanted, held).first_kept(ahead, reads) {
+        Some(number) => Some(value: number),
         None() => Some(value: first)
       }
     }
   }
 }
 
-pub fn prefer_from(self: List[i64], hint: Option[i64], wanted: &OrderedMap@std/collections/ordered_map[i64, List[i64]], held: &Span, ahead: Lost, reads: &List[Point])
-  -> Option[Chosen] {
+fn prefer_register(self: &List[i64], hint: Option[i64], wanted: &OrderedMap@std/collections/ordered_map[i64, List[i64]], held: &Span, ahead: &Lost, reads: &List[Point]) -> Option[i64] {
   match hint {
     Some(number) => if self.contains(&number) and number.keeps_through(ahead, reads) {
-      Some(value: Chosen(number: number, rest: self.without_register(number)))
-    } else { self.unwanted_first(wanted, held, ahead, reads) },
-    None() => self.unwanted_first(wanted, held, ahead, reads)
+      Some(value: number)
+    } else { self.unwanted_register(wanted, held, ahead, reads) },
+    None() => self.unwanted_register(wanted, held, ahead, reads)
+  }
+}
+
+pub fn unwanted_first(self: List[i64], wanted: &OrderedMap@std/collections/ordered_map[i64, List[i64]], held: &Span, ahead: &Lost, reads: &List[Point]) -> Option[Chosen] {
+  match self.unwanted_register(wanted, held, ahead, reads) {
+    Some(number) => Some(value: Chosen(number: number, rest: self.without_register(number))),
+    None() => None()
+  }
+}
+
+pub fn prefer_from(self: List[i64], hint: Option[i64], wanted: &OrderedMap@std/collections/ordered_map[i64, List[i64]], held: &Span, ahead: &Lost, reads: &List[Point])
+  -> Option[Chosen] {
+  match self.prefer_register(hint, wanted, held, ahead, reads) {
+    Some(number) => Some(value: Chosen(number: number, rest: self.without_register(number))),
+    None() => None()
   }
 }
 
@@ -192,11 +221,14 @@ pub record Hinting { fixed: OrderedMap@std/collections/ordered_map[string, i64],
 pub fn wanted_points(self: &List[Defined], fixed: &OrderedMap@std/collections/ordered_map[string, i64], follows: &OrderedMap@std/collections/ordered_map[string, string], wanted: OrderedMap@std/collections/ordered_map[i64, List[i64]])
   -> OrderedMap@std/collections/ordered_map[i64, List[i64]] {
   self.fold(wanted, |wanted, item| match follows.value_of(&item.name) {
-    Some(param) => match fixed.value_of(&param) {
-      Some(number) => wanted.with_entry(number, Cons(head: item.at, tail: match wanted.value_of(&number) {
-        Some(points) => points,
-        None() => []
-      })),
+    Some(param) => match fixed.value_of(param) {
+      Some(number) => {
+        let prev = match wanted.value_of(&number) {
+          Some(points) => points.clone(),
+          None() => []
+        };
+        wanted.with_entry(number, Cons(head: item.at, tail: prev))
+      },
       None() => wanted
     },
     None() => wanted
@@ -205,7 +237,13 @@ pub fn wanted_points(self: &List[Defined], fixed: &OrderedMap@std/collections/or
 
 fn want_by_calls(self: &List[Defined], passed: &OrderedMap@std/collections/ordered_map[string, i64], wanted: OrderedMap@std/collections/ordered_map[i64, List[i64]]) -> OrderedMap@std/collections/ordered_map[i64, List[i64]] {
   self.fold(wanted, |wanted, item| match passed.value_of(&item.name) {
-    Some(number) => wanted.with_entry(number, Cons(head: item.at, tail: wanted.value_of(&number).unwrap_or([]))),
+    Some(number) => {
+      let prev = match wanted.value_of(&number) {
+        Some(points) => points.clone(),
+        None() => []
+      };
+      wanted.with_entry(number, Cons(head: item.at, tail: prev))
+    },
     None() => wanted
   })
 }
@@ -236,20 +274,25 @@ pub fn assign(self: List[Defined], ends: &OrderedMap@std/collections/ordered_map
       if crossed or twice.contains(&head.name) { tail.assign(ends, reads, ahead, &now.actives, now.free, done, twice, hints) }
       else {
         let hint = hints.hint_for(&head.name, &Span(start: head.at, end: end), &done);
-        let taken = match now.actives.takes_over(hint, &Point(at: head.at, arms: head.arms), &reads, ahead, &value_reads) {
-          Some(number) => Some(value: Chosen(number: number, rest: now.free)),
-          None() => now.free.prefer_from(hint, &hints.wanted, &Span(start: head.at, end: end), ahead, &value_reads)
-        };
-        match taken {
-          Some(c) => tail.assign(ends, reads, ahead,
-            &Cons(head: Active(end: end, number: c.number, name: head.name), tail: now.actives), c.rest,
-            Placing(registers: done.registers.with_entry(head.name, c.number), evicted: done.evicted), twice, hints),
-          None() => match now.actives.filter(|a| not now.actives.is_shared(a.number)).latest_ending(end, ahead, &value_reads) {
-            None() => tail.assign(ends, reads, ahead, &now.actives, now.free, done, twice, hints),
-            Some(longest) => tail.assign(ends, reads, ahead,
-              &Cons(head: Active(end: end, number: longest.number, name: head.name), tail: now.actives.without_active(&longest)),
-              now.free, Placing(registers: done.registers.with_entry(head.name, longest.number),
-                evicted: done.evicted.with_entry(longest.name, true)), twice, hints)
+        let place = Point(at: head.at, arms: head.arms);
+        match now.actives.takes_over(hint, &place, reads, &ahead, &value_reads) {
+          Some(number) => tail.assign(ends, reads, ahead,
+            &Cons(head: Active(end: end, number: number, name: head.name.clone()), tail: now.actives), now.free,
+            Placing(registers: done.registers.with_entry(head.name, number), evicted: done.evicted), twice, hints),
+          None() => match now.free.prefer_register(hint, &hints.wanted, &Span(start: head.at, end: end), &ahead, &value_reads) {
+            Some(number) => tail.assign(ends, reads, ahead,
+              &Cons(head: Active(end: end, number: number, name: head.name.clone()), tail: now.actives), now.free.without_register(number),
+              Placing(registers: done.registers.with_entry(head.name, number), evicted: done.evicted), twice, hints),
+            None() => {
+              let evicted = now.actives.filter(|a| not now.actives.is_shared(a.number)).latest_ending(end, &ahead, &value_reads);
+              match evicted {
+                None() => tail.assign(ends, reads, ahead, &now.actives, now.free, done, twice, hints),
+                Some(longest) => tail.assign(ends, reads, ahead,
+                  &Cons(head: Active(end: end, number: longest.number, name: head.name.clone()), tail: now.actives.without_active(&longest)),
+                  now.free, Placing(registers: done.registers.with_entry(head.name, longest.number),
+                    evicted: done.evicted.with_entry(longest.name, true)), twice, hints)
+              }
+            }
           }
         }
       }
@@ -260,7 +303,7 @@ pub fn assign(self: List[Defined], ends: &OrderedMap@std/collections/ordered_map
 pub record Allocation { registers: OrderedMap@std/collections/ordered_map[string, i64], ymm_registers: OrderedMap@std/collections/ordered_map[string, i64], unread: OrderedMap@std/collections/ordered_map[string, bool] }
 
 pub fn unread_of(self: &List[Defined], ends: &OrderedMap@std/collections/ordered_map[string, i64], unread: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  self.fold(unread, |unread, item| if item.made and not ends.contains(&item.name) { unread.with_entry(item.name, true) } else { unread })
+  self.fold(unread, |unread, item| if item.made and not ends.contains(&item.name) { unread.with_entry(item.name.clone(), true) } else { unread })
 }
 
 pub const before_body: i64 = -1
@@ -268,27 +311,37 @@ pub const before_body: i64 = -1
 pub fn allocation_of(self: Term@compiler/ir/tree, shapes: Shapes@compiler/check/checked, own: &string, params: &Vec[string],
   param_ymm: &Vec[bool], ymm_vars: &OrderedMap@std/collections/ordered_map[string, bool]) -> Allocation {
   let start_defs = mixed_param_defs(params, param_ymm);
+  let follows = self.fold_parts[Value@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |s, v| v.pass_params(own, params, s));
+  let passed = self.fold_parts[Value@compiler/ir/tree](PassedIn(gpr: empty_ordered_map@std/collections/ordered_map(), ymm: empty_ordered_map@std/collections/ordered_map()), |s, v| v.pass_to_calls(own, ymm_vars, s));
+  let read_anywhere = self.names_read_in(empty_ordered_map@std/collections/ordered_map());
   let found_live = Live(next: 0, defs: start_defs, ends: empty_ordered_map@std/collections/ordered_map(), reads: empty_ordered_map@std/collections/ordered_map(),
     clobbers: Lost(all: [], partial: []), in_rax: "", arms: [], shapes: shapes, seen: params.names_true@compiler/places(empty_ordered_map@std/collections/ordered_map()),
-    twice: empty_ordered_map@std/collections/ordered_map(), read_anywhere: self.names_read_in(&empty_ordered_map@std/collections/ordered_map())).live_term(self);
+    twice: empty_ordered_map@std/collections/ordered_map(), read_anywhere: read_anywhere).live_term(&self);
+  let unread = found_live.defs.unread_of(&found_live.ends, empty_ordered_map@std/collections/ordered_map());
   let lost_in_order = Lost(all: found_live.clobbers.all.reverse(), partial: found_live.clobbers.partial.reverse());
   let all_defs = found_live.defs.reverse();
   let gpr_defs = all_defs.filter_defs(ymm_vars, false);
   let ymm_defs = all_defs.filter_defs(ymm_vars, true);
   let fixed = mixed_param_hints(params, param_ymm, false, &argument_registers@compiler/places());
   let ymm_fixed = mixed_param_hints(params, param_ymm, true, &ymm_argument_registers@compiler/places());
-  let follows = self.fold_parts[Value@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |s, v| v.pass_params(own, params, s));
-  let passed = self.fold_parts[Value@compiler/ir/tree](PassedIn(gpr: empty_ordered_map@std/collections/ordered_map(), ymm: empty_ordered_map@std/collections/ordered_map()), |s, v| v.pass_to_calls(own, ymm_vars, s));
+  let gpr_wanted = gpr_defs.want_by_calls(&passed.gpr, gpr_defs.wanted_points(&fixed, &follows, empty_ordered_map@std/collections/ordered_map()));
+  let ymm_wanted = if ymm_defs == [] { empty_ordered_map@std/collections/ordered_map() } else {
+    ymm_defs.want_by_calls(&passed.ymm, ymm_defs.wanted_points(&ymm_fixed, &follows, empty_ordered_map@std/collections/ordered_map()))
+  };
+  let ymm_lost = if ymm_defs == [] { Lost(all: [], partial: []) } else {
+    Lost(all: lost_in_order.all.clone(), partial: lost_in_order.partial.ymm_losses())
+  };
+  let gpr_hints = Hinting(fixed: fixed, follows: follows, wanted: gpr_wanted, passed: passed.gpr);
   let gpr_regs = gpr_defs.assign(&found_live.ends, &found_live.reads, lost_in_order,
     &[], value_registers@compiler/places(), Placing(registers: empty_ordered_map@std/collections/ordered_map(), evicted: empty_ordered_map@std/collections/ordered_map()), &found_live.twice,
-    &Hinting(fixed: fixed, follows: follows, wanted: gpr_defs.want_by_calls(&passed.gpr, gpr_defs.wanted_points(&fixed, &follows, empty_ordered_map@std/collections/ordered_map())), passed: passed.gpr));
+    &gpr_hints);
   let ymm_regs = if ymm_defs == [] { empty_ordered_map@std/collections/ordered_map() } else {
-    ymm_defs.assign(&found_live.ends, &found_live.reads, Lost(all: lost_in_order.all, partial: lost_in_order.partial.ymm_losses()),
+    let ymm_hints = Hinting(fixed: ymm_fixed, follows: gpr_hints.follows, wanted: ymm_wanted, passed: passed.ymm);
+    ymm_defs.assign(&found_live.ends, &found_live.reads, ymm_lost,
       &[], ymm_value_registers(), Placing(registers: empty_ordered_map@std/collections/ordered_map(), evicted: empty_ordered_map@std/collections/ordered_map()), &found_live.twice,
-      &Hinting(fixed: ymm_fixed, follows: follows, wanted: ymm_defs.want_by_calls(&passed.ymm, ymm_defs.wanted_points(&ymm_fixed, &follows, empty_ordered_map@std/collections/ordered_map())), passed: passed.ymm))
+      &ymm_hints)
   };
-  Allocation(registers: gpr_regs, ymm_registers: ymm_regs,
-    unread: found_live.defs.unread_of(&found_live.ends, empty_ordered_map@std/collections/ordered_map()))
+  Allocation(registers: gpr_regs, ymm_registers: ymm_regs, unread: unread)
 }
 
 record PassedIn { gpr: OrderedMap@std/collections/ordered_map[string, i64], ymm: OrderedMap@std/collections/ordered_map[string, i64] }
@@ -309,8 +362,8 @@ fn pass_at(self: &Vec[string], registers: &Vec[i64], before: OrderedMap@std/coll
   let mut at = 0;
   for number in registers {
     if at == self.len() { break; }
-    let name = self.at(at);
-    if name != "" and not found.contains(&name) { found = found.with_entry(name, number); }
+    let name = &self.at(at);
+    if name != "" and not found.contains(name) { found = found.with_entry(name.clone(), number); }
     at = at + 1;
   }
   found
@@ -321,7 +374,7 @@ pub fn follow(self: &Vec[Atom@compiler/ir/tree], params: &Vec[string], before: O
   let mut at = 0;
   for param in params {
     match self.at(at).atom_name@compiler/places() {
-      Some(name) => if name != param and not follows.contains(&name) { follows = follows.with_entry(name, param); },
+      Some(name) => if name != param and not follows.contains(name) { follows = follows.with_entry(name.clone(), param.clone()); },
       None() => {}
     }
     at = at + 1;

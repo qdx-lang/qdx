@@ -5,21 +5,24 @@ pub record LoopFacts {
 
 pub fn bound_by(self: LoopFacts, name: string) -> LoopFacts {
   let mut updated = self;
-  updated.seen = updated.seen.with_entry(name, true);
-  updated.twice = if self.seen.contains(&name) { updated.twice.with_entry(name, true) } else { updated.twice };
+  let already = updated.seen.contains(&name);
+  updated.seen = updated.seen.with_entry(name.clone(), true);
+  updated.twice = if already { updated.twice.with_entry(name, true) } else { updated.twice };
   updated
 }
 
 pub fn all_bound_by(self: LoopFacts, names: &Vec[string]) -> LoopFacts {
-  names.fold(self, |facts, name| facts.bound_by(name))
+  names.fold(self, |facts, name| facts.bound_by(name.clone()))
 }
 
-pub fn arith_operands(self: Value@compiler/ir/tree) -> Option[Vec[Atom@compiler/ir/tree]] {
+pub fn arith_operands(self: Value@compiler/ir/tree) -> Option[Vec[Atom@compiler/ir/tree]] { self.arith_operands_ref() }
+
+fn arith_operands_ref(self: &Value@compiler/ir/tree) -> Option[Vec[Atom@compiler/ir/tree]] {
   match self.kind {
-    VBinary(op, _, left, right) => if op == ArithAppend@compiler/check/checked() { None() } else { Some(value: [left, right].to_vec()) },
-    VNeg(_, operand) | VNot(operand) | VCast(_, _, operand) => Some(value: [operand].to_vec()),
+    VBinary(op, _, left, right) => if op == ArithAppend@compiler/check/checked() { None() } else { Some(value: [left.clone(), right.clone()].to_vec()) },
+    VNeg(_, operand) | VNot(operand) | VCast(_, _, operand) => Some(value: [operand.clone()].to_vec()),
     VCompare(_, compared, left, right) => if compared.is_compared_as_word() {
-      Some(value: [left, right].to_vec())
+      Some(value: [left.clone(), right.clone()].to_vec())
     } else { None() },
     VBuiltin(which, _) => if which.is_address_free@compiler/check/checked() { Some(value: empty_vec()) } else { None() },
     VAtom(_) | VShort(..) | VIf(..) | VCall(..) | VCallIndirect(..)
@@ -29,7 +32,7 @@ pub fn arith_operands(self: Value@compiler/ir/tree) -> Option[Vec[Atom@compiler/
 }
 
 trait LoopFactsIn {
-  fn loop_facts_in(self, own: string, facts: LoopFacts) -> LoopFacts {
+  fn loop_facts_in(&self, own: &string, facts: LoopFacts) -> LoopFacts {
     $(fold_fields[Value@compiler/ir/tree](code { self }, code { facts }, fn[F: LoopFactsIn]|found, part| code { $part.loop_facts_in(own, $found) }))
   }
 }
@@ -39,15 +42,15 @@ impl LoopFactsIn for ValueKind@compiler/ir/tree {}
 impl[T: LoopFactsIn] LoopFactsIn for Vec[T] {}
 
 impl LoopFactsIn for Term@compiler/ir/tree {
-  fn loop_facts_in(self: Term@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
+  fn loop_facts_in(self: &Term@compiler/ir/tree, own: &string, facts: LoopFacts) -> LoopFacts {
     let mut found = facts;
     for step in self.steps {
       found = step.value_in().loop_facts_in(own, found);
       match step {
         StLet(name, _, bound) => {
-          found = found.bound_by(name);
-          match bound.arith_operands() {
-            Some(operands) => { found.arith = found.arith.with_entry(name, operands); },
+          found = found.bound_by(name.clone());
+          match bound.arith_operands_ref() {
+            Some(operands) => { found.arith = found.arith.with_entry(name.clone(), operands); },
             None() => {}
           }
         },
@@ -60,16 +63,16 @@ impl LoopFactsIn for Term@compiler/ir/tree {
 }
 
 impl LoopFactsIn for IrArm@compiler/ir/tree {
-  fn loop_facts_in(self: IrArm@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
+  fn loop_facts_in(self: &IrArm@compiler/ir/tree, own: &string, facts: LoopFacts) -> LoopFacts {
     self.body.loop_facts_in(own, facts.all_bound_by(&self.bound_names()))
   }
 }
 
 impl LoopFactsIn for Value@compiler/ir/tree {
-  fn loop_facts_in(self: Value@compiler/ir/tree, own: string, facts: LoopFacts) -> LoopFacts {
+  fn loop_facts_in(self: &Value@compiler/ir/tree, own: &string, facts: LoopFacts) -> LoopFacts {
     match self.kind {
       VCall(name, type_args, args) => if name.instance_label@compiler/source(&type_args) != own { facts } else {
-        let mut updated = facts; updated.self_args = Cons(head: args, tail: updated.self_args); updated
+        let mut updated = facts; updated.self_args = Cons(head: args.clone(), tail: updated.self_args); updated
       },
       VRegion(body, _, _) => { let mut updated = body.loop_facts_in(own, facts); updated.regions = true; updated },
       others => self.kind.loop_facts_in(own, facts)
@@ -100,9 +103,9 @@ pub fn free_params(self: &Vec[string], facts: &LoopFacts, free: &OrderedMap@std/
   -> OrderedMap@std/collections/ordered_map[string, bool] {
   let mut kept: OrderedMap@std/collections/ordered_map[string, bool] = empty_ordered_map@std/collections/ordered_map();
   for index in 0..self.len() {
-    let param = self.at(index);
-    if free.contains(&param) and not facts.twice.contains(&param) and facts.self_args.param_free_at(index, facts, free) {
-      kept = kept.with_entry(param, true);
+    let param = &self.at(index);
+    if free.contains(param) and not facts.twice.contains(param) and facts.self_args.param_free_at(index, facts, free) {
+      kept = kept.with_entry(param.clone(), true);
     }
   }
   kept
@@ -131,13 +134,13 @@ fn with_shape_of(self: &LoopShape, v: &Value@compiler/ir/tree, own: &string) -> 
   }
 }
 
-pub fn loop_regions_of(self: IrFunc@compiler/ir/tree) -> Option[LoopFacts] {
+pub fn loop_regions_of(self: &IrFunc@compiler/ir/tree) -> Option[LoopFacts] {
   let shape = self.body.fold_parts[Value@compiler/ir/tree](LoopShape(has_region: false, calls_itself: false), |s, v| s.with_shape_of(&v, &self.name));
   if not (shape.has_region and shape.calls_itself) { None() } else { self.walk_loop_regions() }
 }
 
-pub fn walk_loop_regions(self: IrFunc@compiler/ir/tree) -> Option[LoopFacts] {
-  let facts = self.body.loop_facts_in(self.name, LoopFacts(regions: false, self_args: [], arith: empty_ordered_map@std/collections/ordered_map(),
+pub fn walk_loop_regions(self: &IrFunc@compiler/ir/tree) -> Option[LoopFacts] {
+  let facts = self.body.loop_facts_in(&self.name, LoopFacts(regions: false, self_args: [], arith: empty_ordered_map@std/collections/ordered_map(),
     seen: self.params.names_true@compiler/places(empty_ordered_map@std/collections/ordered_map()), twice: empty_ordered_map@std/collections/ordered_map()));
   if facts.regions and facts.self_args != [] { Some(value: facts) } else { None() }
 }

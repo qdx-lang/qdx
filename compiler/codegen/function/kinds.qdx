@@ -1,19 +1,19 @@
 const vector_mark: string = "%vector"
 
+#[derive(Clone)]
 record KindsSeen {
-  spelled: OrderedMap@std/collections/ordered_map[string, string], vectors: OrderedMap@std/collections/ordered_map[string, bool],
-  sigs: SimdSigs@compiler/codegen/function/state
+  spelled: OrderedMap@std/collections/ordered_map[string, string], vectors: OrderedMap@std/collections/ordered_map[string, bool]
 }
 
-fn spell_by_kind(name: string, is_vector: bool) -> string {
-  if is_vector and name != ignored_field@compiler/source { name ++ vector_mark } else { name }
+fn spell_by_kind(name: &string, is_vector: bool) -> string {
+  if is_vector and name != ignored_field@compiler/source { name ++ vector_mark } else { name.clone() }
 }
 
 fn binding(self: KindsSeen, name: string, is_vector: bool) -> KindsSeen {
-  let spelling = spell_by_kind(name, is_vector);
+  let spelling = spell_by_kind(&name, is_vector);
   {
     let mut updated = self;
-    updated.spelled = updated.spelled.with_entry(name, spelling);
+    updated.spelled = updated.spelled.with_entry(name, spelling.clone());
     updated.vectors = if is_vector { updated.vectors.with_entry(spelling, true) } else { updated.vectors };
     updated
   }
@@ -23,7 +23,7 @@ fn binding_params(self: KindsSeen, params: &Vec[string], flags: &Vec[bool]) -> K
   let mut seen = self;
   let mut at = 0;
   for param in params {
-    seen = seen.binding(param, flags.at(at));
+    seen = seen.binding(param.clone(), flags.at(at));
     at = at + 1;
   }
   seen
@@ -32,8 +32,8 @@ fn binding_params(self: KindsSeen, params: &Vec[string], flags: &Vec[bool]) -> K
 fn vector_flags(self: &IrCase@compiler/ir/tree) -> Vec[bool] { self.places.map(|p| p.stored.is_vector()) }
 
 trait KindsApart {
-  fn kinds_apart(self, seen: KindsSeen) -> self {
-    $(map_fields[Atom@compiler/ir/tree](code { self }, fn[F: KindsApart]|part| code { $part.kinds_apart(seen) }))
+  fn kinds_apart(self, seen: &KindsSeen, sigs: &SimdSigs@compiler/codegen/function/state) -> self {
+    $(map_fields[Atom@compiler/ir/tree](code { self }, fn[F: KindsApart]|part| code { $part.kinds_apart(seen, sigs) }))
   }
 }
 
@@ -48,54 +48,64 @@ impl[T: KindsApart] KindsApart for Vec[T] {}
 impl[T: KindsApart] KindsApart for Box[T] {}
 
 impl KindsApart for Atom@compiler/ir/tree {
-  fn kinds_apart(self: Atom@compiler/ir/tree, seen: KindsSeen) -> Atom@compiler/ir/tree { self.rename_atom(&seen.spelled) }
+  fn kinds_apart(self: Atom@compiler/ir/tree, seen: &KindsSeen, _sigs: &SimdSigs@compiler/codegen/function/state) -> Atom@compiler/ir/tree { self.rename_atom(&seen.spelled) }
 }
 
 impl KindsApart for IrArm@compiler/ir/tree {
-  fn kinds_apart(self: IrArm@compiler/ir/tree, seen: KindsSeen) -> IrArm@compiler/ir/tree {
-    let bound = self.cases.fold(seen, |acc, c| acc.binding_params(&c.binders, &c.vector_flags()));
-    IrArm@compiler/ir/tree(cases: self.cases.map(|c| { let mut updated = c; updated.binders = updated.binders.spell_params(&updated.vector_flags()); updated }), body: self.body.kinds_apart(bound))
+  fn kinds_apart(self: IrArm@compiler/ir/tree, seen: &KindsSeen, sigs: &SimdSigs@compiler/codegen/function/state) -> IrArm@compiler/ir/tree {
+    let bound = self.cases.fold(seen.clone(), |acc, c| acc.binding_params(&c.binders, &c.vector_flags()));
+    let mut cases: Vec[IrCase@compiler/ir/tree] = vec_with_capacity(self.cases.len());
+    for c in self.cases.into_iter() {
+      let mut updated = c;
+      updated.binders = updated.binders.spell_params(&updated.vector_flags());
+      cases = cases.push(updated);
+    }
+    IrArm@compiler/ir/tree(cases: cases, body: self.body.kinds_apart(&bound, sigs))
   }
 }
 
 impl KindsApart for Term@compiler/ir/tree {
-  fn kinds_apart(self: Term@compiler/ir/tree, seen: KindsSeen) -> Term@compiler/ir/tree {
-    let mut known = seen;
+  fn kinds_apart(self: Term@compiler/ir/tree, seen: &KindsSeen, sigs: &SimdSigs@compiler/codegen/function/state) -> Term@compiler/ir/tree {
+    let mut known = seen.clone();
     let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
-    for step in self.steps {
-      let value = step.value_in().kinds_apart(known);
+    for step in self.steps.into_iter() {
       match step {
-        StLet(name, made, _) => {
-          let is_vector = value.is_vector_value(&known.sigs.ret_ymm, known.vectors);
-          steps = steps.push(StLet@compiler/ir/tree(name: spell_by_kind(name, is_vector), made: made, value: value));
+        StLet(name, made, raw_value) => {
+          let value = raw_value.kinds_apart(&known, sigs);
+          let is_vector = value.is_vector_value(&sigs.ret_ymm, known.vectors.clone());
+          steps = steps.push(StLet@compiler/ir/tree(name: spell_by_kind(&name, is_vector), made: made, value: value));
           known = known.binding(name, is_vector);
         },
-        StRun(_) => { steps = steps.push(StRun@compiler/ir/tree(value: value)); },
-        StFields(names, vectors, _) => {
-          steps = steps.push(StFields@compiler/ir/tree(names: names.spell_params(&vectors), vectors: vectors, value: value));
+        StRun(raw_value) => {
+          let value = raw_value.kinds_apart(&known, sigs);
+          steps = steps.push(StRun@compiler/ir/tree(value: value));
+        },
+        StFields(names, vectors, raw_value) => {
+          let value = raw_value.kinds_apart(&known, sigs);
+          let spelled_names = names.spell_params(&vectors);
           known = known.binding_params(&names, &vectors);
+          steps = steps.push(StFields@compiler/ir/tree(names: spelled_names, vectors: vectors, value: value));
         }
       }
     }
-    Term@compiler/ir/tree(steps: steps, result: self.result.kinds_apart(known))
+    Term@compiler/ir/tree(steps: steps, result: self.result.kinds_apart(&known, sigs))
   }
 }
 
-pub fn with_kinds_apart(self: IrFunc@compiler/ir/tree, sigs: SimdSigs@compiler/codegen/function/state) -> IrFunc@compiler/ir/tree {
-  if not self.touches_vectors(&sigs) { self }
+pub fn with_kinds_apart(self: IrFunc@compiler/ir/tree, sigs: &SimdSigs@compiler/codegen/function/state) -> IrFunc@compiler/ir/tree {
+  if not self.touches_vectors(sigs) { self }
   else {
-    let none = KindsSeen(spelled: empty_ordered_map@std/collections/ordered_map(), vectors: empty_ordered_map@std/collections/ordered_map(), sigs: sigs);
-    {
-      let mut updated = self;
-      updated.params = updated.params.spell_params(&updated.param_ymm);
-      updated.body = updated.body.kinds_apart(none.binding_params(&self.params, &updated.param_ymm));
-      updated
-    }
+    let none = KindsSeen(spelled: empty_ordered_map@std/collections/ordered_map(), vectors: empty_ordered_map@std/collections/ordered_map());
+    let seen = none.binding_params(&self.params, &self.param_ymm);
+    let mut updated = self;
+    updated.params = updated.params.spell_params(&updated.param_ymm);
+    updated.body = updated.body.kinds_apart(&seen, sigs);
+    updated
   }
 }
 
 fn spell_params(self: &Vec[string], flags: &Vec[bool]) -> Vec[string] {
   let mut spelled: Vec[string] = vec_with_capacity(self.len());
-  for at in 0..self.len() { spelled = spelled.push(spell_by_kind(self.at(at), flags.at(at))); }
+  for at in 0..self.len() { spelled = spelled.push(spell_by_kind(&self.at(at), flags.at(at))); }
   spelled
 }

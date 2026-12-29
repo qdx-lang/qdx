@@ -1,13 +1,16 @@
-#[derive(Equal)]
+#[derive(Clone, Equal)]
 pub record Defined { name: string, at: i64, made: bool, arms: List[ArmMark] }
 
-#[derive(Equal)]
+#[derive(Copy, Clone, Equal)]
 pub record ArmMark { switch: i64, arm: i64 }
 
+#[derive(Clone)]
 pub record Point { at: i64, arms: List[ArmMark] }
 
+#[derive(Clone)]
 pub record PartialLoss { at: Point, registers: Vec[i64], ymm_registers: Vec[i64], after_reads: bool }
 
+#[derive(Clone)]
 pub record Lost { all: List[Point], partial: List[PartialLoss] }
 
 pub fn allocation_clobbers() -> Vec[i64] { [register_rax@compiler/x86, register_rcx@compiler/x86, register_rsi@compiler/x86, register_rdi@compiler/x86, register_r11@compiler/x86].to_vec() }
@@ -18,12 +21,13 @@ pub fn partly_lost_at(self: Live, registers: Vec[i64], after_reads: bool, at: i6
 
 pub fn both_partly_lost_at(self: Live, registers: Vec[i64], ymm_registers: Vec[i64], after_reads: bool, at: i64) -> Live {
   if registers.is_empty() and ymm_registers.is_empty() { self } else {
-    self.with_clobbers({
-      let mut updated = self.clobbers;
-      updated.partial = Cons(head: PartialLoss(at: Point(at: at, arms: self.arms), registers: registers, ymm_registers: ymm_registers, after_reads: after_reads),
-        tail: updated.partial);
-      updated
-    })
+    let mut updated = self;
+    let arms = updated.arms.clone();
+    let mut clobbers = updated.clobbers;
+    clobbers.partial = Cons(head: PartialLoss(at: Point(at: at, arms: arms), registers: registers, ymm_registers: ymm_registers, after_reads: after_reads),
+      tail: clobbers.partial);
+    updated.clobbers = clobbers;
+    updated
   }
 }
 
@@ -83,20 +87,22 @@ pub fn divides(self: ArithOp@compiler/check/checked) -> bool { self == ArithDiv@
 
 pub fn defining(self: Live, name: string, made: bool, at: i64) -> Live {
   let again = self.seen.contains(&name);
-  {
-    let mut updated = self;
-    updated.next = at + 1;
-    updated.defs = Cons(head: Defined(name: name, at: at, made: made, arms: updated.arms), tail: updated.defs);
-    updated.in_rax = "";
-    updated.seen = if again { updated.seen } else { updated.seen.with_entry(name, true) };
-    updated.twice = if again { updated.twice.with_entry(name, true) } else { updated.twice };
-    updated
+  let mut updated = self;
+  let arms = updated.arms.clone();
+  updated.next = at + 1;
+  updated.defs = Cons(head: Defined(name: name.clone(), at: at, made: made, arms: arms), tail: updated.defs);
+  updated.in_rax = "";
+  if again {
+    updated.twice = updated.twice.with_entry(name, true);
+  } else {
+    updated.seen = updated.seen.with_entry(name, true);
   }
+  updated
 }
 
 pub fn reads_of(self: &OrderedMap@std/collections/ordered_map[string, List[Point]], name: &string) -> List[Point] {
-  match self.value_of(&name) {
-    Some(points) => points,
+  match self.value_of(name) {
+    Some(points) => points.clone(),
     None() => []
   }
 }
@@ -105,8 +111,10 @@ pub fn use_at(self: Live, a: &Atom@compiler/ir/tree, at: i64) -> Live {
   match a.atom_name@compiler/places() {
     Some(name) => if name == self.in_rax { self } else {
       let mut updated = self;
-      updated.ends = updated.ends.with_entry(name, at);
-      updated.reads = updated.reads.with_entry(name, Cons(head: Point(at: at, arms: updated.arms), tail: updated.reads.reads_of(&name)));
+      let arms = updated.arms.clone();
+      let prev_reads = updated.reads.reads_of(name);
+      updated.ends = updated.ends.with_entry(name.clone(), at);
+      updated.reads = updated.reads.with_entry(name.clone(), Cons(head: Point(at: at, arms: arms), tail: prev_reads));
       updated
     },
     None() => self
@@ -130,7 +138,12 @@ pub fn use_all_at(self: Live, atoms: &Vec[Atom@compiler/ir/tree], at: i64) -> Li
 }
 
 pub fn clobber_at(self: Live, at: i64) -> Live {
-  self.with_clobbers({ let mut updated = self.clobbers; updated.all = Cons(head: Point(at: at, arms: self.arms), tail: updated.all); updated })
+  let mut updated = self;
+  let arms = updated.arms.clone();
+  let mut clobbers = updated.clobbers;
+  clobbers.all = Cons(head: Point(at: at, arms: arms), tail: clobbers.all);
+  updated.clobbers = clobbers;
+  updated
 }
 
 pub fn advance(self: Live) -> Live {
@@ -193,78 +206,95 @@ pub fn needs_rdx(self: &MachineOp@compiler/check/builtins) -> bool {
 }
 
 pub fn define_names(self: Live, names: &Vec[string]) -> Live {
-  names.fold(self, |live, name| live.defining(name, true, live.next))
+  names.fold(self, |live, name| {
+    let next = live.next;
+    live.defining(name.clone(), true, next)
+  })
 }
 
 pub fn live_arms(self: Live, arms: &Vec[IrArm@compiler/ir/tree], outer: List[ArmMark], switch: i64) -> Live {
   let mut live = self;
-  for index in 0..arms.len() {
-    let arm = arms.at(index);
-    live = live.in_arm(outer, switch, index).define_names(&arm.bound_names()).live_term(arm.body);
+  let mut index = 0;
+  for arm in arms {
+    live = live.in_arm(outer.clone(), switch, index).define_names(&arm.bound_names()).live_term(&arm.body);
+    index = index + 1;
   }
   live.within(outer)
 }
 
+fn live_cond_value(self: Live, p: &Pending@compiler/codegen/function/operators, cond: &Atom@compiler/ir/tree, v: &Value@compiler/ir/tree, at: i64) -> Live {
+  match v.kind {
+    VCompare(_, kind, left, right) => {
+      let uses_rcx = self.combined_uses_rcx(false, &left, &right);
+      let read = self.use_at(&left, at).use_at(&right, at);
+      if kind.is_held_as_bytes() { read.partly_lost_at(text_order_clobbers(), false, at) }
+      else { read.scratch_at(uses_rcx, false, at) }
+    },
+    VShort(_, left, right) => self.live_condition(p, &left, at).live_term(&right),
+    VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VBinary(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..)
+      | VSwitch(..) => self.use_at(cond, at)
+  }
+}
+
 pub fn live_condition(self: Live, p: &Pending@compiler/codegen/function/operators, cond: &Atom@compiler/ir/tree, at: i64) -> Live {
-  let named: Option[Value@compiler/ir/tree] = match cond.atom_name@compiler/places() {
-    None() => None(),
-    Some(name) => match p.compares.value_of(&name) {
-      Some(v) => Some(value: v),
-      None() => p.shorts.value_of(&name)
-    }
-  };
-  match named {
+  match cond.atom_name@compiler/places() {
     None() => self.use_at(cond, at),
-    Some(v) => match v.kind {
-      VCompare(_, kind, left, right) => {
-        let read = self.use_at(&left, at).use_at(&right, at);
-        if kind.is_held_as_bytes() { read.partly_lost_at(text_order_clobbers(), false, at) }
-        else { read.scratch_at(self.combined_uses_rcx(false, &left, &right), false, at) }
-      },
-      VShort(_, left, right) => self.live_condition(p, &left, at).live_term(right),
-      VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VBinary(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-        | VMake(..) | VBlock(_) | VGet(..) | VRegion(..)
-        | VSwitch(..) => self.use_at(cond, at)
+    Some(name) => match p.compares.value_of(&name) {
+      Some(v) => self.live_cond_value(p, cond, &v, at),
+      None() => match p.shorts.value_of(&name) {
+        Some(v) => self.live_cond_value(p, cond, &v, at),
+        None() => self.use_at(cond, at)
+      }
     }
   }
 }
 
-pub fn live_value(self: Live, p: &Pending@compiler/codegen/function/operators, v: Value@compiler/ir/tree) -> Live {
+pub fn live_value(self: Live, p: &Pending@compiler/codegen/function/operators, v: &Value@compiler/ir/tree) -> Live {
   let at = self.next;
   let s = self.advance();
   match v.kind {
     VAtom(a) => s.use_at(&a, at),
     VBinary(op, kind, left, right) => if op == ArithAppend@compiler/check/checked() {
-      s.use_all_at(&p.push_pieces_of(right, p.push_pieces_of(left, empty_vec())), at).partly_lost_at(allocation_clobbers(), true, at)
+      s.use_all_at(&p.push_pieces_of(right.clone(), p.push_pieces_of(left.clone(), empty_vec())), at).partly_lost_at(allocation_clobbers(), true, at)
     } else {
       let masked_sum: Option[Value@compiler/ir/tree] = if p.widths.sums.is_empty() { None() } else {
-        match v.mask_operand@compiler/codegen/function/operators() {
+        match v.clone().mask_operand@compiler/codegen/function/operators() {
           Some(operand) => p.sum_of(&operand),
           None() => None()
         }
       };
       match masked_sum {
         Some(sum) => match sum.kind {
-          VBinary(inner, inner_kind, a, b) => s.use_at(&p.and_operand(a), at).use_at(&p.and_operand(b), at)
-            .scratch_at(s.binary_uses_rcx(p, inner, inner_kind, &a, &b), false, at),
+          VBinary(inner, inner_kind, a, b) => {
+            let uses_rcx = s.binary_uses_rcx(p, inner, inner_kind, &a, &b);
+            s.use_at(&p.and_operand(a), at).use_at(&p.and_operand(b), at)
+              .scratch_at(uses_rcx, false, at)
+          },
           VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..)
             | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
             | VMake(..) | VBlock(_) | VGet(..)
             | VRegion(..) | VSwitch(..) => panic("a deferred sum is not an operation")
         },
-        None() => s.use_at(&p.add_operand(left), at).use_at(&p.add_operand(right), at)
-          .scratch_at(s.binary_uses_rcx(p, op, kind, &left, &right), op.divides(), at)
+        None() => {
+          let uses_rcx = s.binary_uses_rcx(p, op, kind, &left, &right);
+          s.use_at(&p.add_operand(left.clone()), at).use_at(&p.add_operand(right.clone()), at)
+            .scratch_at(uses_rcx, op.divides(), at)
+        }
       }
     },
-    VShort(_, left, right) => s.live_condition(&p, &left, at).live_term(right),
+    VShort(_, left, right) => s.live_condition(p, &left, at).live_term(&right),
     VCompare(_, compared, left, right) => {
+      let uses_rcx = s.combined_uses_rcx(false, &left, &right);
       let read = s.use_at(&left, at).use_at(&right, at);
       if compared.is_held_as_bytes() { read.partly_lost_at(text_order_clobbers(), false, at) }
-      else { read.scratch_at(s.combined_uses_rcx(false, &left, &right), false, at) }
+      else { read.scratch_at(uses_rcx, false, at) }
     },
-    VIf(cond, then_term, else_term) =>
-      s.live_condition(&p, &cond, at).in_arm(s.arms, at, 0).live_term(then_term).in_arm(s.arms, at, 1).live_term(else_term)
-        .within(s.arms),
+    VIf(cond, then_term, else_term) => {
+      let outer = s.arms.clone();
+      s.live_condition(p, &cond, at).in_arm(outer.clone(), at, 0).live_term(&then_term).in_arm(outer.clone(), at, 1).live_term(&else_term)
+        .within(outer)
+    },
     VCall(_, _, args) => s.use_all_at(&args, at).clobber_at(at),
     VCallIndirect(callee, args, _, _) => s.use_at(&callee, at).use_all_at(&args, at).clobber_at(at),
     VBuiltin(which, args) => if which.keeps_registers() {
@@ -278,42 +308,55 @@ pub fn live_value(self: Live, p: &Pending@compiler/codegen/function/operators, v
       }
       else if fields.is_empty() and not form.is_case() { s }
       else { s.use_all_at(&fields.place_atoms@compiler/places(), at).partly_lost_at(allocation_clobbers(), true, at) },
-    VBlock(body) => s.live_term(body),
+    VBlock(body) => s.live_term(&body),
     VGet(target, _, _) => s.use_at(&target, at),
     VRegion(body, _, _) => {
-      let inside = s.live_term(body);
-      inside.clobber_at(inside.next).advance()
+      let inside = s.live_term(&body);
+      let next = inside.next;
+      inside.clobber_at(next).advance()
     },
-    VSwitch(scrutinee, arms) => s.use_at(&scrutinee, at)
-      .scratch_at(arms.match_takes_rcx@compiler/codegen/function/operators(), false, at).live_arms(&arms, s.arms, at),
+    VSwitch(scrutinee, arms) => {
+      let outer = s.arms.clone();
+      s.use_at(&scrutinee, at)
+        .scratch_at(arms.match_takes_rcx@compiler/codegen/function/operators(), false, at).live_arms(&arms, outer, at)
+    },
     VNeg(_, operand) | VNot(operand) | VCast(_, _, operand) => s.use_at(&operand, at)
   }
 }
 
-pub fn live_term(self: Live, t: Term@compiler/ir/tree) -> Live {
+pub fn live_term(self: Live, t: &Term@compiler/ir/tree) -> Live {
   let mut live = self;
   let mut p = t.note_term@compiler/codegen/function/operators();
   for i in 0..t.steps.len() {
     match t.steps.at(i) {
-      StLet(name, made, bound) => match p.defer(name, made, bound) {
-        Some(waiting) => { p = waiting; },
-        None() => {
+      StLet(name, made, bound) =>
+        if can_defer_step(&p, &name, made, &bound) {
+          p = match p.defer(name.clone(), made, bound.clone()) {
+            Some(waiting) => waiting,
+            None() => panic("can_defer_step disagreed with defer")
+          };
+        } else {
           let is_unread = made and not live.read_anywhere.contains(&name);
           let can_go = made and bound.goes_unnoticed();
-          if is_unread and can_go { live = live.defining(name, true, live.next); }
-          else {
-            live = live.live_value(&p, bound);
-            live = if made and not is_unread and live.shapes.read_next(p, &name, &t, i + 1) { live.holding(name) } else { live.defining(name, can_go, live.next) };
+          if is_unread and can_go {
+            let next = live.next;
+            live = live.defining(name.clone(), true, next);
+          } else {
+            live = live.live_value(&p, &bound);
+            let next = live.next;
+            let held = made and not is_unread and live.shapes.read_next_ref(&p, &name, t, i + 1);
+            live = if held { live.holding(name.clone()) } else { live.defining(name.clone(), can_go, next) };
           }
-        }
-      },
-      StRun(ran) => { live = live.live_value(&p, ran).holding(""); },
+        },
+      StRun(ran) => { live = live.live_value(&p, &ran).holding(""); },
       StFields(names, vectors, bound) => {
-        let after = live.live_value(&p, bound).holding("");
+        let after = live.live_value(&p, &bound).holding("");
         let lost = match bound.kind {
-          VIf(..) | VSwitch(..) | VBlock(_) =>
+          VIf(..) | VSwitch(..) | VBlock(_) => {
+            let next = after.next;
             after.both_partly_lost_at(return_registers@compiler/places().first_registers@compiler/places(vectors.filter(|is_vector| not is_vector).len()),
-              ymm_return_registers@compiler/places().first_registers@compiler/places(vectors.filter(|is_vector| is_vector).len()), true, after.next).advance(),
+              ymm_return_registers@compiler/places().first_registers@compiler/places(vectors.filter(|is_vector| is_vector).len()), true, next).advance()
+          },
           VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VBinary(..) | VShort(..)
             | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
             | VMake(..) | VGet(..) | VRegion(..) => after
@@ -322,5 +365,5 @@ pub fn live_term(self: Live, t: Term@compiler/ir/tree) -> Live {
       }
     }
   }
-  live.live_value(&p, t.result)
+  live.live_value(&p, &t.result)
 }
