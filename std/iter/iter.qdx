@@ -1,0 +1,350 @@
+pub trait Iterator[out Item] {
+  fn next(self: &mut self) -> Option[Item]
+
+  fn size_hint(self: &self) -> (i64, Option[i64]) { (0, None()) }
+
+  fn fold[S, F: fn(S, Item) -> S](self, start: S, step: F) -> S {
+    let mut it = self;
+    let mut acc = start;
+    while true {
+      match it.next() {
+        Some(item) => { acc = step(acc, item); },
+        None() => { break; }
+      }
+    }
+    acc
+  }
+
+  fn try_fold[S, R: Try[S, Res], Res, F: fn(S, Item) -> R](self, start: S, step: F) -> R {
+    let mut it = self;
+    let mut state: ControlFlow[Res, S] = Continue(value: start);
+    while true {
+      match state {
+        Break(res) => { state = Break(value: res); break; },
+        Continue(acc) => match it.next() {
+          Some(item) => { state = step(acc, item).branch(); },
+          None() => { state = Continue(value: acc); break; }
+        }
+      }
+    }
+    match state {
+      Continue(acc) => from_output(acc),
+      Break(res) => from_residual(res)
+    }
+  }
+
+  fn map[U, F: fn(Item) -> U](self, f: F) -> MapIter[self, F] { MapIter(from: self, f: f) }
+
+  fn filter[P: fn(&Item) -> bool](self, keep: P) -> FilterIter[self, P] { FilterIter(from: self, keep: keep) }
+
+  fn filter_map[U, F: fn(Item) -> Option[U]](self, f: F) -> FilterMapIter[self, F] { FilterMapIter(from: self, f: f) }
+
+  fn flat_map[J: Iterator[U], U, F: fn(Item) -> J](self, f: F) -> FlatMapIter[self, F, J] { FlatMapIter(from: self, f: f, current: None()) }
+
+  fn take(self, n: i64) -> TakeIter[self] { TakeIter(from: self, left: if n < 0 { 0 } else { n }) }
+
+  fn skip(self, n: i64) -> SkipIter[self] { SkipIter(from: self, left: if n < 0 { 0 } else { n }) }
+
+  fn take_while[P: fn(&Item) -> bool](self, keep: P) -> TakeWhileIter[self, P] { TakeWhileIter(from: self, keep: keep, done: false) }
+
+  fn skip_while[P: fn(&Item) -> bool](self, drop: P) -> SkipWhileIter[self, P] { SkipWhileIter(from: self, drop: drop, skipping: true) }
+
+  fn step_by(self, step: i64) -> StepByIter[self] {
+    if step <= 0 { panic("step_by: step must be positive") };
+    StepByIter(from: self, step: step - 1, first: true)
+  }
+
+  fn map_while[U, F: fn(Item) -> Option[U]](self, f: F) -> MapWhileIter[self, F] { MapWhileIter(from: self, f: f, done: false) }
+
+  fn enumerate(self) -> EnumerateIter[self] { EnumerateIter(from: self, index: 0) }
+
+  fn zip[B: Iterator[U], U](self, other: B) -> ZipIter[self, B] { ZipIter(first: self, second: other) }
+
+  fn chain[B: Iterator[Item]](self, other: B) -> ChainIter[self, B] { ChainIter(first: Some(value: self), second: other) }
+
+  fn inspect[F: fn(&Item) -> ()](self, f: F) -> InspectIter[self, F] { InspectIter(from: self, f: f) }
+
+  fn fuse(self) -> FuseIter[self] { FuseIter(from: self, done: false) }
+
+  fn peekable(self) -> PeekableIter[self, Item] { PeekableIter(from: self, peeked: None()) }
+
+  fn scan[S, U, F: fn(&mut S, Item) -> Option[U]](self, state: S, f: F) -> ScanIter[self, S, F] { ScanIter(from: self, state: state, f: f) }
+
+  fn any[P: fn(Item) -> bool](self, holds: P) -> bool {
+    match self.try_fold((), |_, item| if holds(item) { Break(value: true) } else { Continue(value: ()) }) {
+      Break(found) => found,
+      Continue(_) => false
+    }
+  }
+
+  fn all[P: fn(Item) -> bool](self, holds: P) -> bool {
+    match self.try_fold((), |_, item| if holds(item) { Continue(value: ()) } else { Break(value: false) }) {
+      Break(ok) => ok,
+      Continue(_) => true
+    }
+  }
+
+  fn find[P: fn(&Item) -> bool](self, holds: P) -> Option[Item] {
+    match self.try_fold((), |_, item| if holds(&item) { Break(value: item) } else { Continue(value: ()) }) {
+      Break(found) => Some(value: found),
+      Continue(_) => None()
+    }
+  }
+
+  fn find_map[U, F: fn(Item) -> Option[U]](self, f: F) -> Option[U] {
+    match self.try_fold((), |_, item| match f(item) {
+      Some(found) => Break(value: found),
+      None() => Continue(value: ())
+    }) {
+      Break(found) => Some(value: found),
+      Continue(_) => None()
+    }
+  }
+
+  fn position[P: fn(Item) -> bool](self, holds: P) -> Option[i64] {
+    match self.try_fold(0, |idx, item| if holds(item) { Break(value: idx) } else { Continue(value: idx + 1) }) {
+      Break(idx) => Some(value: idx),
+      Continue(_) => None()
+    }
+  }
+
+  fn nth(self: &mut self, n: i64) -> Option[Item] {
+    if n < 0 { None() }
+    else {
+      let mut left = n;
+      while left > 0 {
+        match self.next() {
+          Some(_) => { left = left - 1; },
+          None() => { left = -1; break; }
+        }
+      }
+      if left < 0 { None() } else { self.next() }
+    }
+  }
+
+  fn count(self) -> i64 { self.fold(0, |n, _| n + 1) }
+
+  fn last(self) -> Option[Item] { self.fold(None(), |_, item| Some(value: item)) }
+
+  fn reduce[F: fn(Item, Item) -> Item](self, step: F) -> Option[Item] {
+    let mut it = self;
+    match it.next() {
+      None() => None(),
+      Some(first) => Some(value: it.fold(first, step))
+    }
+  }
+
+  fn try_for_each[R: Try[(), Res], Res, F: fn(Item) -> R](self, f: F) -> R {
+    self.try_fold((), |_, item| f(item))
+  }
+
+  fn for_each[F: fn(Item) -> ()](self, f: F) -> () { self.fold((), |_, item| f(item)) }
+
+  fn min_by[K: Order, F: fn(&Item) -> K](self, key: F) -> Option[Item] {
+    let mut it = self;
+    match it.next() {
+      None() => None(),
+      Some(first) => {
+        let first_key = key(&first);
+        Some(value: it.fold((first, first_key), |best, item| {
+          let k = key(&item);
+          if k < best.1 { (item, k) } else { best }
+        }).0)
+      }
+    }
+  }
+
+  fn max_by[K: Order, F: fn(&Item) -> K](self, key: F) -> Option[Item] {
+    let mut it = self;
+    match it.next() {
+      None() => None(),
+      Some(first) => {
+        let first_key = key(&first);
+        Some(value: it.fold((first, first_key), |best, item| {
+          let k = key(&item);
+          if k > best.1 { (item, k) } else { best }
+        }).0)
+      }
+    }
+  }
+}
+
+pub trait DoubleEndedIterator[out Item]: Iterator[Item] {
+  fn next_back(self: &mut self) -> Option[Item]
+
+  fn rev(self) -> RevIter[self] { RevIter(from: self) }
+}
+
+pub record RevIter[I] { from: I }
+
+impl[I: DoubleEndedIterator[T], T] Iterator[T] for RevIter[I] {
+  fn next(self: &mut RevIter[I]) -> Option[T] { self.from.next_back() }
+
+  fn size_hint(self: &RevIter[I]) -> (i64, Option[i64]) { self.from.size_hint() }
+}
+
+impl[I: DoubleEndedIterator[T], T] DoubleEndedIterator[T] for RevIter[I] {
+  fn next_back(self: &mut RevIter[I]) -> Option[T] { self.from.next() }
+}
+
+pub record EmptyIter[T] { dummy: i64 }
+
+pub fn empty[T]() -> EmptyIter[T] { EmptyIter(dummy: 0) }
+
+impl[T] Iterator[T] for EmptyIter[T] {
+  fn next(self: &mut EmptyIter[T]) -> Option[T] { None() }
+
+  fn size_hint(self: &EmptyIter[T]) -> (i64, Option[i64]) { (0, Some(value: 0)) }
+
+  fn fold[S, F: fn(S, T) -> S](self: EmptyIter[T], start: S, _step: F) -> S { start }
+
+  fn try_fold[S, R: Try[S, Res], Res, F: fn(S, T) -> R](self: EmptyIter[T], start: S, _step: F) -> R { from_output(start) }
+}
+
+impl[T] DoubleEndedIterator[T] for EmptyIter[T] {
+  fn next_back(self: &mut EmptyIter[T]) -> Option[T] { None() }
+}
+
+pub record OnceIter[T] { item: Option[T] }
+
+pub fn once[T](value: T) -> OnceIter[T] { OnceIter(item: Some(value: value)) }
+
+impl[T] Iterator[T] for OnceIter[T] {
+  fn next(self: &mut OnceIter[T]) -> Option[T] {
+    let out = self.item;
+    self.item = None();
+    out
+  }
+
+  fn size_hint(self: &OnceIter[T]) -> (i64, Option[i64]) {
+    let n = match self.item { Some(_) => 1, None() => 0 };
+    (n, Some(value: n))
+  }
+
+  fn fold[S, F: fn(S, T) -> S](self: OnceIter[T], start: S, step: F) -> S {
+    match self.item {
+      Some(item) => step(start, item),
+      None() => start
+    }
+  }
+
+  fn try_fold[S, R: Try[S, Res], Res, F: fn(S, T) -> R](self: OnceIter[T], start: S, step: F) -> R {
+    match self.item {
+      Some(item) => step(start, item),
+      None() => from_output(start)
+    }
+  }
+}
+
+impl[T] DoubleEndedIterator[T] for OnceIter[T] {
+  fn next_back(self: &mut OnceIter[T]) -> Option[T] { self.next() }
+}
+
+#[derive(Clone)]
+pub record RepeatIter[T] { value: T }
+
+pub fn repeat[T: Clone](value: T) -> RepeatIter[T] { RepeatIter(value: value) }
+
+impl[T: Clone] Iterator[T] for RepeatIter[T] {
+  fn next(self: &mut RepeatIter[T]) -> Option[T] { Some(value: self.value.clone()) }
+}
+
+#[derive(Clone)]
+pub record RepeatNIter[T] { value: T, left: i64 }
+
+pub fn repeat_n[T: Clone](value: T, count: i64) -> RepeatNIter[T] { RepeatNIter(value: value, left: if count < 0 { 0 } else { count }) }
+
+impl[T: Clone] Iterator[T] for RepeatNIter[T] {
+  fn next(self: &mut RepeatNIter[T]) -> Option[T] {
+    if self.left <= 0 { None() } else {
+      self.left = self.left - 1;
+      Some(value: self.value.clone())
+    }
+  }
+
+  fn size_hint(self: &RepeatNIter[T]) -> (i64, Option[i64]) { (self.left, Some(value: self.left)) }
+
+  fn fold[S, F: fn(S, T) -> S](self: RepeatNIter[T], start: S, step: F) -> S {
+    let mut acc = start;
+    let mut left = self.left;
+    while left > 0 {
+      acc = step(acc, self.value.clone());
+      left = left - 1;
+    }
+    acc
+  }
+
+  fn try_fold[S, R: Try[S, Res], Res, F: fn(S, T) -> R](self: RepeatNIter[T], start: S, step: F) -> R {
+    let mut state: ControlFlow[Res, S] = Continue(value: start);
+    let mut left = self.left;
+    while left > 0 {
+      match state {
+        Break(res) => { state = Break(value: res); break; },
+        Continue(acc) => { state = step(acc, self.value.clone()).branch(); left = left - 1; }
+      }
+    }
+    match state {
+      Continue(acc) => from_output(acc),
+      Break(res) => from_residual(res)
+    }
+  }
+}
+
+impl[T: Clone] DoubleEndedIterator[T] for RepeatNIter[T] {
+  fn next_back(self: &mut RepeatNIter[T]) -> Option[T] { self.next() }
+}
+
+#[derive(Clone)]
+pub record RangeIter { start: i64, end: i64 }
+
+pub fn range(start: i64, end: i64) -> RangeIter { RangeIter(start: start, end: if end < start { start } else { end }) }
+
+impl Iterator[i64] for RangeIter {
+  fn next(self: &mut RangeIter) -> Option[i64] {
+    if self.start >= self.end { None() } else {
+      let n = self.start;
+      self.start = n + 1;
+      Some(value: n)
+    }
+  }
+
+  fn size_hint(self: &RangeIter) -> (i64, Option[i64]) {
+    let n = if self.end > self.start { self.end - self.start } else { 0 };
+    (n, Some(value: n))
+  }
+
+  fn fold[S, F: fn(S, i64) -> S](self: RangeIter, start: S, step: F) -> S {
+    let mut acc = start;
+    let mut i = self.start;
+    while i < self.end {
+      acc = step(acc, i);
+      i = i + 1;
+    }
+    acc
+  }
+
+  fn try_fold[S, R: Try[S, Res], Res, F: fn(S, i64) -> R](self: RangeIter, start: S, step: F) -> R {
+    let mut state: ControlFlow[Res, S] = Continue(value: start);
+    let mut i = self.start;
+    while i < self.end {
+      match state {
+        Break(res) => { state = Break(value: res); break; },
+        Continue(acc) => { state = step(acc, i).branch(); i = i + 1; }
+      }
+    }
+    match state {
+      Continue(acc) => from_output(acc),
+      Break(res) => from_residual(res)
+    }
+  }
+}
+
+impl DoubleEndedIterator[i64] for RangeIter {
+  fn next_back(self: &mut RangeIter) -> Option[i64] {
+    if self.start >= self.end { None() } else {
+      let n = self.end - 1;
+      self.end = n;
+      Some(value: n)
+    }
+  }
+}
