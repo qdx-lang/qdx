@@ -204,8 +204,8 @@ Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5,
 
 | In Rust | Why not |
 | --- | --- |
-| `get_mut`, `iter_mut`, `first_mut`, `entry` and about 50 others with `_mut` in the name | They need `&mut`. `get_mut` and `update` come with step 8 of `O1`, for all types. |
-| `chunks` (also in Go), `windows`, `split_at`, `split_first`, `as_slice`, `starts_with` | They give parts without a copy, so they come with the `&[T]` of `O1`. |
+| `get_mut`, `iter_mut`, `first_mut`, `entry`, `remove`, `swap_remove` and others with `_mut` in the name | They need `&mut`. `get_mut`, `update`, `remove` and `swap_remove` (taking `&mut self` and returning the removed `T`) come with step 8 of `O1`, for all types. |
+| `chunks` (also in Go), `windows`, `split_at`, `split_first`, `as_slice` | `chunks` and `windows` are built on `Vec` returning `Vec[&'a T]` because `Slice[T]` has no `end` field yet. Once `O1` brings zero-copy `(ptr, len)` `&[T]`, `ChunksIter` and `WindowsIter` must be switched to yield `&'a [T]` with no allocation per step, and `split_at`, `split_first` and `as_slice` come with it. |
 | `capacity`, `reserve`, `shrink_to_fit` and four more like them | Making room at the start is enough, and `O1` settles how memory is given back. |
 | `as_ptr`, `set_len`, `get_unchecked`, `from_raw_parts` | They can break memory. `std` has its own functions for that. |
 | `sort_unstable`, `select_nth_unstable` | They are faster because equal items may change places. `sort` is about half as fast as in Rust at 1,000 random numbers (`docs/bench/vec.md`), and making it faster serves every program (`algorithms.md`). |

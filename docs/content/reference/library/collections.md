@@ -61,17 +61,28 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.truncate(new_len: i64)` | `Vec[T]` | A `Vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
 | `v.pop()` | `VecPop[T]` | `VecEmpty()` when empty, or `VecItem(value, rest)` with the last item and the shortened `Vec`. | |
 | `v.last()` | `Option[&T]` | `Some` with the last item, or `None()` when empty. | |
+| `v.first()` | `Option[&T]` | `Some` with the first item, or `None()` when empty. | |
 | `v.is_empty()` | `bool` | Whether `v.len() == 0`. | |
 | `v.clear()` | `Vec[T]` | An empty `Vec` (`v.truncate(0)`). | |
+| `v.without_first()` | `Vec[T]` | `v` without its first item. Stops when empty. | |
 | `v.without_last()` | `Vec[T]` | `v` without its last item. Stops when empty. | |
+| `v.insert(index: i64, value: T)` | `Vec[T]` | `v` with `value` inserted at `index`. Stops if outside `0..=len`. | |
+| `v.swap(a: i64, b: i64)` | `Vec[T]` | `v` with items at `a` and `b` exchanged. Stops if outside `v`. | |
+| `v.resize(new_len: i64, value: T)` | `Vec[T]` | Resizes `v` to `new_len`, cloning `value` if growing. Stops if negative. | |
 | `v.slice(start: i64, end: i64)` | `Vec[T]` | A new `Vec` with items from `start` up to `end`. Stops if outside `v`. | Copies the range. |
+| `v.split_off(at: i64)` | `(Vec[T], Vec[T])` | Splits `v` into `[0..at)` and `[at..len)`. Stops if outside `0..=len`. | |
 | `v.append(back: Vec[T])` | `Vec[T]` | `v` followed by `back` (also written `v ++ back`). | |
+| `v.extend(items: I)` | `Vec[T]` | Appends all items from an `Iterator[T]` to `v`. | |
+| `v.dedup()`, `v.dedup_by(same: fn(&T, &T) -> bool)` | `Vec[T]` | Removes consecutive equal items. | |
+| `v.rotate_left(mid: i64)`, `v.rotate_right(k: i64)` | `Vec[T]` | Rotates items cyclically left or right. Stops if outside `0..=len`. | |
 | `vec_repeat(value: T, count: i64)` | `Vec[T]` | A `Vec` holding `value` `count` times. Stops if `count` is negative. | One allocation, filled by doubling. |
+| `vec_from(count: i64, make: fn(i64) -> T)` | `Vec[T]` | A `Vec` of `count` items made by `make(0)`, `make(1)`, ... Stops if negative. | One allocation. |
 | `v.to_bytes()` | `bytes` | The items of a `Vec[u8]` as `bytes`. | One allocation, and a copy of each byte. |
 | `items.to_vec()`, `v.to_list()` | `Vec[T]`, `List[T]` | Convert between `List[T]` and `Vec[T]`. | Linear. |
 | `v.reverse()` | `Vec[T]` | The items of `v` in reverse order. | |
 | `v.join(separator)` | `string` or `bytes` | The items of a `Vec[string]` or a `Vec[bytes]` in one run, with `separator` between each two. | One allocation, and one copy of each item. |
 | `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: Equal`. | |
+| `v.starts_with(prefix: &Vec[T])`, `v.ends_with(suffix: &Vec[T])` | `bool` | Whether `v` starts with `prefix` or ends with `suffix`, for `T: Equal`. | |
 | `v.index_of(item: T)` | `Option[i64]` | The first position holding `item`, or `None()`, for `T: Equal`. | Grows with the length. |
 | `v.map(f: fn(&T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |
 | `v.into_map(f: fn(T) -> U)` | `Vec[U]` | As `map`, but `f` owns each item, so it can change or keep it without a clone. Takes `v`. | |
@@ -81,7 +92,15 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.into_fold(start: S, step: fn(S, T) -> S)` | `S` | As `fold`, but `step` owns each item, as when one item becomes several. Takes `v`. | |
 | `v.any(holds: fn(&T) -> bool)`, `v.all(holds: fn(&T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
 | `v.first_where(holds: fn(&T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
+| `v.iter()` | `VecIter[T]` | A lazy `DoubleEndedIterator` yielding `&T` borrows from `v`. | |
+| `v.into_iter()` | `VecIntoIter[T]` | A lazy `DoubleEndedIterator` yielding owned `T` items, taking `v`. | |
+| `v.chunks(size: i64)`, `v.windows(size: i64)` | `ChunksIter[T]`, `WindowsIter[T]` | Lazy iterators yielding non-overlapping chunks or sliding windows of `&T`. Stops if `size <= 0`. | |
+| `it.collect()` | `Vec[T]` | Collects any `Iterator[T]` into a `Vec[T]`, pre-sizing from `size_hint`. | |
+| `it.partition(keep: fn(&T) -> bool)` | `(Vec[T], Vec[T])` | Splits any `Iterator[T]` into items matching `keep` and the rest. | |
+| `it.unzip()` | `(Vec[A], Vec[B])` | Splits an `Iterator[(A, B)]` into a pair of `Vec`s. | |
 | `v.sort()`, `v.sort_by(key: fn(&T) -> K)` | `Vec[T]` | Sorted by item order or by `key`, with equal items kept in their order. Items already in order are given back as they are. | O(n log n). Uses room for `2n` items while it works. |
+| `v.is_sorted()`, `v.is_sorted_by(key: fn(&T) -> K)` | `bool` | Whether `v` is in non-decreasing order. | Linear. |
+| `v.search_sorted(item: &T)`, `v.search_sorted_by(key: fn(&T) -> K, target: &K)` | `Result[i64, i64]` | Binary search on a sorted `Vec`: `Ok(first_index)` or `Err(insert_index)`. | O(log n). |
 
 ## Slices
 
