@@ -85,11 +85,9 @@ In `std/collections/vec/`. `Vec[T]` is an immutable contiguous array with O(1) i
 | `v.starts_with(prefix: &Vec[T])`, `v.ends_with(suffix: &Vec[T])` | `bool` | Whether `v` starts with `prefix` or ends with `suffix`, for `T: Equal`. | |
 | `v.index_of(item: T)` | `Option[i64]` | The first position holding `item`, or `None()`, for `T: Equal`. | Grows with the length. |
 | `v.map(f: fn(&T) -> U)` | `Vec[U]` | Each item transformed by `f`. | |
-| `v.into_map(f: fn(T) -> U)` | `Vec[U]` | As `map`, but `f` owns each item, so it can change or keep it without a clone. Takes `v`. | |
 | `v.filter(keep: fn(&T) -> bool)` | `Vec[&T]` | Borrows of the items for which `keep` is true. `v` stays as it is. | One allocation, with room for every item of `v`. |
 | `v.retain(keep: fn(&T) -> bool)` | `Vec[T]` | `v` with only the items for which `keep` is true. Takes `v`. | No allocation when nothing else reads `v`. |
 | `v.fold(start: S, step: fn(S, &T) -> S)` | `S` | Reduces `v` from left to right. | |
-| `v.into_fold(start: S, step: fn(S, T) -> S)` | `S` | As `fold`, but `step` owns each item, as when one item becomes several. Takes `v`. | |
 | `v.any(holds: fn(&T) -> bool)`, `v.all(holds: fn(&T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
 | `v.first_where(holds: fn(&T) -> bool)` | `Option[&T]` | The first item satisfying `holds`, or `None()`. | |
 | `v.iter()` | `VecIter[T]` | A lazy `DoubleEndedIterator` yielding `&T` borrows from `v`. | |
