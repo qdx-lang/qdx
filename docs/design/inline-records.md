@@ -37,7 +37,7 @@ By size, 11.6% take 8 bytes, 28.7% take 16 and 13.4% take 24.
 
 ## The steps
 
-Steps 4 and later wait for the checker, which is step 3 of `ownership.md`. Until then the compiler has to guess whether a value has one owner, and larger records make every wrong guess cost more.
+Steps 5 and later wait for the checker, which is step 3 of `ownership.md`. Step 4 does not, since `compiler/lex` needs the small `Pos` before the checker can be turned on there. Without the checker the compiler has to guess whether a value has one owner, and larger records make every wrong guess cost more.
 
 Each step is shipped alone, with the whole suite, the fuzzer, and the compiler's own instructions, time and memory before and after.
 

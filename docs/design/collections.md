@@ -109,7 +109,7 @@ Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5,
 1. **The same job has the same name in every type.** Whoever knows `Vec` and `Map` knows the others.
 2. **One way to do a thing.** What another function already does in one call gets no second name. `retain` is `filter`, `extend` is `append`, and a superset is `is_subset` asked the other way round.
 3. **Looking and taking are two functions.** `last` gives the item and `without_last` gives the rest, and every type has such a pair for each end it can take from. `Vec` also has `pop`, which gives both in a type of its own, `VecPop`. Only tests and one benchmark use it, so both go. `O1` adds a `pop` that takes the item out in place.
-4. **A walk is a function that runs at once,** or a `for`. There are no lazy iterators. In their place come the few functions that do two steps in one walk, such as `filter_map`.
+4. **A chain of several steps is a lazy iterator,** which goes through the items once and makes no `Vec` between two steps. A single step stays a function of the collection that runs at once. [Lazy iterators](#lazy-iterators) has the plan.
 
 ### `Vec[T]`
 
@@ -132,10 +132,10 @@ Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5,
   | `into_map` | 1.4 | 29 | 40 |
   | `into_fold` that pushes | 12 | 34 | 43 |
 
-  Both stay, since `into_fold` costs more where one item gives one item, and `into_map` cannot give several. A version that puts each item back into the same `Vec` took as many instructions as `into_map` and cannot change the type, so it is left out.
-- **`filter_map` and `flat_map`** are written by hand as a `fold` that pushes in about 70 places, though not each of them would fit. `.filter(..).map(..)` makes a `Vec` in between in about 30 more.
+  Both stay until lazy iterators are built, and are then measured against them. `into_fold` costs more where one item gives one item, and `into_map` cannot give several. A version that puts each item back into the same `Vec` took as many instructions as `into_map` and cannot change the type, so it is left out.
+- **`filter_map` and `flat_map`** are written by hand as a `fold` that pushes in about 70 places, though not each of them would fit. `.filter(..).map(..)` makes a `Vec` in between in about 30 more. Both functions wait for lazy iterators, which may make them unnecessary.
 - **`vec_from(count, make)`** calls `make` with 0, 1 and so on up to `count`. About 35 places write it as a loop that pushes.
-- **`zip_with(other, join)`** goes through two at once and makes one item of each pair, as `vector-map` of Scheme does with two vectors. The `zip` of Rust needs a lazy iterator to be worth having, since it would make a `Vec` of pairs only to be walked. About 200 places go through two lists at once. Two of different lengths stop the program. Rust leaves out the rest without a word, and Python does too unless it is asked with `strict=True`, which was added because leaving them out hid mistakes.
+- **`zip_with(other, join)`** goes through two at once and makes one item of each pair, as `vector-map` of Scheme does with two vectors. An eager `zip` would make a `Vec` of pairs only to be walked, so `zip` comes with lazy iterators, and whether `zip_with` is still needed is decided then. About 200 places go through two lists at once. Two of different lengths stop the program. Rust leaves out the rest without a word, and Python does too unless it is asked with `strict=True`, which was added because leaving them out hid mistakes.
 - **`to_map`** takes pairs, `Vec[(K, V)]`. A map is filled by a `fold` in about 70 places. A later pair with the same key wins, as with `with_entry`.
 - **`group_by(key)`** gives `Map[K, Vec[T]]`, with the groups in the order their first item came.
 - **`unique`** keeps the first of equal items and the order. The `dedup` of Rust drops only neighbours, which surprises people.
@@ -210,17 +210,43 @@ Checked on 26 December 2026 function by function against Rust 1.99.1, Go 1.27.5,
 | `as_ptr`, `set_len`, `get_unchecked`, `from_raw_parts` | They can break memory. `std` has its own functions for that. |
 | `sort_unstable`, `select_nth_unstable` | They are faster because equal items may change places. `sort` is about half as fast as in Rust at 1,000 random numbers (`docs/bench/vec.md`), and making it faster serves every program (`algorithms.md`). |
 | `drain`, `splice`, `split_off`, `swap_remove`, `extract_if`, `rotate_left` | Each is a `slice` and an `append`, or a `partition`. |
-| `peekable`, `scan`, `take_while`, `step_by`, `cycle`, `chain` | They are steps of a lazy iterator. A `for` with `break` says the same. |
 | In Python, `Counter`, `defaultdict`, `nsmallest`, `heapreplace`, `merge`, a `deque` with `maxlen` | Counting is `update(key, 0, \|n\| n + 1)`, and a missing key is the start of `update`. The others are rare and made of the functions above. |
 | `symmetric_difference`, `is_superset`, `get_or_insert`, `replace`, `take` of sets | They are rare, and each is one line with the functions above. |
 
-### Still open
+### Lazy iterators
 
-These belong to the language and not to a function, since a function would have to make a `Vec` first.
+Decided on 29 December 2026. Until then this design had none.
 
-- **The number of an item in a `for`.** 52 places keep a counter beside a loop. Go gives it in every loop, as `for i, x := range v`, and Python has `enumerate`.
-- **Two at once in a `for`,** where `zip_with` does not fit because the body does more than make an item.
-- **A `for` from the end.** Go has `Backward` for it, Rust `rev` and Python `reversed`. Today it is a `while` that counts down, or a `reverse` that copies.
+An iterator has the interface of Rust. `next()` takes `&mut self` and returns `Option[Item]`, so a program can stop early, go through two iterators together, or take one item and continue later. A `for` accepts any iterator. `map`, `filter`, `take_while`, `zip`, `chain`, `enumerate` and their like return a new iterator, and `fold`, `sum` and `collect` run it.
+
+**A chain runs as one loop.** The iterator defines `fold` itself and passes each item on to the next step, where `next()` would return it in an `Option` and store its position. `sum` and `collect` use `fold`. Rust does the same for many of its iterators.
+
+**Measured** on 29 December 2026 with prototypes, in instructions for each item of 10,000. The chain multiplies, filters and adds numbers.
+
+| Chain | Instructions |
+| --- | --- |
+| Loop written by hand | 12 |
+| `into_fold` | 14 |
+| `into_map`, `retain` and `into_fold`, with a `Vec` between the steps | 25 |
+| Through `fold`, with closures stored as today | 74 |
+| Through `fold`, with static calls | 40 |
+| Through `next()`, with closures stored as today | 134 |
+| Through `next()`, with static calls | 90 |
+| Through `next()`, inlined by hand | 78 |
+
+- **Static calls are not enough.** The steps have to be inlined too. The goal for a chain through `fold` is the cost of `into_fold`.
+- **Inlining also removes a hidden copy.** Changing records and collecting them through `fold` took 40,121 instructions for each item, since every `push` copied the `Vec`. Inlined by hand it took 73, of which 34 made the records.
+- **A loop that calls `next()` stays slower for now.** Even inlined it uses the heap. Storing records and `Option` inline (`inline-records.md`) is expected to remove most of that, which has not been measured.
+
+What has to be built first is in parts 7 to 9 of step 3 in `ownership.md`. After iterators are built, `into_map`, `into_fold`, `filter_map`, `flat_map` and `zip_with` are measured against them, and a function that is not faster is left out.
+
+### What iterators answer in a `for`
+
+These were open while a function had to make a `Vec` first.
+
+- **The number of an item** is `enumerate`. 52 places keep a counter beside a loop today.
+- **Two at once** is `zip`, also where the body does more than make an item. Two of different lengths stop the program, as with `zip_with`.
+- **From the end** is `rev`. Today it is a `while` that counts down, or a `reverse` that copies.
 
 ## The compiler's own tables
 
@@ -259,7 +285,7 @@ Three more facts decide where its tables go.
 
 Each step has unit tests, a comparison with a simple model on random operations, and a run of `docs/bench/maps`.
 
-1. **The new functions of `Vec`,** and `pop` and `VecPop` go. The sort of `algorithms.md` waits for step 3 of `O1`.
+1. **The new functions of `Vec`,** and `pop` and `VecPop` go. `filter_map`, `flat_map` and `zip_with` wait for lazy iterators. The sort of `algorithms.md` waits for step 3 of `O1`.
 2. **The new functions of `Map`,** then **`Set` and `OrderedSet`** on top of the maps, and `Map[K, bool]` or `OrderedMap[K, bool]` in `compiler/` and `std/` moves to them.
 3. **`VecDeque`.**
 4. **`Map` in groups,** with the hash of `algorithms.md`, measured on the compiler's own build too. Its entries stay in one `Vec`, so `O1` changes nothing in how it finds them.

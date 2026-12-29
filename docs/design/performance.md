@@ -35,6 +35,7 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
 2. **`P10h`, a match on a case already decided, and small closures inlined into the copy that takes them.**
    - When a closure given to a library function such as `fold` is inlined, its `match` on a value is followed by the library's `match` on the same value, and the second one tests the case again because the first one's arms join before it. Pushing the second `match` into each arm of the first leaves one arm in each, as functional compilers do with case-of-case and a known case. Copying a `match` into each arm grows the code, so it is done only where the size it adds is measured from the arms that survive.
    - A closure that copying for known arguments has made a direct call is still called once per item, because the inliner leaves it as a call.
+   - Inlining small closures and the steps of lazy iterators comes first, as part 8 of step 3 in `ownership.md`.
    - *Target:* a walk written with a library function and a closure costs what the walk written by hand costs, for the compiler (Requirement 6) and for any library.
 3. **`P10i`, a `match` on a field read kept in a register, and names bound to names.**
    - `match self.kind` keeps the field it reads in the frame and loads it again for each case it tests, while `let k = self.kind; match k` keeps `k` in a register. On a tree walk of 2^16 nodes the second form ran 3.5% fewer instructions, so the temporary a `match` reads should be kept as a named value is.
