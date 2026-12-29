@@ -216,7 +216,7 @@ fn main() -> i64 {
 ```
 
 ```error
-'for' goes through a Vec, a slice, a List or a range, but this is string
+'for' goes through a Vec, a slice, a List, a range or an Iterator, but this is string
 ```
 
 ```fixed

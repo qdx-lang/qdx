@@ -308,3 +308,22 @@ fn main() -> i64 {
 ```output
 42
 ```
+
+## Control flow and Try
+
+In `std/ops/`. `ControlFlow[B, C]` tells a loop or fold whether to keep going with `Continue(value: C)` or stop early with `Break(value: B)`.
+
+```text
+pub union ControlFlow[B, C] {
+  Continue(value: C),
+  Break(value: B)
+}
+
+pub trait Try[out Output, out Residual] {
+  fn from_output(value: Output) -> self
+  fn from_residual(residual: Residual) -> self
+  fn branch(self) -> ControlFlow[Residual, Output]
+}
+```
+
+`ControlFlow[B, C]`, `Option[T]` and `Result[T, E]` implement `Try` with residuals `ControlFlow[B, never]`, `Option[never]` and `Result[never, E]`, so `try_fold`, `try_for_each` and `try_reduce` work uniformly with all three.

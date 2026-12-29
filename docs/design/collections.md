@@ -237,6 +237,7 @@ An iterator has the interface of Rust. `next()` takes `&mut self` and returns `O
 - **Static calls are not enough.** The steps have to be inlined too. The goal for a chain through `fold` is the cost of `into_fold`.
 - **Inlining also removes a hidden copy.** Changing records and collecting them through `fold` took 40,121 instructions for each item, since every `push` copied the `Vec`. Inlined by hand it took 73, of which 34 made the records.
 - **A loop that calls `next()` stays slower for now.** Even inlined it uses the heap. Storing records and `Option` inline (`inline-records.md`) is expected to remove most of that, which has not been measured.
+- **`by_ref` waits for returned `&mut`.** `fn by_ref(&mut self) -> &mut Self` and `impl[I: Iterator[T], T] Iterator[T] for &mut I` need returning `&mut` and impls on `&mut T` (`O1`), so `by_ref` is added as soon as those land.
 
 What has to be built first is in parts 7 to 9 of step 3 in `ownership.md`. After iterators are built, `into_map`, `into_fold`, `filter_map`, `flat_map` and `zip_with` are measured against them, and a function that is not faster is left out.
 
