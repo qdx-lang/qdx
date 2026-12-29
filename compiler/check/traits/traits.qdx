@@ -34,8 +34,45 @@ pub fn check_clone(self: &Context@compiler/check/context, at: &Pos@compiler/sour
 pub fn is_copied(self: &Context@compiler/check/context, t: &Ty@compiler/source) -> bool {
   match t {
     TInt(_) | TFloat(_) | TBool() | TChar() | TSimd(_) | TPointer() => true,
-    TUnion(name, args) => self.cases_of(&name, &args).all(|c| c.fields.is_empty()),
-    TBytes() | TString() | TNever() | TTraits(_) | TRecord(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) => false
+    TUnion(name, args) => self.cases_of(&name, &args).all(|c| c.fields.is_empty()) or self.has_copy(t),
+    TRecord(..) | TTuple(_) => self.has_copy(t),
+    TParam(name) => self.constraints.any(|c| c.param == name and self.is_copy_trait(&c.trait)),
+    TBytes() | TString() | TNever() | TTraits(_) | TFn(..) | TPolyFn(..) | TVec(_) => false
+  }
+}
+
+fn copy_trait(self: &Context@compiler/check/context) -> string { self.find_library(copy_trait_name@compiler/source, &clone_module@compiler/source) }
+
+fn is_copy_trait(self: &Context@compiler/check/context, trait: &string) -> bool { trait == self.copy_trait() }
+
+fn has_copy(self: &Context@compiler/check/context, t: &Ty@compiler/source) -> bool {
+  match self.impl_for(&self.copy_trait(), t, empty_vec()) {
+    None() => false,
+    Some(i) => {
+      let given = i.for_type.params_in_order().bindings_of@compiler/source(&t.type_args_of@compiler/check/context());
+      i.constraints.all(|c| not self.is_copy_trait(&c.trait) or given.value_of(&c.param).map(|arg| self.is_copied(arg)).unwrap_or(false))
+    }
+  }
+}
+
+fn part_that_is_moved(self: &Context@compiler/check/context, t: Ty@compiler/source) -> Option[Ty@compiler/source] {
+  match t {
+    TRecord(..) | TUnion(..) | TTuple(_) => self.field_types(t).first_where(|field| not self.is_copied(field)),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) =>
+      if self.is_copied(&t) { None() } else { Some(value: t) }
+  }
+}
+
+pub fn check_copied_types(self: Context@compiler/check/context, impls: &[ImplDecl@compiler/source]) -> () {
+  for i in impls {
+    if self.is_copy_trait(&i.trait) {
+      let inside = { let mut updated = self; updated.constraints = i.constraints; updated };
+      match inside.part_that_is_moved(i.for_type) {
+        Some(part) => fail@compiler/report(&i.at, &("'" ++ i.for_type.type_name() ++ "' cannot have 'Copy', because it holds a value of the type '"
+          ++ part.type_name() ++ "', which is moved and not copied")),
+        None() => {}
+      }
+    }
   }
 }
 

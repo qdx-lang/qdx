@@ -52,9 +52,28 @@ fn main() -> i64 {
 red Vec[3, 1]
 ```
 
-The closed trait `Copy` lists the types that are copied, which are the numbers, `bool`, `char` and the SIMD vectors.
+### `Copy`
 
-A function that clones a `T` asks for `T: Clone`. Numbers, `bool`, `char`, SIMD vectors and unions without fields are copied wherever they are used. They have `Clone` so that generic code and records can hold them, and `.clone()` written on one of them is refused as having no effect.
+A value with `Copy` is copied wherever it is used, so it is never moved. Numbers, `bool`, `char` and the SIMD vectors have it, and so do `Option`, `Result` and tuples when what they contain has it. A record or a union gets it with `#[derive(Copy)]`.
+
+```qdx
+#[derive(Copy, Show, Display)]
+record Point { x: i64, y: i64 }
+
+fn main() -> i64 {
+  let start = Point(x: 1, y: 2);
+  let path = [start, start].to_vec();
+  print("{} {}", start, path.len())
+}
+```
+
+```output
+Point(x: 1, y: 2) 2
+```
+
+Every field has to have `Copy` too. A type with a `string`, a `Vec` or another value on the heap is refused, since copying it would give one value two owners. For a type with parameters, write `impl[T: Copy] Copy for Pair[T] {}`.
+
+A function that clones a `T` asks for `T: Clone`. Types with `Copy` can have `Clone` as well, so that generic code and records can contain them, but `.clone()` written on one of them is refused as having no effect. A union without fields is copied even without `Copy`.
 
 ## Hashing
 
