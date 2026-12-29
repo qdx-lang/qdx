@@ -15,6 +15,7 @@ union KnownKind {
 
 record KnownArg { index: i64, kind: KnownKind }
 
+#[derive(Clone)]
 record LocalClosure { target: string, caps: Vec[Atom@compiler/ir/tree] }
 
 record CopyRequest { key: string, label: string, known: Vec[KnownArg] }
@@ -23,13 +24,13 @@ record KnownSettling { table: OrderedMap@std/collections/ordered_map[string, Vec
 
 record KnownRules { callable: OrderedMap@std/collections/ordered_map[string, Vec[i64]], unboxable: OrderedMap@std/collections/ordered_map[string, Vec[i64]] }
 
-fn passes_of(self: &Vec[Atom@compiler/ir/tree], params: &Vec[string], label: string, before: List[PassEdge]) -> List[PassEdge] {
+fn passes_of(self: &Vec[Atom@compiler/ir/tree], params: &Vec[string], label: &string, before: List[PassEdge]) -> List[PassEdge] {
   let mut passes = before;
   for index in 0..self.len() {
     match self.at(index).kind {
       AVar(name) => {
         let from = params.index_of(&name).unwrap_or(-1);
-        if from >= 0 { passes = Cons(head: PassEdge(from: from, to_label: label, to_index: index), tail: passes); }
+        if from >= 0 { passes = Cons(head: PassEdge(from: from, to_label: label.clone(), to_index: index), tail: passes); }
       },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => {}
     }
@@ -38,7 +39,7 @@ fn passes_of(self: &Vec[Atom@compiler/ir/tree], params: &Vec[string], label: str
 }
 
 trait FactsIn {
-  fn facts_in(self, params: Vec[string], facts: ParamFacts) -> ParamFacts {
+  fn facts_in(self: &self, params: &Vec[string], facts: ParamFacts) -> ParamFacts {
     $(fold_fields[Atom@compiler/ir/tree](code { self }, code { facts }, fn[F: FactsIn]|found, part| code { $part.facts_in(params, $found) }))
   }
 }
@@ -56,7 +57,7 @@ impl FactsIn for IrArm@compiler/ir/tree {}
 impl[T: FactsIn] FactsIn for Vec[T] {}
 
 impl FactsIn for Atom@compiler/ir/tree {
-  fn facts_in(self: Atom@compiler/ir/tree, params: Vec[string], facts: ParamFacts) -> ParamFacts {
+  fn facts_in(self: &Atom@compiler/ir/tree, params: &Vec[string], facts: ParamFacts) -> ParamFacts {
     match self.kind {
       AVar(name) => {
         let idx = params.index_of(&name).unwrap_or(-1);
@@ -68,10 +69,10 @@ impl FactsIn for Atom@compiler/ir/tree {
 }
 
 impl FactsIn for Value@compiler/ir/tree {
-  fn facts_in(self: Value@compiler/ir/tree, params: Vec[string], facts: ParamFacts) -> ParamFacts {
+  fn facts_in(self: &Value@compiler/ir/tree, params: &Vec[string], facts: ParamFacts) -> ParamFacts {
     match self.kind {
       VCall(name, type_args, args) =>
-        { let mut updated = facts; updated.passes = args.passes_of(&params, name.call_label@compiler/ir/tree(&type_args), updated.passes); updated },
+        { let mut updated = facts; updated.passes = args.passes_of(params, &name.call_label@compiler/ir/tree(&type_args), updated.passes); updated },
       VCallIndirect(callee, args, _, _) => {
         let with_args = args.facts_in(params, facts);
         match callee.kind {
@@ -88,8 +89,8 @@ impl FactsIn for Value@compiler/ir/tree {
 }
 
 fn funcs_facts(self: &Vec[IrFunc@compiler/ir/tree]) -> Vec[FuncFacts] {
-  self.map(|f| FuncFacts(label: f.name, params: f.params,
-    facts: f.body.facts_in(f.params, ParamFacts(called: [], escaped: [], passes: [])),
+  self.map(|f| FuncFacts(label: f.name.clone(), params: f.params.clone(),
+    facts: f.body.facts_in(&f.params, ParamFacts(called: [], escaped: [], passes: [])),
     rebound: f.body.names_bound@compiler/ir/tree([]).to_vec()))
 }
 
@@ -106,15 +107,15 @@ fn rebound_indices(self: &Vec[string], rebound: &[string], before: Vec[i64]) -> 
 }
 
 fn call_table(self: &Vec[FuncFacts], table: OrderedMap@std/collections/ordered_map[string, Vec[i64]]) -> OrderedMap@std/collections/ordered_map[string, Vec[i64]] {
-  self.fold(table, |table, item| table.with_entry(item.label, item.facts.called.unbound_indices(&item.params, &item.rebound)))
+  self.fold(table, |table, item| table.with_entry(item.label.clone(), item.facts.called.unbound_indices(&item.params, &item.rebound)))
 }
 
 fn escape_table(self: &Vec[FuncFacts], table: OrderedMap@std/collections/ordered_map[string, Vec[i64]]) -> OrderedMap@std/collections/ordered_map[string, Vec[i64]] {
-  self.fold(table, |table, item| table.with_entry(item.label, item.params.rebound_indices(&item.rebound, item.facts.escaped.to_vec())))
+  self.fold(table, |table, item| table.with_entry(item.label.clone(), item.params.rebound_indices(&item.rebound, item.facts.escaped.clone().to_vec())))
 }
 
 fn index_in_table(self: &OrderedMap@std/collections/ordered_map[string, Vec[i64]], label: &string, index: i64) -> bool {
-  match self.value_of(&label) {
+  match self.value_of(label) {
     Some(indices) => indices.contains(&index),
     None() => false
   }
@@ -123,7 +124,11 @@ fn index_in_table(self: &OrderedMap@std/collections/ordered_map[string, Vec[i64]
 fn settle_callable_edges(self: &List[PassEdge], f: &FuncFacts, s: KnownSettling) -> KnownSettling {
   self.fold(s, |s, item| if s.table.index_in_table(&item.to_label, item.to_index) and not s.table.index_in_table(&f.label, item.from)
     and not f.rebound.contains(&f.params.at(item.from)) {
-    KnownSettling(table: s.table.with_entry(f.label, s.table.value_of(&f.label).unwrap_or(&empty_vec()).push(item.from)), changed: true)
+    let next = match s.table.value_of(&f.label) {
+      Some(prev) => prev.clone().push(item.from),
+      None() => [item.from].to_vec()
+    };
+    KnownSettling(table: s.table.with_entry(f.label.clone(), next), changed: true)
   } else { s })
 }
 
@@ -137,7 +142,11 @@ fn settle_callable(self: &Vec[FuncFacts], callable: OrderedMap@std/collections/o
 fn settle_escape_edges(self: &List[PassEdge], f: &FuncFacts, s: KnownSettling) -> KnownSettling {
   self.fold(s, |s, item| if (not s.table.contains(&item.to_label) or s.table.index_in_table(&item.to_label, item.to_index))
     and not s.table.index_in_table(&f.label, item.from) {
-    KnownSettling(table: s.table.with_entry(f.label, s.table.value_of(&f.label).unwrap_or(&empty_vec()).push(item.from)), changed: true)
+    let next = match s.table.value_of(&f.label) {
+      Some(prev) => prev.clone().push(item.from),
+      None() => [item.from].to_vec()
+    };
+    KnownSettling(table: s.table.with_entry(f.label.clone(), next), changed: true)
   } else { s })
 }
 
@@ -148,37 +157,38 @@ fn settle_escapes(self: &Vec[FuncFacts], escaped: OrderedMap@std/collections/ord
   if round.changed { self.settle_escapes(round.table) } else { round.table }
 }
 
-fn without_escaped(self: &Vec[i64], escaped: &Vec[i64]) -> Vec[i64] { self.filter(|n| not escaped.contains(&n)) }
+fn without_escaped(self: &Vec[i64], escaped: &Vec[i64]) -> Vec[i64] { self.iter().copied().filter(|n| not escaped.contains(n)).collect() }
 
 fn unboxable_table(self: &Vec[FuncFacts], callable: &OrderedMap@std/collections/ordered_map[string, Vec[i64]], escaped: &OrderedMap@std/collections/ordered_map[string, Vec[i64]],
   table: OrderedMap@std/collections/ordered_map[string, Vec[i64]]) -> OrderedMap@std/collections/ordered_map[string, Vec[i64]] {
+  let none: Vec[i64] = empty_vec();
   self.fold(table, |table, item| {
-    let c = callable.value_of(&item.label).unwrap_or(&empty_vec());
-    let e = escaped.value_of(&item.label).unwrap_or(&empty_vec());
-    table.with_entry(item.label, c.without_escaped(e))
+    let c = callable.value_of(&item.label).unwrap_or(&none);
+    let e = escaped.value_of(&item.label).unwrap_or(&none);
+    table.with_entry(item.label.clone(), c.without_escaped(e))
   })
 }
 
-fn closures_without_name(self: &Vec[MapEntry[string, LocalClosure]], name: &string) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
-  self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if e.key == name or e.value.caps.mentions@compiler/ir/tree(name) { kept } else { kept.with_entry(e.key, e.value) })
+fn closures_without_name(self: Vec[MapEntry[string, LocalClosure]], name: &string) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
+  self.into_iter().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if e.key == name or e.value.caps.mentions@compiler/ir/tree(name) { kept } else { kept.with_entry(e.key, e.value) })
 }
 
 fn without_bound_name(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], name: &string) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   if self.is_empty() { self }
-  else { self.entries().closures_without_name(name) }
+  else { self.into_entries().closures_without_name(name) }
 }
 
 fn without_bound_names(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], names: &Vec[string]) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   names.fold(self, |closures, name| closures.without_bound_name(name))
 }
 
-fn closures_after_step(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], s: Step@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
+fn closures_after_step(self: OrderedMap@std/collections/ordered_map[string, LocalClosure], s: &Step@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, LocalClosure] {
   match s {
     StLet(name, _, bound) => {
       let cleared = self.without_bound_name(&name);
       match bound.kind {
         VBuiltin(which, args) => match which {
-          MClosure(target) => cleared.with_entry(name, LocalClosure(target: target, caps: args)),
+          MClosure(target) => cleared.with_entry(name.clone(), LocalClosure(target: target.clone(), caps: args.clone())),
           MHalt() | MStop() | MLen() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte()
             | MOpaque(_) | MByteAt() | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MVec(_)
             | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_) | MOverflows(..) | MComparedInt(_) | MComparedBytes()
@@ -200,10 +210,10 @@ fn known_args(self: &Vec[Atom@compiler/ir/tree], callable: &Vec[i64], unboxable:
   let mut known: Vec[KnownArg] = empty_vec();
   for index in 0..self.len() {
     match self.at(index).kind {
-      AFn(target) => if callable.contains(&index) { known = known.push(KnownArg(index: index, kind: KkFn(target: target))); },
+      AFn(target) => if callable.contains(&index) { known = known.push(KnownArg(index: index, kind: KkFn(target: target.clone()))); },
       AVar(name) => if unboxable.contains(&index) {
         match closures.value_of(&name) {
-          Some(lc) => { known = known.push(KnownArg(index: index, kind: KkClosure(target: lc.target, cap_count: lc.caps.len()))); },
+          Some(lc) => { known = known.push(KnownArg(index: index, kind: KkClosure(target: lc.target.clone(), cap_count: lc.caps.len()))); },
           None() => {}
         }
       },
@@ -222,12 +232,8 @@ fn known_text(self: &Vec[KnownArg]) -> string {
 
 fn is_known_at(self: &Vec[KnownArg], index: i64) -> bool { self.any(|item| item.index == index) }
 
-fn without_known[T](self: &Vec[T], known: &Vec[KnownArg]) -> Vec[T] {
-  let mut kept: Vec[T] = vec_with_capacity(self.len());
-  for index in 0..self.len() {
-    if not known.is_known_at(index) { kept = kept.push(self.at(index)); }
-  }
-  kept
+fn without_known[T](self: Vec[T], known: &Vec[KnownArg]) -> Vec[T] {
+  self.into_iter().enumerate().filter_map(|pair| if known.is_known_at(pair.0) { None() } else { Some(value: pair.1) }).collect()
 }
 
 fn extra_closure_args(self: &Vec[KnownArg], args: &Vec[Atom@compiler/ir/tree], closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Vec[Atom@compiler/ir/tree] {
@@ -235,7 +241,7 @@ fn extra_closure_args(self: &Vec[KnownArg], args: &Vec[Atom@compiler/ir/tree], c
     KkFn(_) => extra,
     KkClosure(..) => match args.at(known.index).kind {
       AVar(name) => match closures.value_of(&name) {
-        Some(lc) => extra ++ lc.caps,
+        Some(lc) => extra ++ lc.caps.clone(),
         None() => panic("a known closure argument lost its local closure")
       },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => panic("a known closure argument was not a variable")
@@ -248,9 +254,7 @@ fn cap_param_name(param_index: i64, cap_index: i64) -> string {
 }
 
 fn cap_param_names(param_index: i64, count: i64) -> Vec[string] {
-  let mut names: Vec[string] = empty_vec();
-  for index in 0..count { names = names.push(cap_param_name(param_index, index)); }
-  names
+  vec_from(count, |index| cap_param_name(param_index, index))
 }
 
 fn extra_closure_params(self: &Vec[KnownArg]) -> Vec[string] {
@@ -272,7 +276,7 @@ fn extra_closure_ymm(self: &Vec[KnownArg], table: &Map[string, IrFunc@compiler/i
 
 fn known_fn_params(self: &Vec[KnownArg], params: &Vec[string], table: OrderedMap@std/collections/ordered_map[string, string]) -> OrderedMap@std/collections/ordered_map[string, string] {
   self.fold(table, |table, item| match item.kind {
-    KkFn(target) => table.with_entry(params.at(item.index), target),
+    KkFn(target) => table.with_entry(params.at(item.index).clone(), target.clone()),
     KkClosure(..) => table
   })
 }
@@ -282,8 +286,8 @@ fn known_closure_params(self: &Vec[KnownArg], at: &Pos@compiler/source, params: 
   self.fold(table, |table, item| match item.kind {
     KkFn(_) => table,
     KkClosure(target, count) =>
-      table.with_entry(params.at(item.index),
-        LocalClosure(target: target, caps: cap_param_names(item.index, count).name_atoms@compiler/ir/tree(at)))
+      table.with_entry(params.at(item.index).clone(),
+        LocalClosure(target: target.clone(), caps: cap_param_names(item.index, count).name_atoms@compiler/ir/tree(at)))
   })
 }
 
@@ -294,10 +298,11 @@ fn request_of(self: &Value@compiler/ir/tree, rules: &KnownRules, closures: &Orde
       match rules.callable.value_of(&label) {
         None() => None(),
         Some(indices) => {
-          let unboxable = rules.unboxable.value_of(&label).unwrap_or(&empty_vec());
+          let none: Vec[i64] = empty_vec();
+          let unboxable = rules.unboxable.value_of(&label).unwrap_or(&none);
           let known = args.known_args(indices, unboxable, closures);
           if known.is_empty() { None() }
-          else { Some(value: CopyRequest(key: label ++ known_mark ++ known.known_text(), label: label, known: known)) }
+          else { Some(value: CopyRequest(key: label.clone() ++ known_mark ++ known.known_text(), label: label, known: known)) }
         }
       }
     },
@@ -308,7 +313,7 @@ fn request_of(self: &Value@compiler/ir/tree, rules: &KnownRules, closures: &Orde
 }
 
 trait Requests {
-  fn requests(self, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest]) -> List[CopyRequest] {
+  fn requests(self: &self, rules: &KnownRules, closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest]) -> List[CopyRequest] {
     $(fold_fields[Value@compiler/ir/tree](code { self }, code { acc }, fn[F: Requests]|found, part| code { $part.requests(rules, closures, $found) }))
   }
 }
@@ -320,30 +325,38 @@ impl Requests for Step@compiler/ir/tree {}
 impl[T: Requests] Requests for Vec[T] {}
 
 impl Requests for Term@compiler/ir/tree {
-  fn requests(self: Term@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+  fn requests(self: &Term@compiler/ir/tree, rules: &KnownRules, closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
     -> List[CopyRequest] {
-    let mut known = closures;
-    let mut found = acc;
-    for step in self.steps {
-      found = step.requests(rules, known, found);
-      known = known.closures_after_step(step);
+    if self.steps.is_empty() { self.result.requests(rules, closures, acc) } else {
+      let mut known = closures.clone();
+      let mut found = acc;
+      for step in self.steps {
+        found = step.requests(rules, &known, found);
+        known = known.closures_after_step(&step);
+      }
+      self.result.requests(rules, &known, found)
     }
-    self.result.requests(rules, known, found)
   }
 }
 
 impl Requests for IrArm@compiler/ir/tree {
-  fn requests(self: IrArm@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+  fn requests(self: &IrArm@compiler/ir/tree, rules: &KnownRules, closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
     -> List[CopyRequest] {
-    self.body.requests(rules, closures.without_bound_names(&self.bound_names()), acc)
+    let bound = self.bound_names();
+    if bound.any(|n| closures.contains(n)) {
+      let next = closures.clone().without_bound_names(&bound);
+      self.body.requests(rules, &next, acc)
+    } else {
+      self.body.requests(rules, closures, acc)
+    }
   }
 }
 
 impl Requests for Value@compiler/ir/tree {
-  fn requests(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
+  fn requests(self: &Value@compiler/ir/tree, rules: &KnownRules, closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure], acc: List[CopyRequest])
     -> List[CopyRequest] {
     match self.kind {
-      VCall(..) => match self.request_of(&rules, &closures) {
+      VCall(..) => match self.request_of(rules, closures) {
         Some(request) => Cons(head: request, tail: acc),
         None() => acc
       },
@@ -368,7 +381,7 @@ fn is_closure_value(self: &Value@compiler/ir/tree) -> bool {
 }
 
 trait Redirected {
-  fn redirect_calls(self, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self {
+  fn redirect_calls(self, rules: &KnownRules, closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self {
     $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: Redirected]|part| code { $part.redirect_calls(rules, closures) }))
   }
 }
@@ -378,32 +391,55 @@ impl Redirected for ValueKind@compiler/ir/tree {}
 impl[T: Redirected] Redirected for Vec[T] {}
 
 impl Redirected for Term@compiler/ir/tree {
-  fn redirect_calls(self: Term@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Term@compiler/ir/tree {
-    let mut known = closures;
-    let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
-    for step in self.steps {
-      steps = steps.push(step.with_value(step.value_in().redirect_calls(rules, known)));
-      known = known.closures_after_step(step);
+  fn redirect_calls(self: Term@compiler/ir/tree, rules: &KnownRules, closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Term@compiler/ir/tree {
+    if self.steps.is_empty() { Term@compiler/ir/tree(steps: empty_vec(), result: self.result.redirect_calls(rules, closures)) } else {
+      let mut known = closures.clone();
+      let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+      for step in self.steps.into_iter() {
+        let updated = match step {
+          StLet(name, made, bound) => StLet@compiler/ir/tree(name: name, made: made, value: bound.redirect_calls(rules, &known)),
+          StRun(bound) => StRun@compiler/ir/tree(value: bound.redirect_calls(rules, &known)),
+          StFields(names, vectors, bound) => StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.redirect_calls(rules, &known))
+        };
+        known = known.closures_after_step(&updated);
+        steps = steps.push(updated);
+      }
+      Term@compiler/ir/tree(steps: steps, result: self.result.redirect_calls(rules, &known)).without_unread(|value| value.is_closure_value())
     }
-    Term@compiler/ir/tree(steps: steps, result: self.result.redirect_calls(rules, known)).without_unread(|value| value.is_closure_value())
   }
 }
 
 impl Redirected for IrArm@compiler/ir/tree {
-  fn redirect_calls(self: IrArm@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> IrArm@compiler/ir/tree {
-    let mut updated = self; updated.body = updated.body.redirect_calls(rules, closures.without_bound_names(&updated.bound_names())); updated
+  fn redirect_calls(self: IrArm@compiler/ir/tree, rules: &KnownRules, closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> IrArm@compiler/ir/tree {
+    let bound = self.bound_names();
+    let mut updated = self;
+    if bound.any(|n| closures.contains(n)) {
+      let next = closures.clone().without_bound_names(&bound);
+      updated.body = updated.body.redirect_calls(rules, &next);
+    } else {
+      updated.body = updated.body.redirect_calls(rules, closures);
+    }
+    updated
   }
 }
 
 impl Redirected for Value@compiler/ir/tree {
-  fn redirect_calls(self: Value@compiler/ir/tree, rules: KnownRules, closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Value@compiler/ir/tree {
-    match self.kind {
-      VCall(_, _, args) => match self.request_of(&rules, &closures) {
-        Some(request) => self.with_kind(VCall@compiler/ir/tree(name: request.key, type_args: empty_vec(),
-          args: args.without_known(&request.known) ++ request.known.extra_closure_args(&args, &closures))),
-        None() => self
+  fn redirect_calls(self: Value@compiler/ir/tree, rules: &KnownRules, closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> Value@compiler/ir/tree {
+    let req = self.request_of(rules, closures);
+    let at = self.at;
+    match req {
+      Some(request) => match self.kind {
+        VCall(_, _, args) => {
+          let extra = request.known.extra_closure_args(&args, closures);
+          Value@compiler/ir/tree(at: at, kind: box(VCall@compiler/ir/tree(name: request.key, type_args: empty_vec(),
+            args: args.without_known(&request.known) ++ extra)))
+        },
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+          | VCompare(..) | VIf(..) | VCallIndirect(..) | VBuiltin(..)
+          | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) =>
+          Value@compiler/ir/tree(at: at, kind: box(self.kind.redirect_calls(rules, closures)))
       },
-      others => self.with_kind(self.kind.redirect_calls(rules, closures))
+      None() => Value@compiler/ir/tree(at: at, kind: box(self.kind.redirect_calls(rules, closures)))
     }
   }
 }
@@ -411,15 +447,15 @@ impl Redirected for Value@compiler/ir/tree {
 fn known_atom(self: Atom@compiler/ir/tree, known: &OrderedMap@std/collections/ordered_map[string, string]) -> Atom@compiler/ir/tree {
   match self.kind {
     AVar(name) => match known.value_of(&name) {
-      Some(target) => Atom@compiler/ir/tree(at: self.at, kind: AFn@compiler/ir/tree(name: target)),
-      None() => self
+      Some(target) => Atom@compiler/ir/tree(at: self.at, kind: AFn@compiler/ir/tree(name: target.clone())),
+      None() => Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: name))
     },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
   }
 }
 
 trait FnsKnown {
-  fn fns_known(self, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self {
+  fn fns_known(self, known: &OrderedMap@std/collections/ordered_map[string, string], closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure]) -> self {
     $(map_fields[Atom@compiler/ir/tree](code { self }, fn[F: FnsKnown]|part| code { $part.fns_known(known, closures) }))
   }
 }
@@ -437,29 +473,32 @@ impl FnsKnown for IrArm@compiler/ir/tree {}
 impl[T: FnsKnown] FnsKnown for Vec[T] {}
 
 impl FnsKnown for Atom@compiler/ir/tree {
-  fn fns_known(self: Atom@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure])
+  fn fns_known(self: Atom@compiler/ir/tree, known: &OrderedMap@std/collections/ordered_map[string, string], closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure])
     -> Atom@compiler/ir/tree {
-    self.known_atom(&known)
+    self.known_atom(known)
   }
 }
 
 impl FnsKnown for Value@compiler/ir/tree {
-  fn fns_known(self: Value@compiler/ir/tree, known: OrderedMap@std/collections/ordered_map[string, string], closures: OrderedMap@std/collections/ordered_map[string, LocalClosure])
+  fn fns_known(self: Value@compiler/ir/tree, known: &OrderedMap@std/collections/ordered_map[string, string], closures: &OrderedMap@std/collections/ordered_map[string, LocalClosure])
     -> Value@compiler/ir/tree {
-    self.with_kind(match self.kind {
+    let at = self.at;
+    let kind = match self.kind {
       VCallIndirect(callee, args, ret_ymm, given) => {
         let replaced_args = args.fns_known(known, closures);
-        match callee.known_atom(&known).kind {
+        let resolved = callee.known_atom(known);
+        match resolved.kind {
           AFn(target) => VCall@compiler/ir/tree(name: target, type_args: empty_vec(), args: replaced_args),
           AVar(name) => match closures.value_of(&name) {
-            Some(lc) => VCall@compiler/ir/tree(name: lc.target, type_args: empty_vec(), args: replaced_args ++ lc.caps),
-            None() => VCallIndirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm, given: given)
+            Some(lc) => VCall@compiler/ir/tree(name: lc.target.clone(), type_args: empty_vec(), args: replaced_args ++ lc.caps.clone()),
+            None() => VCallIndirect@compiler/ir/tree(callee: Atom@compiler/ir/tree(at: resolved.at, kind: AVar@compiler/ir/tree(name: name)), args: replaced_args, ret_ymm: ret_ymm, given: given)
           },
-          AInt(_) | ABool(_) | ABytes(_) => VCallIndirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm, given: given)
+          AInt(_) | ABool(_) | ABytes(_) => VCallIndirect@compiler/ir/tree(callee: resolved, args: replaced_args, ret_ymm: ret_ymm, given: given)
         }
       },
       others => self.kind.fns_known(known, closures)
-    })
+    };
+    Value@compiler/ir/tree(at: at, kind: box(kind))
   }
 }
 
@@ -475,28 +514,25 @@ fn copies_made(self: List[CopyRequest], table: &Map[string, IrFunc@compiler/ir/t
           Some(f) => {
             let fn_map = head.known.known_fn_params(&f.params, empty_ordered_map@std/collections/ordered_map());
             let cl_map = head.known.known_closure_params(&f.body.result.at, &f.params, empty_ordered_map@std/collections/ordered_map());
-            let body = f.body.fns_known(fn_map, cl_map);
+            let body = f.body.clone().fns_known(&fn_map, &cl_map);
+            let more = body.requests(rules, &cl_map, tail);
             let extra_params = head.known.extra_closure_params();
-            let copy = IrFunc@compiler/ir/tree(name: head.key,
-              params: f.params.without_known(&head.known) ++ extra_params,
-              param_ymm: f.param_ymm.without_known(&head.known) ++ head.known.extra_closure_ymm(table),
+            let copy = IrFunc@compiler/ir/tree(name: head.key.clone(),
+              params: f.params.clone().without_known(&head.known) ++ extra_params,
+              param_ymm: f.param_ymm.clone().without_known(&head.known) ++ head.known.extra_closure_ymm(table),
               ret_ymm: f.ret_ymm,
-              ret_places: f.ret_places,
-              body: body.redirect_calls(rules, cl_map));
-            body.requests(rules, cl_map, tail)
-              .copies_made(table, rules, made.with_entry(head.key, true), done.push(copy))
+              ret_places: f.ret_places.clone(),
+              body: body.redirect_calls(rules, &cl_map));
+            more.copies_made(table, rules, made.with_entry(head.key, true), done.push(copy))
           }
         }
       }
   }
 }
 
-fn redirect_funcs(self: &Vec[IrFunc@compiler/ir/tree], rules: &KnownRules) -> Vec[IrFunc@compiler/ir/tree] {
-  self.map(|f| { let mut updated = f; updated.body = updated.body.redirect_calls(rules, empty_ordered_map@std/collections/ordered_map()); updated })
-}
-
 fn funcs_requests(self: &Vec[IrFunc@compiler/ir/tree], rules: &KnownRules, acc: List[CopyRequest]) -> List[CopyRequest] {
-  self.fold(acc, |found, f| f.body.requests(rules, empty_ordered_map@std/collections/ordered_map(), found))
+  let empty_closures: OrderedMap@std/collections/ordered_map[string, LocalClosure] = empty_ordered_map@std/collections/ordered_map();
+  self.fold(acc, |found, f| f.body.requests(rules, &empty_closures, found))
 }
 
 pub fn copy_known_functions(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
@@ -504,12 +540,19 @@ pub fn copy_known_functions(self: IrProgram@compiler/ir/tree) -> IrProgram@compi
     let facts = self.program_funcs().funcs_facts();
     let callable = facts.settle_callable(facts.call_table(empty_ordered_map@std/collections/ordered_map()));
     let escaped = facts.settle_escapes(facts.escape_table(empty_ordered_map@std/collections/ordered_map()));
-    let rules = KnownRules(callable: callable, unboxable: facts.unboxable_table(&callable, &escaped, empty_ordered_map@std/collections/ordered_map()));
+    let unboxable = facts.unboxable_table(&callable, &escaped, empty_ordered_map@std/collections/ordered_map());
+    let rules = KnownRules(callable: callable, unboxable: unboxable);
     let requests = self.program_funcs().funcs_requests(&rules, []);
     match requests {
       Nil() => self,
-      Cons(..) => self.with_program_funcs(self.program_funcs().redirect_funcs(&rules)
-        ++ requests.copies_made(&self.program_funcs().funcs_by_label@compiler/ir/tree(), &rules, empty_ordered_map@std/collections/ordered_map(), empty_vec()))
+      Cons(..) => {
+        let table = self.program_funcs().funcs_by_label@compiler/ir/tree();
+        let copies = requests.copies_made(&table, &rules, empty_ordered_map@std/collections/ordered_map(), empty_vec());
+        let empty_closures: OrderedMap@std/collections/ordered_map[string, LocalClosure] = empty_ordered_map@std/collections/ordered_map();
+        let redirected = self.map_funcs(|f| { let mut updated = f; updated.body = updated.body.redirect_calls(&rules, &empty_closures); updated });
+        let all = redirected.program_funcs().clone() ++ copies;
+        redirected.with_program_funcs(all)
+      }
     }
   }
 }

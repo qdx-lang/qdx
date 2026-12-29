@@ -16,16 +16,16 @@ impl[T: LastGiven] LastGiven for Vec[T] {}
 
 impl[T: LastGiven] LastGiven for Box[T] {}
 
-fn and_given_by(self: Option[&Step@compiler/ir/tree], result: &Value@compiler/ir/tree) -> Option[Value@compiler/ir/tree] {
-  match self {
-    None() => None(),
+fn is_given_by_last(self: &Vec[Step@compiler/ir/tree], result: &Value@compiler/ir/tree) -> bool {
+  match self.last() {
+    None() => false,
     Some(step) => match step {
-      StLet(name, _, value) => match result.kind {
-        VAtom(a) => if a.kind == AVar(name: name) { Some(value: value) } else { None() },
+      StLet(name, _, _) => match result.kind {
+        VAtom(a) => a.kind == AVar(name: name.clone()),
         VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-          | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+          | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
       },
-      StRun(_) | StFields(..) => None()
+      StRun(_) | StFields(..) => false
     }
   }
 }
@@ -33,24 +33,32 @@ fn and_given_by(self: Option[&Step@compiler/ir/tree], result: &Value@compiler/ir
 fn give_last_of(steps: Vec[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Term@compiler/ir/tree {
   let mut kept = steps;
   let mut given = result;
-  let mut next = kept.last().and_given_by(&given);
-  while next != None() {
-    kept = kept.without_last();
-    given = next.unwrap_or(given);
-    next = kept.last().and_given_by(&given);
+  while kept.is_given_by_last(&given) {
+    match kept.pop() {
+      VecItem(step, rest) => {
+        kept = rest;
+        match step {
+          StLet(_, _, value) => { given = value; },
+          StRun(_) | StFields(..) => {}
+        }
+      },
+      VecEmpty() => { kept = empty_vec(); break; }
+    }
   }
   Term@compiler/ir/tree(steps: kept, result: given)
 }
 test give_last_of_gives_a_value_that_is_named_and_then_given {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let named: fn(string) -> Value@compiler/ir/tree = |name| Value@compiler/ir/tree(at: at, kind: box(VAtom(a: Atom@compiler/ir/tree(at: at, kind: AVar(name: name)))));
-  let call = Value@compiler/ir/tree(at: at, kind: box(VCall(name: "f", type_args: empty_vec(), args: empty_vec())));
-  let steps: Vec[Step@compiler/ir/tree] = [StLet@compiler/ir/tree(name: "x", made: false, value: call), StLet@compiler/ir/tree(name: "y", made: false, value: named("x"))].to_vec();
-  give_last_of(steps, named("y")) == Term@compiler/ir/tree(steps: empty_vec(), result: call) and give_last_of(steps, named("z")).steps.len() == 2
+  let named: fn(string) -> Value@compiler/ir/tree = |name| Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom(a: Atom@compiler/ir/tree(at: at.clone(), kind: AVar(name: name)))));
+  let call = Value@compiler/ir/tree(at: at.clone(), kind: box(VCall(name: "f", type_args: empty_vec(), args: empty_vec())));
+  let steps: Vec[Step@compiler/ir/tree] = [StLet@compiler/ir/tree(name: "x", made: false, value: call.clone()), StLet@compiler/ir/tree(name: "y", made: false, value: named("x"))].to_vec();
+  give_last_of(steps.clone(), named("y")) == Term@compiler/ir/tree(steps: empty_vec(), result: call) and give_last_of(steps, named("z")).steps.len() == 2
 }
 
 impl LastGiven for Term@compiler/ir/tree {
-  fn give_last(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree { give_last_of(self.steps.map(|s| s.give_last()), self.result.give_last()) }
+  fn give_last(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
+    give_last_of(self.steps.into_iter().map(|s| s.give_last()).collect(), self.result.give_last())
+  }
 }
 
 pub fn with_last_values_given(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
@@ -58,7 +66,7 @@ pub fn with_last_values_given(self: IrProgram@compiler/ir/tree) -> IrProgram@com
 }
 
 trait Flattened {
-  fn flatten(self, once: OrderedMap@std/collections/ordered_map[string, bool]) -> self {
+  fn flatten(self, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> self {
     $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: Flattened]|part| code { $part.flatten(once) }))
   }
 }
@@ -76,40 +84,48 @@ impl[T: Flattened] Flattened for Vec[T] {}
 impl[T: Flattened] Flattened for Box[T] {}
 
 impl Flattened for Term@compiler/ir/tree {
-  fn flatten(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
+  fn flatten(self: Term@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
     let result = self.result.flatten(once);
-    let last = match result.opened(&once) {
-      Some(inner) => inner,
-      None() => Term@compiler/ir/tree(steps: empty_vec(), result: result)
-    };
+    let last = result.open_term(once);
     let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
-    for step in self.steps { steps = step.flatten(once).spread(&once, steps); }
+    for step in self.steps.into_iter() { steps = step.flatten(once).spread(once, steps); }
     Term@compiler/ir/tree(steps: if last.steps.is_empty() { steps } else { steps ++ last.steps }, result: last.result)
   }
 }
 
-fn opened(self: &Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[Term@compiler/ir/tree] {
+fn can_open(self: &Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
   match self.kind {
-    VBlock(body) => if body.steps.all(|s| s.names_bound@compiler/ir/tree([]).all(|name| once.is_set@compiler/ir/tree(name))) { Some(value: body) } else { None() },
+    VBlock(body) => body.steps.all(|s| s.names_bound@compiler/ir/tree([]).all(|name| once.is_set@compiler/ir/tree(name))),
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
-      | VBuiltin(..) | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+      | VBuiltin(..) | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => false
+  }
+}
+
+fn open_term(self: Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
+  if not self.can_open(once) { Term@compiler/ir/tree(steps: empty_vec(), result: self) }
+  else {
+    match self.kind {
+      VBlock(body) => body,
+      VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+        | VBuiltin(..) | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => Term@compiler/ir/tree(steps: empty_vec(), result: self)
+    }
   }
 }
 
 fn spread(self: Step@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool], done: Vec[Step@compiler/ir/tree]) -> Vec[Step@compiler/ir/tree] {
   match self {
-    StLet(name, made, value) => match value.opened(once) {
-      Some(body) => (done ++ body.steps).push(StLet@compiler/ir/tree(name: name, made: made, value: body.result)),
-      None() => done.push(self)
-    },
-    StFields(names, vectors, value) => match value.opened(once) {
-      Some(body) => (done ++ body.steps).push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: body.result)),
-      None() => done.push(self)
-    },
-    StRun(value) => match value.opened(once) {
-      Some(body) => (done ++ body.steps).push(StRun@compiler/ir/tree(value: body.result)),
-      None() => done.push(self)
-    }
+    StLet(name, made, value) => if value.can_open(once) {
+      let body = value.open_term(once);
+      (done ++ body.steps).push(StLet@compiler/ir/tree(name: name, made: made, value: body.result))
+    } else { done.push(StLet@compiler/ir/tree(name: name, made: made, value: value)) },
+    StFields(names, vectors, value) => if value.can_open(once) {
+      let body = value.open_term(once);
+      (done ++ body.steps).push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: body.result))
+    } else { done.push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: value)) },
+    StRun(value) => if value.can_open(once) {
+      let body = value.open_term(once);
+      (done ++ body.steps).push(StRun@compiler/ir/tree(value: body.result))
+    } else { done.push(StRun@compiler/ir/tree(value: value)) }
   }
 }
 
@@ -123,23 +139,26 @@ fn holds_block(self: &Value@compiler/ir/tree) -> bool {
 pub fn without_blocks(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
   self.map_funcs(|f|
     if not f.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.holds_block()) { f } else {
-      let mut updated = f; updated.body = updated.body.flatten(updated.names_bound_once()); updated
+      let once = f.names_bound_once();
+      let mut updated = f; updated.body = updated.body.flatten(&once); updated
     })
 }
 test without_blocks_moves_the_steps_of_a_block_before_it {
-  let flat = program_of_blocks(&["x", "y"].to_vec()).without_blocks().program_funcs().first_where(|f| f.name == "main").unwrap();
-  let kept = program_of_blocks(&["x", "x"].to_vec()).without_blocks().program_funcs().first_where(|f| f.name == "main").unwrap();
+  let flat_prog = program_of_blocks(&["x", "y"].to_vec()).without_blocks();
+  let kept_prog = program_of_blocks(&["x", "x"].to_vec()).without_blocks();
+  let flat = flat_prog.program_funcs().first_where(|f| f.name == "main").unwrap();
+  let kept = kept_prog.program_funcs().first_where(|f| f.name == "main").unwrap();
   flat.body.steps.len() == 2 and kept.body.steps.len() == 1
 }
 
 fn program_of_blocks(names: &[string]) -> IrProgram@compiler/ir/tree {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let one = Value@compiler/ir/tree(at: at, kind: box(VAtom(a: Atom@compiler/ir/tree(at: at, kind: AInt(value: 1)))));
+  let one = Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom(a: Atom@compiler/ir/tree(at: at.clone(), kind: AInt(value: 1)))));
   match names {
     [outer, ..others] => {
-      let block = Value@compiler/ir/tree(at: at, kind: box(VBlock(body: Term@compiler/ir/tree(steps: others.map(|name| StLet@compiler/ir/tree(name: name, made: false, value: one)), result: one))));
+      let block = Value@compiler/ir/tree(at: at, kind: box(VBlock(body: Term@compiler/ir/tree(steps: others.map(|name| StLet@compiler/ir/tree(name: name.clone(), made: false, value: one.clone())), result: one.clone()))));
       let main_f = IrFunc@compiler/ir/tree(name: "main", params: empty_vec(), param_ymm: empty_vec(), ret_ymm: false, ret_places: empty_vec(),
-        body: Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: outer, made: false, value: block)].to_vec(), result: one));
+        body: Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: outer.clone(), made: false, value: block)].to_vec(), result: one));
       ir_program_of@compiler/ir/tree(Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map(), inlined: empty_map()), [main_f].to_vec(), "main",
         empty_ordered_map@std/collections/ordered_map(), empty_function_hashes@compiler/check/hash())
     },
@@ -151,21 +170,24 @@ fn reads_in(self: &Vec[Atom@compiler/ir/tree], counts: OrderedMap@std/collection
   self.fold(counts, |so_far, a| a.count_read(so_far))
 }
 
-fn count_read(self: Atom@compiler/ir/tree, counts: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
+fn count_read(self: &Atom@compiler/ir/tree, counts: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
   match self.kind {
-    AVar(name) => counts.with_entry(name, counts.value_of(&name).unwrap_or(0) + 1),
+    AVar(name) => {
+      let next = counts.value_of(&name).copied().unwrap_or(0) + 1;
+      counts.with_entry(name.clone(), next)
+    },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => counts
   }
 }
 
-fn own_atoms(self: Value@compiler/ir/tree) -> Vec[Atom@compiler/ir/tree] {
+fn count_own_reads(self: &Value@compiler/ir/tree, counts: OrderedMap@std/collections/ordered_map[string, i64]) -> OrderedMap@std/collections/ordered_map[string, i64] {
   match self.kind {
-    VAtom(a) | VNeg(_, a) | VNot(a) | VCast(_, _, a) | VGet(a, _, _) | VShort(_, a, _) | VIf(a, _, _) | VSwitch(a, _) => [a].to_vec(),
-    VBinary(_, _, left, right) | VCompare(_, _, left, right) => [left, right].to_vec(),
-    VCall(_, _, args) | VBuiltin(_, args) => args,
-    VCallIndirect(callee, args, _, _) => args.push(callee),
-    VMake(_, _, fields) => fields.map(|f| f.value),
-    VBlock(_) | VRegion(..) => empty_vec()
+    VAtom(a) | VNeg(_, a) | VNot(a) | VCast(_, _, a) | VGet(a, _, _) | VShort(_, a, _) | VIf(a, _, _) | VSwitch(a, _) => a.count_read(counts),
+    VBinary(_, _, left, right) | VCompare(_, _, left, right) => right.count_read(left.count_read(counts)),
+    VCall(_, _, args) | VBuiltin(_, args) => args.reads_in(counts),
+    VCallIndirect(callee, args, _, _) => callee.count_read(args.reads_in(counts)),
+    VMake(_, _, fields) => fields.fold(counts, |acc, f| f.value.count_read(acc)),
+    VBlock(_) | VRegion(..) => counts
   }
 }
 
@@ -181,15 +203,18 @@ fn joins_its_reader(self: &Value@compiler/ir/tree) -> bool {
   }
 }
 
-fn marked_when(self: Step@compiler/ir/tree, read_once: fn(string) -> bool) -> Step@compiler/ir/tree {
+fn marked_when[F: fn(&string) -> bool](self: Step@compiler/ir/tree, read_once: F) -> Step@compiler/ir/tree {
   match self {
-    StLet(name, made, value) => StLet@compiler/ir/tree(name: name, made: made or (value.joins_its_reader() and read_once(name)), value: value),
+    StLet(name, made, value) => {
+      let mark_it = made or (value.joins_its_reader() and read_once(&name));
+      StLet@compiler/ir/tree(name: name, made: mark_it, value: value)
+    },
     StRun(_) | StFields(..) => self
   }
 }
 
 trait MarkedOnce {
-  fn mark(self, once: OrderedMap@std/collections/ordered_map[string, bool], reads: OrderedMap@std/collections/ordered_map[string, i64]) -> self {
+  fn mark(self, once: &OrderedMap@std/collections/ordered_map[string, bool], reads: &OrderedMap@std/collections/ordered_map[string, i64]) -> self {
     $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: MarkedOnce]|part| code { $part.mark(once, reads) }))
   }
 }
@@ -207,30 +232,31 @@ impl[T: MarkedOnce] MarkedOnce for Vec[T] {}
 impl[T: MarkedOnce] MarkedOnce for Box[T] {}
 
 impl MarkedOnce for Term@compiler/ir/tree {
-  fn mark(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], reads: OrderedMap@std/collections/ordered_map[string, i64]) -> Term@compiler/ir/tree {
-    let here = self.steps.fold(self.result.own_atoms().reads_in(empty_ordered_map@std/collections/ordered_map()), |counts, s| s.value_in().own_atoms().reads_in(counts));
-    let read_once: fn(string) -> bool = |name| once.is_set@compiler/ir/tree(&name) and reads.value_of(&name) == Some(value: &1) and here.value_of(&name) == Some(value: &1);
-    Term@compiler/ir/tree(steps: self.steps.map(|s| s.mark(once, reads).marked_when(read_once)), result: self.result.mark(once, reads))
+  fn mark(self: Term@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool], reads: &OrderedMap@std/collections/ordered_map[string, i64]) -> Term@compiler/ir/tree {
+    let here = self.steps.fold(self.result.count_own_reads(empty_ordered_map@std/collections/ordered_map()), |counts, s| s.value_in().count_own_reads(counts));
+    let steps = self.steps.into_iter().map(|s| s.mark(once, reads).marked_when(|name| once.is_set@compiler/ir/tree(name) and reads.value_of(name) == Some(value: &1) and here.value_of(name) == Some(value: &1))).collect();
+    Term@compiler/ir/tree(steps: steps, result: self.result.mark(once, reads))
   }
 }
 
 pub fn with_reads_marked(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
   self.map_funcs(|f| {
     let reads = f.body.fold_parts[Atom@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |counts, a| a.count_read(counts));
-    let mut updated = f; updated.body = updated.body.mark(updated.names_bound_once(), reads); updated
+    let once = f.names_bound_once();
+    let mut updated = f; updated.body = updated.body.mark(&once, &reads); updated
   })
 }
 
-#[derive(Equal)]
+#[derive(Clone, Equal)]
 record ThreeWay { width: IntKind@compiler/source, left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree }
 
 fn three_way(self: &Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[ThreeWay] {
   match self.kind {
     VBuiltin(which, args) => match which {
       MComparedInt(width) => {
-        let left = args.at(0);
-        let right = args.at(1);
-        if left.stays_same(once) and right.stays_same(once) { Some(value: ThreeWay(width: width, left: left, right: right)) } else { None() }
+        let left = &args.at(0);
+        let right = &args.at(1);
+        if left.stays_same(once) and right.stays_same(once) { Some(value: ThreeWay(width: width, left: left.clone(), right: right.clone())) } else { None() }
       },
       MHalt() | MStop() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte() | MByteAt() | MByteAtUnchecked() | MLen() | MVec(_)
         | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_)
@@ -251,13 +277,13 @@ fn stays_same(self: &Atom@compiler/ir/tree, once: &OrderedMap@std/collections/or
 
 fn found_for(self: &Atom@compiler/ir/tree, found: &OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> Option[ThreeWay] {
   match self.kind {
-    AVar(name) => found.value_of(&name),
+    AVar(name) => found.value_of(&name).cloned(),
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
   }
 }
 
 trait ComparedDirectly {
-  fn compare_directly(self, once: OrderedMap@std/collections/ordered_map[string, bool], found: OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> self {
+  fn compare_directly(self, once: &OrderedMap@std/collections/ordered_map[string, bool], found: &OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> self {
     $(map_fields[Value@compiler/ir/tree](code { self }, fn[F: ComparedDirectly]|part| code { $part.compare_directly(once, found) }))
   }
 }
@@ -271,38 +297,43 @@ impl ComparedDirectly for Step@compiler/ir/tree {}
 impl[T: ComparedDirectly] ComparedDirectly for Vec[T] {}
 
 impl ComparedDirectly for Value@compiler/ir/tree {
-  fn compare_directly(self: Value@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], found: OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> Value@compiler/ir/tree {
-    match self.kind {
-      VCompare(op, _, left, right) => {
+  fn compare_directly(self: Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool], found: &OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> Value@compiler/ir/tree {
+    let at = self.at;
+    let kind = match self.kind {
+      VCompare(op, compared, left, right) => {
         let zero = AInt@compiler/ir/tree(value: 0);
-        match left.found_for(&found) {
-          Some(both) => if right.kind == zero { self.with_kind(VCompare(op: op, compared: TInt(kind: both.width), left: both.left, right: both.right)) } else { self },
-          None() => match right.found_for(&found) {
-            Some(both) => if left.kind == zero { self.with_kind(VCompare(op: op, compared: TInt(kind: both.width), left: both.right, right: both.left)) } else { self },
-            None() => self
+        match left.found_for(found) {
+          Some(both) => if right.kind == zero { VCompare@compiler/ir/tree(op: op, compared: TInt@compiler/source(kind: both.width), left: both.left, right: both.right) } else { VCompare@compiler/ir/tree(op: op, compared: compared, left: left, right: right) },
+          None() => match right.found_for(found) {
+            Some(both) => if left.kind == zero { VCompare@compiler/ir/tree(op: op, compared: TInt@compiler/source(kind: both.width), left: both.right, right: both.left) } else { VCompare@compiler/ir/tree(op: op, compared: compared, left: left, right: right) },
+            None() => VCompare@compiler/ir/tree(op: op, compared: compared, left: left, right: right)
           }
         }
       },
-      others => self.with_kind(self.kind.compare_directly(once, found))
-    }
+      others => self.kind.compare_directly(once, found)
+    };
+    Value@compiler/ir/tree(at: at, kind: box(kind))
   }
 }
 
 impl ComparedDirectly for Term@compiler/ir/tree {
-  fn compare_directly(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool], found: OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> Term@compiler/ir/tree {
-    let mut known = found;
-    let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
-    for step in self.steps {
-      steps = steps.push(step.compare_directly(once, known));
-      match step {
-        StLet(name, _, value) => match value.three_way(&once) {
-          Some(both) => { if once.is_set@compiler/ir/tree(&name) { known = known.with_entry(name, both); } },
-          None() => {}
-        },
-        StRun(_) | StFields(..) => {}
+  fn compare_directly(self: Term@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool], found: &OrderedMap@std/collections/ordered_map[string, ThreeWay]) -> Term@compiler/ir/tree {
+    if self.steps.is_empty() { Term@compiler/ir/tree(steps: empty_vec(), result: self.result.compare_directly(once, found)) } else {
+      let mut known = found.clone();
+      let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
+      for step in self.steps.into_iter() {
+        let next_step = step.compare_directly(once, &known);
+        match &next_step {
+          StLet(name, _, value) => match value.three_way(once) {
+            Some(both) => { if once.is_set@compiler/ir/tree(&name) { known = known.with_entry(name.clone(), both); } },
+            None() => {}
+          },
+          StRun(_) | StFields(..) => {}
+        }
+        steps = steps.push(next_step);
       }
+      Term@compiler/ir/tree(steps: steps, result: self.result.compare_directly(once, &known))
     }
-    Term@compiler/ir/tree(steps: steps, result: self.result.compare_directly(once, known))
   }
 }
 
@@ -332,7 +363,7 @@ fn holds_three_way(self: &Value@compiler/ir/tree) -> bool {
 }
 
 fn without_unread_three_ways(self: Term@compiler/ir/tree, reads: &OrderedMap@std/collections/ordered_map[string, i64]) -> Term@compiler/ir/tree {
-  let steps = self.steps.filter(|s| match s {
+  let steps = self.steps.retain(|s| match s {
     StLet(name, _, value) => reads.contains(&name) or not value.is_three_way(),
     StRun(_) | StFields(..) => true
   });
@@ -342,25 +373,31 @@ fn without_unread_three_ways(self: Term@compiler/ir/tree, reads: &OrderedMap@std
 pub fn with_direct_compares(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
   self.map_funcs(|f|
     if not f.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.holds_three_way()) { f } else {
-      let direct = f.body.compare_directly(f.names_bound_once(), empty_ordered_map@std/collections/ordered_map());
+      let once = f.names_bound_once();
+      let empty_found: OrderedMap@std/collections/ordered_map[string, ThreeWay] = empty_ordered_map@std/collections/ordered_map();
+      let mut updated = f;
+      let direct = updated.body.compare_directly(&once, &empty_found);
       let reads = direct.fold_parts[Atom@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |counts, a| a.count_read(counts));
-      let mut updated = f; updated.body = direct.without_unread_three_ways(&reads); updated
+      updated.body = direct.without_unread_three_ways(&reads);
+      updated
     })
 }
 test a_three_way_result_tested_against_zero_compares_the_values_themselves {
-  let direct = program_testing_side(0).with_direct_compares().program_funcs().first_where(|f| f.name == "main").unwrap().body;
-  let kept = program_testing_side(1).with_direct_compares().program_funcs().first_where(|f| f.name == "main").unwrap().body;
-  let reads = direct.result.own_atoms().reads_in(empty_ordered_map@std/collections/ordered_map());
+  let direct_prog = program_testing_side(0).with_direct_compares();
+  let kept_prog = program_testing_side(1).with_direct_compares();
+  let direct = &direct_prog.program_funcs().first_where(|f| f.name == "main").unwrap().body;
+  let kept = &kept_prog.program_funcs().first_where(|f| f.name == "main").unwrap().body;
+  let reads = direct.result.count_own_reads(empty_ordered_map@std/collections/ordered_map());
   direct.steps.is_empty() and reads.contains("a") and reads.contains("b") and kept.steps.len() == 1
 }
 
 fn program_testing_side(limit: i64) -> IrProgram@compiler/ir/tree {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at, kind: AVar(name: name));
-  let side = Value@compiler/ir/tree(at: at, kind: box(VBuiltin(which: MComparedInt(width: IkI64()), args: [named("a"), named("b")].to_vec())));
-  let below: fn(Atom@compiler/ir/tree) -> Value@compiler/ir/tree = |right| Value@compiler/ir/tree(at: at, kind: box(VCompare(op: CmpLt(), compared: t_i64@compiler/source(), left: named("side"), right: right)));
-  let body: fn(Atom@compiler/ir/tree) -> Term@compiler/ir/tree = |right| Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: "side", made: false, value: side)].to_vec(), result: below(right));
-  let right = Atom@compiler/ir/tree(at: at, kind: AInt(value: limit));
+  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at.clone(), kind: AVar(name: name));
+  let side = Value@compiler/ir/tree(at: at.clone(), kind: box(VBuiltin(which: MComparedInt(width: IkI64()), args: [named("a"), named("b")].to_vec())));
+  let below: fn(Atom@compiler/ir/tree) -> Value@compiler/ir/tree = |right| Value@compiler/ir/tree(at: at.clone(), kind: box(VCompare(op: CmpLt(), compared: t_i64@compiler/source(), left: named("side"), right: right)));
+  let body: fn(Atom@compiler/ir/tree) -> Term@compiler/ir/tree = |right| Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: "side", made: false, value: side.clone())].to_vec(), result: below(right));
+  let right = Atom@compiler/ir/tree(at: at.clone(), kind: AInt(value: limit));
   ir_program_of@compiler/ir/tree(Shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), numberings: empty_map(), inlined: empty_map()),
     [IrFunc@compiler/ir/tree(name: "main", params: ["a", "b"].to_vec(), param_ymm: [false, false].to_vec(), ret_ymm: false, ret_places: empty_vec(), body: body(right))].to_vec(), "main", empty_ordered_map@std/collections/ordered_map(),
     empty_function_hashes@compiler/check/hash())

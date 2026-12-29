@@ -19,11 +19,11 @@ fn is_kept(self: &Atom@compiler/ir/tree, once: &OrderedMap@std/collections/order
   }
 }
 
-fn fields_made(self: Value@compiler/ir/tree) -> Vec[PlacedAtom@compiler/ir/tree] {
+fn fields_made['a](self: &'a Value@compiler/ir/tree) -> Option[&'a Vec[PlacedAtom@compiler/ir/tree]] {
   match self.kind {
-    VMake(_, _, fields) => fields,
+    VMake(_, _, fields) => Some(value: &fields),
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
-      | VBuiltin(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => empty_vec()
+      | VBuiltin(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
   }
 }
 
@@ -35,11 +35,11 @@ fn makes_record(self: &Value@compiler/ir/tree) -> bool {
   }
 }
 
-fn movable_name(self: Step@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[string] {
+fn movable_name(self: &Step@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[string] {
   match self {
-    StLet(name, _, value) => {
-      let fields = value.fields_made();
-      if fields.is_empty() or not name.is_bound_once(once) or not fields.all(|f| f.value.is_kept(once)) { None() } else { Some(value: name) }
+    StLet(name, _, value) => match value.fields_made() {
+      Some(fields) => if fields.is_empty() or not name.is_bound_once(once) or not fields.all(|f| f.value.is_kept(once)) { None() } else { Some(value: name.clone()) },
+      None() => None()
     },
     StRun(_) | StFields(..) => None()
   }
@@ -55,9 +55,9 @@ fn branches(self: &Value@compiler/ir/tree) -> i64 {
   }
 }
 
-fn read_first(self: Value@compiler/ir/tree) -> Vec[string] {
+fn read_first(self: &Value@compiler/ir/tree) -> Vec[string] {
   match self.kind {
-    VShort(_, atom, _) | VIf(atom, _, _) | VSwitch(atom, _) => atom.names_read(empty_ordered_map@std/collections/ordered_map()).entries().map(|e| e.key),
+    VShort(_, atom, _) | VIf(atom, _, _) | VSwitch(atom, _) => atom.names_read(empty_ordered_map@std/collections/ordered_map()).into_entries().into_iter().map(|e| e.key).collect(),
     VBlock(_) | VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
       | VMake(..) | VGet(..) | VRegion(..) => empty_vec()
   }
@@ -76,7 +76,7 @@ fn starting_with(self: Term@compiler/ir/tree, moved: &Vec[Step@compiler/ir/tree]
   let mut at = moved.len() - 1;
   while at >= 0 {
     if begun.reads_name_of(&moved.at(at)) {
-      begun = Term@compiler/ir/tree(steps: [moved.at(at)].to_vec() ++ begun.steps, result: begun.result);
+      begun = Term@compiler/ir/tree(steps: [moved.at(at).clone()].to_vec() ++ begun.steps, result: begun.result);
       count = count + 1;
     }
     at = at - 1;
@@ -90,12 +90,14 @@ fn with_new_names(self: Term@compiler/ir/tree, count: i64) -> Term@compiler/ir/t
   let mut steps = vec_with_capacity(self.steps.len());
   let mut rest = vec_with_capacity(self.steps.len());
   let mut at = 0;
-  for step in self.steps {
+  for step in self.steps.into_iter() {
     if at >= count { rest = rest.push(step); } else {
       match step {
         StLet(name, made, value) => {
-          steps = steps.push(StLet@compiler/ir/tree(name: name ++ mark, made: made, value: value.rename@compiler/ir/tree(renames, "", false).value));
-          renames = renames.with_entry(name, name ++ mark);
+          let new_name = name.clone() ++ &mark;
+          let renamed_val = value.rename@compiler/ir/tree(renames.clone(), "", false).value;
+          steps = steps.push(StLet@compiler/ir/tree(name: new_name.clone(), made: made, value: renamed_val));
+          renames = renames.with_entry(name, new_name);
         },
         StRun(_) | StFields(..) => { steps = steps.push(step); }
       }
@@ -110,14 +112,15 @@ fn starting_with(self: Value@compiler/ir/tree, moved: &Vec[Step@compiler/ir/tree
   if moved.is_empty() { self } else {
     let readers = self.kind.fold_parts[Term@compiler/ir/tree](0, |found, term| if moved.any(|step| term.reads_name_of(step)) { found + 1 } else { found });
     let is_shared = readers > 1;
+    let at = self.at;
     match self.kind {
-      VBlock(body) => self.with_kind(VBlock@compiler/ir/tree(body: body.starting_with(moved, is_shared))),
-      VShort(op, left, right) => self.with_kind(VShort@compiler/ir/tree(op: op, left: left, right: right.starting_with(moved, is_shared))),
-      VIf(cond, then_term, else_term) => self.with_kind(VIf@compiler/ir/tree(cond: cond, then_term: then_term.starting_with(moved, is_shared), else_term: else_term.starting_with(moved, is_shared))),
+      VBlock(body) => VBlock@compiler/ir/tree(body: body.starting_with(moved, is_shared)).made_at(at),
+      VShort(op, left, right) => VShort@compiler/ir/tree(op: op, left: left, right: right.starting_with(moved, is_shared)).made_at(at),
+      VIf(cond, then_term, else_term) => VIf@compiler/ir/tree(cond: cond, then_term: then_term.starting_with(moved, is_shared), else_term: else_term.starting_with(moved, is_shared)).made_at(at),
       VSwitch(scrutinee, arms) => {
         let mut placed = vec_with_capacity(arms.len());
-        for arm in arms { placed = placed.push(IrArm@compiler/ir/tree(cases: arm.cases, body: arm.body.starting_with(moved, is_shared))); }
-        self.with_kind(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: placed))
+        for arm in arms.into_iter() { placed = placed.push(IrArm@compiler/ir/tree(cases: arm.cases, body: arm.body.starting_with(moved, is_shared))); }
+        VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: placed).made_at(at)
       },
       VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..)
         | VGet(..) | VRegion(..) => panic("only a value with branches takes steps in")
@@ -127,17 +130,17 @@ fn starting_with(self: Value@compiler/ir/tree, moved: &Vec[Step@compiler/ir/tree
 
 record Candidate { at: i64, name: string, first: i64, last: i64 }
 
-fn read_at(self: Candidate, at: i64) -> Candidate { Candidate(at: self.at, name: self.name, first: if self.first < 0 { at } else { self.first }, last: at) }
+fn read_at(self: &Candidate, at: i64) -> Candidate { Candidate(at: self.at, name: self.name.clone(), first: if self.first < 0 { at } else { self.first }, last: at) }
 
-fn moved_with(self: Candidate, from: i64, to: i64) -> Candidate {
-  Candidate(at: self.at, name: self.name, first: if self.first == from and self.last == from { to } else { self.first }, last: self.last.max(to))
+fn moved_with(self: &Candidate, from: i64, to: i64) -> Candidate {
+  Candidate(at: self.at, name: self.name.clone(), first: if self.first == from and self.last == from { to } else { self.first }, last: self.last.max(to))
 }
 
 fn candidates(self: &Term@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[Candidate] {
   let mut found: Vec[Candidate] = empty_vec();
   for at in 0..self.steps.len() + 1 {
-    let value = if at == self.steps.len() { self.result } else { self.steps.at(at).value_in() };
-    for index in 0..found.len() { if value.mentions@compiler/ir/tree(&found.at(index).name) { found = found.with_at(index, found.at(index).read_at(at)); } }
+    let value = if at == self.steps.len() { &self.result } else { &self.steps.at(at).value_in() };
+    for index in 0..found.len() { if value.mentions@compiler/ir/tree(&found.at(index).name) { let next = found.at(index).read_at(at); found = found.with_at(index, next); } }
     if at < self.steps.len() {
       match self.steps.at(at).movable_name(once) {
         Some(name) => { found = found.push(Candidate(at: at, name: name, first: -1, last: -1)); },
@@ -160,38 +163,52 @@ fn has_branch_after_make(self: &Term@compiler/ir/tree, once: &OrderedMap@std/col
 
 fn moved_into(self: &Vec[Step@compiler/ir/tree], goes_to: &Vec[i64], to: i64) -> Vec[Step@compiler/ir/tree] {
   let mut moved = empty_vec();
-  for from in 0..self.len() { if goes_to.at(from) == to and from != to { moved = moved.push(self.at(from)); } }
+  for from in 0..self.len() { if goes_to.at(from) == to and from != to { moved = moved.push(self.at(from).clone()); } }
   moved
 }
 
 fn with_makes_moved(self: Term@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree using (late_next) {
   let count = self.steps.len();
-  let value_at: fn(i64) -> Value@compiler/ir/tree = |at| if at == count { self.result } else { self.steps.at(at).value_in() };
   let mut found = self.candidates(once);
-  let mut goes_to: Vec[i64] = vec_with_capacity(count);
-  for at in 0..count { goes_to = goes_to.push(at); }
+  let mut goes_to: Vec[i64] = vec_from(count, |at| at);
   let mut index = found.len() - 1;
   while index >= 0 {
-    let make = &found.at(index);
-    if make.first < 0 { goes_to = goes_to.with_at(make.at, -1); }
-    else if make.first == make.last and value_at(make.last).branches() > 0 and not value_at(make.last).read_first().contains(&make.name) {
-      goes_to = goes_to.with_at(make.at, make.last);
-      for other in 0..index {
-        if (&value_at(make.at)).mentions@compiler/ir/tree(&found.at(other).name) { found = found.with_at(other, found.at(other).moved_with(make.at, make.last)); }
+    let make_at = found.at(index).at;
+    let make_first = found.at(index).first;
+    let make_last = found.at(index).last;
+    let make_name = found.at(index).name.clone();
+    if make_first < 0 { goes_to = goes_to.with_at(make_at, -1); }
+    else {
+      let target = if make_last == count { &self.result } else { &self.steps.at(make_last).value_in() };
+      if make_first == make_last and target.branches() > 0 and not target.read_first().contains(&make_name) {
+        goes_to = goes_to.with_at(make_at, make_last);
+        let src = if make_at == count { &self.result } else { &self.steps.at(make_at).value_in() };
+        for other in 0..index {
+          if src.mentions@compiler/ir/tree(&found.at(other).name) { let next = found.at(other).moved_with(make_at, make_last); found = found.with_at(other, next); }
+        }
       }
     }
     index = index - 1;
   }
   let mut steps = vec_with_capacity(count);
   for at in 0..count {
-    if goes_to.at(at) == at { steps = steps.push(self.steps.at(at).with_value(value_at(at).starting_with(&self.steps.moved_into(&goes_to, at)))); }
+    if goes_to.at(at) == at {
+      let moved = self.steps.moved_into(&goes_to, at);
+      let step = match self.steps.at(at).clone() {
+        StLet(name, made, value) => StLet@compiler/ir/tree(name: name, made: made, value: value.starting_with(&moved)),
+        StRun(value) => StRun@compiler/ir/tree(value: value.starting_with(&moved)),
+        StFields(names, vectors, value) => StFields@compiler/ir/tree(names: names, vectors: vectors, value: value.starting_with(&moved))
+      };
+      steps = steps.push(step);
+    }
   }
-  Term@compiler/ir/tree(steps: steps, result: self.result.starting_with(&self.steps.moved_into(&goes_to, count)))
+  let moved_last = self.steps.moved_into(&goes_to, count);
+  Term@compiler/ir/tree(steps: steps, result: self.result.starting_with(&moved_last))
 }
 
 trait FieldsGiven {
-  fn with_fields_given(self, m: Making) -> self {
-    $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: FieldsGiven]|part| code { $part.with_fields_given(m) }))
+  fn with_fields_given(self, once: &OrderedMap@std/collections/ordered_map[string, bool], fields: &OrderedMap@std/collections/ordered_map[string, Vec[PlacedAtom@compiler/ir/tree]]) -> self {
+    $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: FieldsGiven]|part| code { $part.with_fields_given(once, fields) }))
   }
 }
 
@@ -204,55 +221,66 @@ impl FieldsGiven for IrArm@compiler/ir/tree {}
 impl[T: FieldsGiven] FieldsGiven for Vec[T] {}
 
 impl FieldsGiven for Value@compiler/ir/tree {
-  fn with_fields_given(self: Value@compiler/ir/tree, m: Making) -> Value@compiler/ir/tree {
+  fn with_fields_given(self: Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool], fields: &OrderedMap@std/collections/ordered_map[string, Vec[PlacedAtom@compiler/ir/tree]]) -> Value@compiler/ir/tree {
+    let at = self.at;
     match self.kind {
-      VGet(target, index, _) => match m.field_of(&target, index) {
-        Some(value) => self.with_kind(VAtom@compiler/ir/tree(a: value)),
-        None() => self
+      VGet(target, index, place) => match field_of(fields, &target, index) {
+        Some(value) => VAtom@compiler/ir/tree(a: value).made_at(at),
+        None() => VGet@compiler/ir/tree(target: target, index: index, place: place).made_at(at)
       },
-      VBlock(_) | VShort(..) | VIf(..) | VSwitch(..) | VRegion(..) => self.with_kind(self.kind.with_fields_given(m)),
-      VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) => self
+      VBlock(_) | VShort(..) | VIf(..) | VSwitch(..) | VRegion(..) => Value@compiler/ir/tree(at: at, kind: box(self.kind.with_fields_given(once, fields))),
+      VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) => Value@compiler/ir/tree(at: at, kind: self.kind)
     }
   }
 }
 
-fn field_of(self: &Making, target: &Atom@compiler/ir/tree, index: i64) -> Option[Atom@compiler/ir/tree] {
+fn field_of(fields: &OrderedMap@std/collections/ordered_map[string, Vec[PlacedAtom@compiler/ir/tree]], target: &Atom@compiler/ir/tree, index: i64) -> Option[Atom@compiler/ir/tree] {
   match target.kind {
-    AVar(name) => self.fields.value_of(&name)?.value_at@compiler/ir/tree(index),
+    AVar(name) => Some(value: fields.value_of(&name)?.value_at@compiler/ir/tree(index)?.clone()),
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
   }
 }
 
 impl FieldsGiven for Term@compiler/ir/tree {
-  fn with_fields_given(self: Term@compiler/ir/tree, m: Making) -> Term@compiler/ir/tree {
-    let mut now = m;
-    let mut steps = vec_with_capacity(self.steps.len());
-    for step in self.steps {
-      let value = step.value_in();
-      steps = steps.push(step.with_value(value.with_fields_given(now)));
-      if value.makes_record() {
-        match step.movable_name(&m.once) {
-          Some(made) => { now.fields = now.fields.with_entry(made, value.fields_made()); },
-          None() => {}
+  fn with_fields_given(self: Term@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool], fields: &OrderedMap@std/collections/ordered_map[string, Vec[PlacedAtom@compiler/ir/tree]]) -> Term@compiler/ir/tree {
+    if self.steps.is_empty() { Term@compiler/ir/tree(steps: empty_vec(), result: self.result.with_fields_given(once, fields)) } else {
+      let mut now = fields.clone();
+      let mut steps = vec_with_capacity(self.steps.len());
+      for step in self.steps.into_iter() {
+        let next_step = match step {
+          StLet(name, made, value) => StLet@compiler/ir/tree(name: name, made: made, value: value.with_fields_given(once, &now)),
+          StRun(value) => StRun@compiler/ir/tree(value: value.with_fields_given(once, &now)),
+          StFields(names, vectors, value) => StFields@compiler/ir/tree(names: names, vectors: vectors, value: value.with_fields_given(once, &now))
+        };
+        if next_step.value_in().makes_record() {
+          match next_step.movable_name(once) {
+            Some(made_name) => match next_step.value_in().fields_made() {
+              Some(made_fields) => { now = now.with_entry(made_name, made_fields.clone()); },
+              None() => {}
+            },
+            None() => {}
+          }
         }
+        steps = steps.push(next_step);
       }
+      Term@compiler/ir/tree(steps: steps, result: self.result.with_fields_given(once, &now))
     }
-    Term@compiler/ir/tree(steps: steps, result: self.result.with_fields_given(now))
   }
 }
 
 trait Late {
-  fn made_late(self, once: OrderedMap@std/collections/ordered_map[string, bool]) -> self using (late_next) {
+  fn made_late(self, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> self using (late_next) {
     $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: Late]|part| code { $part.made_late(once) }))
   }
 }
 
 impl Late for Value@compiler/ir/tree {
-  fn made_late(self: Value@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Value@compiler/ir/tree using (late_next) {
+  fn made_late(self: Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Value@compiler/ir/tree using (late_next) {
+    let at = self.at;
     match self.kind {
-      VBlock(_) | VShort(..) | VIf(..) | VSwitch(..) | VRegion(..) => self.with_kind(self.kind.made_late(once)),
+      VBlock(_) | VShort(..) | VIf(..) | VSwitch(..) | VRegion(..) => Value@compiler/ir/tree(at: at, kind: box(self.kind.made_late(once))),
       VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..)
-        | VGet(..) => self
+        | VGet(..) => Value@compiler/ir/tree(at: at, kind: self.kind)
     }
   }
 }
@@ -273,22 +301,31 @@ fn with_words_named(self: Step@compiler/ir/tree, once: &OrderedMap@std/collectio
 }
 
 fn without_blocks_around(self: Value@compiler/ir/tree) -> Term@compiler/ir/tree {
-  match self.block_body() {
-    None() => Term@compiler/ir/tree(steps: empty_vec(), result: self),
-    Some(body) => { let last = body.result.without_blocks_around(); Term@compiler/ir/tree(steps: body.steps ++ last.steps, result: last.result) }
+  match self.kind {
+    VBlock(body) => { let last = body.result.without_blocks_around(); Term@compiler/ir/tree(steps: body.steps ++ last.steps, result: last.result) },
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VBuiltin(..) | VMake(..) | VGet(..) | VRegion(..) | VSwitch(..) => Term@compiler/ir/tree(steps: empty_vec(), result: self)
   }
 }
 
-fn words_given(self: Step@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[Vec[Step@compiler/ir/tree]] {
+fn words_given(self: &Step@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[Vec[Step@compiler/ir/tree]] {
   match self {
     StFields(names, _, value) => {
-      let body = value.without_blocks_around();
-      let fields = body.result.fields_made();
-      let is_known = body.result.makes_record() and fields.len() == names.len() and fields.all(|f| f.value.is_kept(once))
-        and names.all(|name| name.is_bound_once(once)) and body.steps.all(|step| step.names_bound@compiler/ir/tree([]).all(|name| name.is_bound_once(once)));
+      let body = value.clone().without_blocks_around();
+      let is_known = match body.result.fields_made() {
+        Some(fields) => body.result.makes_record() and fields.len() == names.len() and fields.all(|f| f.value.is_kept(once))
+          and names.all(|name| name.is_bound_once(once)) and body.steps.all(|step| step.names_bound@compiler/ir/tree([]).all(|name| name.is_bound_once(once))),
+        None() => false
+      };
       if not is_known { None() } else {
         let mut steps = body.steps;
-        for f in fields { steps = steps.push(StLet@compiler/ir/tree(name: names.at(f.slot), made: true, value: value.with_kind(VAtom@compiler/ir/tree(a: f.value)))); }
+        match body.result.kind {
+          VMake(_, _, fields) => {
+            for f in fields.into_iter() { steps = steps.push(StLet@compiler/ir/tree(name: names.at(f.slot).clone(), made: true, value: VAtom@compiler/ir/tree(a: f.value).made_at(value.at.clone()))); }
+          },
+          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+            | VBuiltin(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => {}
+        }
         Some(value: steps)
       }
     },
@@ -307,47 +344,61 @@ fn makes_words_last(self: &Value@compiler/ir/tree, count: i64) -> bool {
   }
 }
 
-fn only_kept[T](self: &Vec[T], kept: &Vec[i64]) -> Vec[T] { kept.map(|at| self.at(at)) }
+fn only_kept[T: Clone](self: &Vec[T], kept: &Vec[i64]) -> Vec[T] { kept.map(|at| self.at(at).clone()) }
 
 fn with_words_kept(self: Term@compiler/ir/tree, kept: &Vec[i64]) -> Term@compiler/ir/tree { Term@compiler/ir/tree(steps: self.steps, result: self.result.with_words_kept(kept)) }
 
 fn with_words_kept(self: Value@compiler/ir/tree, kept: &Vec[i64]) -> Value@compiler/ir/tree {
+  let at = self.at;
   match self.kind {
     VMake(form, case_index, fields) => {
       let mut words: Vec[PlacedAtom@compiler/ir/tree] = vec_with_capacity(kept.len());
       for slot in 0..kept.len() {
         for f in fields {
-          if f.slot == kept.at(slot) { words = words.push(PlacedAtom@compiler/ir/tree(slot: slot, place: if f.place.stored.is_vector() { f.place } else { word_place@compiler/check/checked(slot) }, value: f.value)); }
+          if f.slot == kept.at(slot) { words = words.push(PlacedAtom@compiler/ir/tree(slot: slot, place: if f.place.stored.is_vector() { f.place } else { word_place@compiler/check/checked(slot) }, value: f.value.clone())); }
         }
       }
-      self.with_kind(VMake@compiler/ir/tree(form: form, case_index: case_index, fields: words))
+      VMake@compiler/ir/tree(form: form, case_index: case_index, fields: words).made_at(at)
     },
-    VBlock(body) => self.with_kind(VBlock@compiler/ir/tree(body: body.with_words_kept(kept))),
-    VIf(cond, then_term, else_term) => self.with_kind(VIf@compiler/ir/tree(cond: cond, then_term: then_term.with_words_kept(kept), else_term: else_term.with_words_kept(kept))),
-    VSwitch(scrutinee, arms) => self.with_kind(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: arms.map(|arm| IrArm@compiler/ir/tree(cases: arm.cases, body: arm.body.with_words_kept(kept))))),
+    VBlock(body) => VBlock@compiler/ir/tree(body: body.with_words_kept(kept)).made_at(at),
+    VIf(cond, then_term, else_term) => VIf@compiler/ir/tree(cond: cond, then_term: then_term.with_words_kept(kept), else_term: else_term.with_words_kept(kept)).made_at(at),
+    VSwitch(scrutinee, arms) => VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: arms.into_iter().map(|arm| IrArm@compiler/ir/tree(cases: arm.cases, body: arm.body.with_words_kept(kept))).collect()).made_at(at),
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
       | VGet(..) | VRegion(..) => panic("only a value that ends in words has some of them taken out")
   }
 }
 
-fn with_read_words(self: Term@compiler/ir/tree, at: i64) -> Step@compiler/ir/tree {
-  let step = self.steps.at(at);
-  match step {
-    StFields(names, vectors, value) => if value.branches() == 0 or not value.makes_words_last(names.len()) { step } else {
+fn read_words_for(self: &Term@compiler/ir/tree, at: i64) -> Option[Vec[i64]] {
+  match self.steps.at(at) {
+    StFields(names, _, value) => if value.branches() == 0 or not value.makes_words_last(names.len()) { None() } else {
       let mut read: Vec[i64] = empty_vec();
       for word in 0..names.len() { if self.steps.mentions_from@compiler/ir/tree(at + 1, &self.result, &names.at(word)) { read = read.push(word); } }
       let kept = if read.is_empty() { [0].to_vec() } else { read };
-      if kept.len() == names.len() { step } else { StFields@compiler/ir/tree(names: names.only_kept(&kept), vectors: vectors.only_kept(&kept), value: value.with_words_kept(&kept)) }
+      if kept.len() == names.len() { None() } else { Some(value: kept) }
     },
-    StLet(..) | StRun(_) => step
+    StLet(..) | StRun(_) => None()
   }
 }
 
 impl Late for Term@compiler/ir/tree {
-  fn made_late(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree using (late_next) {
-    let moved = if self.has_branch_after_make(&once) { self.with_makes_moved(&once) } else { self };
-    let mut steps = vec_with_capacity(moved.steps.len());
-    for at in 0..moved.steps.len() { steps = moved.with_read_words(at).made_late(once).with_words_named(&once, steps); }
+  fn made_late(self: Term@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree using (late_next) {
+    let moved = if self.has_branch_after_make(once) { self.with_makes_moved(once) } else { self };
+    let n = moved.steps.len();
+    let kept_per_step = vec_from(n, |at| moved.read_words_for(at));
+    let mut steps = vec_with_capacity(n);
+    let mut idx = 0;
+    for step in moved.steps.into_iter() {
+      let cur = idx;
+      idx = idx + 1;
+      let narrowed = match kept_per_step.at(cur) {
+        Some(kept) => match step {
+          StFields(names, vectors, value) => StFields@compiler/ir/tree(names: names.only_kept(&kept), vectors: vectors.only_kept(&kept), value: value.with_words_kept(&kept)),
+          StLet(..) | StRun(_) => step
+        },
+        None() => step
+      };
+      steps = narrowed.made_late(once).with_words_named(once, steps);
+    }
     Term@compiler/ir/tree(steps: steps, result: moved.result.made_late(once))
   }
 }
@@ -360,15 +411,17 @@ fn takes_words(self: &Step@compiler/ir/tree) -> bool {
 }
 
 fn has_make(self: &Step@compiler/ir/tree) -> bool {
-  self.takes_words() or not self.value_in().fields_made().is_empty() or self.fold_parts[Step@compiler/ir/tree](false, |seen, s| seen or s.has_make())
+  let has_fields = match self.value_in().fields_made() { Some(fs) => not fs.is_empty(), None() => false };
+  self.takes_words() or has_fields or self.fold_parts[Step@compiler/ir/tree](false, |seen, s| seen or s.has_make())
 }
 
 fn with_makes_late(self: IrFunc@compiler/ir/tree) -> IrFunc@compiler/ir/tree {
   if not self.body.fold_parts[Step@compiler/ir/tree](false, |seen, s| seen or s.has_make()) { self } else {
     region {
-      let making = Making(once: self.names_bound_once(), fields: empty_ordered_map@std/collections/ordered_map());
+      let once = self.names_bound_once();
+      let empty_fields: OrderedMap@std/collections/ordered_map[string, Vec[PlacedAtom@compiler/ir/tree]] = empty_ordered_map@std/collections/ordered_map();
       let mut updated = self;
-      updated.body = with mut late_next = 0 { updated.body.with_fields_given(making).made_late(making.once) };
+      updated.body = with mut late_next = 0 { updated.body.with_fields_given(&once, &empty_fields).made_late(&once) };
       updated
     }
   }
@@ -381,14 +434,14 @@ test with_makes_late_makes_a_record_only_in_the_branch_that_needs_it_whole {
 }
 test with_makes_late_names_a_record_again_in_each_branch_that_makes_it {
   let whole = late_term(&empty_vec(), late_read("r"));
-  let after = late_func(late_term(&[late_let("r", late_pair("a", "b"))].to_vec(), late_if(whole, whole))).with_makes_late();
+  let after = late_func(late_term(&[late_let("r", late_pair("a", "b"))].to_vec(), late_if(whole.clone(), whole))).with_makes_late();
   let once = after.names_bound_once();
   after.body.steps.is_empty() and once.is_set@compiler/ir/tree("r%late0") and once.is_set@compiler/ir/tree("r%late1")
 }
 test with_makes_late_leaves_a_record_that_is_read_before_the_branch {
   let steps = [late_let("r", late_pair("a", "b")), late_let("s", late_pair("r", "a")), late_let("n", late_value(VNot@compiler/ir/tree(operand: late_name("r"))))].to_vec();
   let after = late_func(late_term(&steps, late_if(late_term(&empty_vec(), late_read("s")), late_term(&empty_vec(), late_read("n"))))).with_makes_late();
-  after.body.steps == [steps.at(0), steps.at(2)].to_vec()
+  after.body.steps == [steps.at(0).clone(), steps.at(2).clone()].to_vec()
 }
 test with_makes_late_names_the_words_that_a_block_gives {
   let given = late_value(VBlock@compiler/ir/tree(body: late_term(&[late_let("n", late_value(VNot@compiler/ir/tree(operand: late_name("c"))))].to_vec(), late_pair("a", "n"))));
@@ -400,8 +453,8 @@ test with_makes_late_names_the_words_that_a_block_gives {
 test with_makes_late_takes_out_the_words_of_a_branch_that_nothing_reads {
   let words: fn(string, string) -> Step@compiler/ir/tree = |first, second| StFields@compiler/ir/tree(names: ["x", "y"].to_vec(), vectors: [false, false].to_vec(),
     value: late_if(late_term(&empty_vec(), late_pair(&first, &second)), late_term(&empty_vec(), late_pair(&second, &first))));
-  let after = late_func(late_term(&[words("a", "b")].to_vec(), late_read("y"))).with_makes_late().body.steps.at(0);
-  let atoms = after.fold_parts[Atom@compiler/ir/tree](empty_vec(), |found, a| found.push(a.kind));
+  let after = late_func(late_term(&[words("a", "b")].to_vec(), late_read("y"))).with_makes_late();
+  let atoms = after.body.steps.at(0).fold_parts[Atom@compiler/ir/tree](empty_vec(), |found, a| found.push(a.kind.clone()));
   atoms == [AVar@compiler/ir/tree(name: "c"), AVar@compiler/ir/tree(name: "b"), AVar@compiler/ir/tree(name: "a")].to_vec()
 }
 
@@ -419,7 +472,7 @@ fn late_read(name: string) -> Value@compiler/ir/tree { late_value(VAtom@compiler
 
 fn late_pair(first: &string, second: &string) -> Value@compiler/ir/tree {
   let place: fn(i64, string) -> PlacedAtom@compiler/ir/tree = |slot, name| PlacedAtom@compiler/ir/tree(slot: slot, place: word_place@compiler/check/checked(slot), value: late_name(name));
-  late_value(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0, fields: [place(0, first), place(1, second)].to_vec()))
+  late_value(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0, fields: [place(0, first.clone()), place(1, second.clone())].to_vec()))
 }
 
 fn late_let(name: string, value: Value@compiler/ir/tree) -> Step@compiler/ir/tree { StLet@compiler/ir/tree(name: name, made: true, value: value) }
