@@ -10,85 +10,90 @@ fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string
   region { prog.impls.check_impls_distinct@compiler/check/declare(&prog.traits, empty_map()) };
   let symbols = with_types.declare_traits@compiler/check/declare(&prog.traits).declare_consts@compiler/check/declare(&prog.consts)
     .declare_ambients@compiler/check/ambient(&prog.ambients).declare_funcs@compiler/check/declare(&prog.funcs);
-  let declared = Context@compiler/check/context(symbols: symbols, constraints: empty_vec(), impls: empty_map(), public: prog.public,
-    suggestions: suggestions, module: "", layers: layers, returning: None(),
-    closed: prog.traits.closed_members_table@compiler/check/declare/closed(empty_map()), owner: OwnerFunc@compiler/check/context(name: "", type_params: empty_vec(), consts: empty_vec(), is_impl: false), mut_locals: empty_map(),
-    language: prog.funcs.language_functions@compiler/check/context(&prog.traits, program_module), stage: program_stage@compiler/check/context(),
-    known_types: empty_map(), constants: empty_map(), statics: prog.consts.static_functions@compiler/check/declare/consts());
+  let mut tables = ProgramTables@compiler/check/context(symbols: symbols, impls: empty_map(), public: prog.public.clone(),
+    suggestions: suggestions, layers: layers,
+    closed: prog.traits.closed_members_table@compiler/check/declare/closed(empty_map()),
+    language: prog.funcs.language_functions@compiler/check/context(&prog.traits, program_module),
+    constants: empty_map(), statics: prog.consts.static_functions@compiler/check/declare/consts());
   let type_errors = region {
-    symbols.check_record_params@compiler/check/declare(&prog.records);
-    symbols.check_union_params@compiler/check/declare(&prog.unions);
-    symbols.check_func_params@compiler/check/declare(&prog.funcs);
+    let declared = tables.context();
+    declared.tables.symbols.check_record_params@compiler/check/declare(&prog.records);
+    declared.tables.symbols.check_union_params@compiler/check/declare(&prog.unions);
+    declared.tables.symbols.check_func_params@compiler/check/declare(&prog.funcs);
     let e1 = declared.check_record_types@compiler/check/declare(&prog.records, empty_vec());
     let e2 = declared.check_union_types@compiler/check/declare(&prog.unions, e1);
+    let no_union_errors = e2.is_empty();
     let e3 = declared.check_trait_types@compiler/check/declare(&prog.traits, e2);
-    if e2.is_empty() { check_types_end@compiler/check/declare(&prog.records, &prog.unions) };
+    if no_union_errors { check_types_end@compiler/check/declare(&prog.records, &prog.unions) };
     let e4 = declared.check_ambient_types@compiler/check/ambient(&prog.ambients, e3);
     let e5 = declared.check_const_types@compiler/check/declare/consts(&prog.consts, e4);
     declared.check_func_types@compiler/check/declare(&prog.funcs, e5)
   };
   if not type_errors.is_empty() { fail_all@compiler/report(&type_errors) };
-  declared.check_funcs_using@compiler/check/ambient(&prog.funcs);
+  tables.context().check_funcs_using@compiler/check/ambient(&prog.funcs);
   prog.check_externs_capable@compiler/check/ambient();
-  declared.check_traits_using@compiler/check/ambient(&prog.traits);
-  let written = declared.with_impls@compiler/check/declare(declared.impl_table@compiler/check/declare(&prog.impls, prog.traits.member_impls@compiler/check/declare/closed(empty_map())));
-  region { written.check_asked_traits@compiler/check/declare(&prog.impls) };
-  region { written.check_copied_types@compiler/check/traits(&prog.impls) };
-  let constants = written.constants_of@compiler/check/declare/consts(&prog);
-  let ctx = {
-    let mut updated = written;
-    updated.constants = constants.types;
-    updated
-  };
+  tables.context().check_traits_using@compiler/check/ambient(&prog.traits);
+  let impl_map = tables.context().impl_table@compiler/check/declare(&prog.impls, prog.traits.member_impls@compiler/check/declare/closed(empty_map()));
+  tables.impls = impl_map;
+  region { tables.context().check_asked_traits@compiler/check/declare(&prog.impls) };
+  region { tables.context().check_copied_types@compiler/check/traits(&prog.impls) };
+  tables.constants = prog.consts.written_types@compiler/check/declare/consts();
+  let constants = tables.context().constants_of@compiler/check/declare/consts(&prog);
+  tables.constants = constants.types.clone();
+  let ctx = tables.context();
   let views = ctx.union_views@compiler/check/declare(&prog.unions, ctx.record_views@compiler/check/declare(&prog.records, empty_map()));
   let shapes = prog.records.shapes_of@compiler/check/checked(&prog.unions, views);
-  let entry = ctx.check_root@compiler/check/declare(&prog.funcs, &requested_root, program_module);
+  let entry = ctx.clone().check_root@compiler/check/declare(&prog.funcs, &requested_root, program_module);
   let fn_impls = ctx.fn_impl_map@compiler/check/declare/closed(&prog.impls, empty_map());
   let base_written = ctx.with_fn_impls@compiler/check/declare/closed(&prog.funcs, &prog.impls, &fn_impls);
+  let root_name = match &entry {
+    None() => requested_root,
+    Some(_) => main_entry_root@compiler/check/declare
+  };
   let all_written = constants.funcs ++ match entry {
     None() => base_written,
     Some(f) => [f].to_vec() ++ base_written
   };
-  let root_name = match entry {
-    None() => requested_root,
-    Some(_) => main_entry_root@compiler/check/declare
-  };
   let d = Demand@compiler/check/rounds(funcs: all_written.func_table@compiler/check/rounds(empty_map()), impls_of: ctx.impl_names_by_trait_func@compiler/check/rounds(&prog.impls, empty_map()),
     by_func: prog.traits.traits_by_func@compiler/check/impls(empty_map()), shapes: shapes);
-  let reached = ctx.check_reached@compiler/check/rounds(&d, &all_written.without_on_demand@compiler/check/declare(&prog.impls), program_module,
-    (&(prog.consts.kept_functions@compiler/check/declare/consts() ++ prog.records.view_names@compiler/check/declare(&prog.unions))), root_name);
-  let expanded = ctx.expand_program_tests@compiler/check/tests(&d, &prog.funcs, program_module, reached, wanted_test);
+  let reached = ctx.clone().check_reached@compiler/check/rounds(&d, &all_written.without_on_demand@compiler/check/declare(&prog.impls), program_module,
+    (&(prog.consts.kept_functions@compiler/check/declare/consts() ++ prog.records.view_names@compiler/check/declare(&prog.unions))), root_name.clone());
+  let mut expanded = ctx.clone().expand_program_tests@compiler/check/tests(&d, &prog.funcs, program_module, reached, wanted_test);
   let fn_type_name = ctx.function_type_identity().unwrap_or(function_record_name@compiler/check/context);
-  let calls = CallRules@compiler/check/mono(traits: prog.traits.trait_func_set@compiler/check/declare(empty_map()), by_func: d.by_func,
-    closed: all_written.closed_flags_table@compiler/check/declare/closed(&ctx.closed, empty_map()), fn_type_name: fn_type_name, ctx: ctx);
+  let calls = CallRules@compiler/check/mono(traits: prog.traits.trait_func_set@compiler/check/declare(empty_map()), by_func: d.by_func.clone(),
+    closed: all_written.closed_flags_table@compiler/check/declare/closed(&ctx.tables.closed, empty_map()), fn_type_name: fn_type_name, ctx: ctx.clone());
   let templates = prog.funcs.written_templates@compiler/check/mono(&fn_impls, &prog.impls, empty_map());
-  let last = LastRound@compiler/check/mono(ctx: ctx, d: d, state: expanded, calls: calls, templates: templates,
+  let expanded_tests = expanded.tests;
+  expanded.tests = empty_vec();
+  let written = expanded.checked;
+  expanded.checked = empty_vec();
+  let last = LastRound@compiler/check/mono(ctx: ctx.clone(), d: d, state: expanded, calls: calls, templates: templates,
     known: empty_map(), known_reaches: empty_map(), extra: empty_vec());
   let parts = CompilerParts@compiler/check/macros(types: ctx.compiler_types(), passing: prog.passing_table@compiler/check/macros(),
     constants: constants.types, statics: constants.statics, wanted: prog.constants_checked_here(program_module), read_file: read_file);
-  let made = last.finish_program(&expanded.checked, parts, is_built);
-  let used_embeds = match &expanded.tests {
+  let made = last.finish_program(&written, parts, is_built);
+  let used_embeds = match &expanded_tests {
     [] => empty_vec(),
     [_, ..] => made.embeds
   };
   let placed = made.shapes.place_cases(ctx.lower_ambients@compiler/check/ambient(&prog, &made.funcs, &root_name), ctx.box_maker_identity());
   Program(shapes: placed.shapes, funcs: placed.funcs,
-    root: root_name, tests: expanded.tests, embeds: used_embeds,
+    root: root_name, tests: expanded_tests, embeds: used_embeds,
     package: prog.main_notes.read_main_notes(&made.texts).package_of@compiler/check/package(program_module), icon: prog.program_icon(&made.texts, os),
     hashes: made.hashes, copies: made.copies)
 }
 
 fn constants_checked_here(self: &Program@compiler/source, program_module: &string) -> Vec[string] {
-  self.consts.filter(|c| c.at.file.module_of@compiler/source().is_compiled_here@compiler/source(program_module)).map(|c| c.name)
+  self.consts.filter(|c| c.at.file.module_of@compiler/source().is_compiled_here@compiler/source(program_module)).map(|c| c.name.clone())
 }
 
 fn read_main_notes(self: &[NoteDecl@compiler/source], texts: &Map[string, bytes]) -> Vec[NoteDecl@compiler/source] {
-  self.map(|n| match n.kind {
+  self.map(|n| match &n.kind {
     NkConstant(name) => match texts.value_of(&name) {
-      Some(text) => { let mut read = n; read.kind = NkText@compiler/source(value: check_text@compiler/report(&read.at, text)); read },
-      None() => n
+      Some(text) => { let mut read = n.clone(); read.kind = NkText@compiler/source(value: check_text@compiler/report(&read.at, text.clone())); read },
+      None() => n.clone()
     },
-    NkFlag() | NkExpr(_) | NkText(_) | NkInt(_) | NkBool(_) => n
+    NkFlag() | NkExpr(_) | NkText(_) | NkInt(_) | NkBool(_) => n.clone()
   })
 }
 
@@ -103,9 +108,10 @@ test check_resolved_program_keeps_every_function_main_reaches {
     ++ "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { f(x) }\n"
     ++ "fn main() -> i64 { apply(Pair(a: 3).tagged(), |x| x + 1) }\n";
   let named = resolve_source(&src);
+  let suggestions = named.program.program_suggestions@compiler/resolve();
   let checked = named.program.check_resolved_program(
-    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false);
-  let names = checked.funcs.map(|f| f.name);
+    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false);
+  let names = checked.funcs.into_iter().map(|f| f.name).collect();
   names.contains("main") and names.contains("apply") and names.contains("tagged[Pair]")
 }
 test check_resolved_program_keeps_which_functions_are_const {
@@ -121,15 +127,17 @@ test check_resolved_program_keeps_which_functions_are_const {
     ++ "  same(p.tagged()) + p.read() + p.counted() + p.sized() + plain(1)\n"
     ++ "}\n";
   let named = resolve_source(&src);
+  let suggestions = named.program.program_suggestions@compiler/resolve();
   let checked = named.program.check_resolved_program(
-    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false);
-  checked.funcs.filter(|f| f.is_const).map(|f| f.name) == ["same[i64]", "counted#default[Pair]", "counted[Pair]", "tagged[Pair]"].to_vec()
+    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false);
+  checked.funcs.filter(|f| f.is_const).map(|f| f.name.clone()) == ["same[i64]", "counted#default[Pair]", "counted[Pair]", "tagged[Pair]"].to_vec()
 }
 
 fn copies_made_for(main_body: &string) -> i64 {
   let named = resolve_source(&("fn same[T](x: T) -> T { x }\nfn main() -> i64 { " ++ main_body ++ " }\n"));
+  let suggestions = named.program.program_suggestions@compiler/resolve();
   named.program.check_resolved_program(
-    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false).copies
+    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false).copies
 }
 test copies_made_for_counts_each_copy_of_a_generic_function_once {
   copies_made_for("1") == 0 and copies_made_for("same(1) + same(2)") == 1
@@ -145,38 +153,49 @@ fn finish_program(self: LastRound@compiler/check/mono, written: &Vec[Generic@com
   is_built: bool) -> FinishedProgram {
   let copied = region { self.funcs_with_instances(written) };
   let finished = copied.funcs.finish_funcs@compiler/check/macros(copied.shapes, parts, copied.growth);
-  match finished.growth {
-    None() => finished.as_program(&copied.growth, copied.shapes, finished.funcs, finished.hash_values(&copied.growth, &copied.shapes, &empty_map(), is_built)),
-    Some(growth) => match growth.round_after(&finished.funcs) {
+  if not finished.ran {
+    let hashes = finished.raw_hashes(&finished.growth, &finished.shapes, is_built);
+    as_program(finished.texts, finished.embeds, &finished.growth, finished.shapes, finished.funcs, hashes)
+  } else {
+    match finished.growth.round_after(&finished.funcs) {
       None() => {
-        let matched = growth.match_closures(finished.funcs);
-        finished.as_program(&growth, matched.shapes, matched.funcs, finished.hash_values(&growth, &growth.generics.shapes, &matched.renames, is_built))
+        let raw = finished.raw_hashes(&finished.growth, &finished.growth.generics.shapes, is_built);
+        let matched = finished.growth.match_closures(finished.funcs);
+        let hashes = rename_hashes(raw, &matched.renames);
+        as_program(finished.texts, finished.embeds, &finished.growth, matched.shapes, matched.funcs, hashes)
       },
-      Some(next) => next.finish_program(written, parts, is_built)
+      Some(next) => next.finish_program(written, finished.parts, is_built)
     }
   }
 }
 
-fn hash_values(self: &Finished@compiler/check/macros, growth: &Growth@compiler/check/mono, shapes: &Shapes@compiler/check/checked, renames: &Map[string, string],
+fn raw_hashes(self: &Finished@compiler/check/macros, growth: &Growth@compiler/check/mono, shapes: &Shapes@compiler/check/checked,
   is_built: bool) -> OrderedMap@std/collections/ordered_map[string, bytes] {
   region {
-    let hashes = if not is_built { empty_ordered_map@std/collections/ordered_map() }
-      else if self.funcs.ask_which_function@compiler/check/hash() { self.funcs.hash_values@compiler/check/hash(shapes, self.find_written_by(growth)) }
-      else { self.funcs.hash_value_names@compiler/check/hash() };
-    hashes.entries().fold(empty_ordered_map@std/collections/ordered_map(), |all, e| all.with_entry(renames.value_of(&e.key).unwrap_or(e.key), e.value))
+    if not is_built { empty_ordered_map@std/collections/ordered_map() }
+    else if self.funcs.ask_which_function@compiler/check/hash() { self.funcs.hash_values@compiler/check/hash(shapes, self.find_written_by(growth)) }
+    else { self.funcs.hash_value_names@compiler/check/hash() }
   }
 }
 
-fn as_program(self: Finished@compiler/check/macros, growth: &Growth@compiler/check/mono, shapes: Shapes@compiler/check/checked,
+fn rename_hashes(hashes: OrderedMap@std/collections/ordered_map[string, bytes], renames: &Map[string, string])
+  -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  if renames.len() == 0 { hashes } else {
+    hashes.entries().fold(empty_ordered_map@std/collections/ordered_map(), |all, e| all.with_entry(renames.value_of(&e.key).unwrap_or(&e.key).clone(), e.value.clone()))
+  }
+}
+
+fn as_program(texts: Map[string, bytes], embeds: Vec[string], growth: &Growth@compiler/check/mono, shapes: Shapes@compiler/check/checked,
   funcs: Vec[Func@compiler/check/checked], hashes: OrderedMap@std/collections/ordered_map[string, bytes]) -> FinishedProgram {
-  FinishedProgram(shapes: shapes, funcs: funcs, texts: self.texts, embeds: self.embeds, hashes: hashes, copies: growth.seen.made_count)
+  FinishedProgram(shapes: shapes, funcs: funcs, texts: texts, embeds: embeds, hashes: hashes, copies: growth.seen.made_count)
 }
 
 fn place_cases(self: Shapes@compiler/check/checked, funcs: Vec[Func@compiler/check/checked], box_maker: string) -> Unwrapped@compiler/check/checked {
   let unwrapped = self.without_wrappers(funcs, box_maker);
   let plain = unwrapped.shapes.with_records_inline(&unwrapped.funcs);
   let spaced = plain.shapes.with_spaces(&plain.funcs);
-  Unwrapped@compiler/check/checked(shapes: spaced, funcs: plain.funcs.resolve_case_shapes@compiler/check/mono(&spaced))
+  let funcs = plain.funcs.resolve_case_shapes@compiler/check/mono(&spaced);
+  Unwrapped@compiler/check/checked(shapes: spaced, funcs: funcs)
 }
 
 fn resolve_source(src: &string) -> Named@compiler/resolve {
@@ -204,7 +223,7 @@ fn check_program_for_test(self: Program@compiler/source, suggestions: Map[string
 }
 
 pub fn check_and_hash(program_path: string, root: string, os: string) -> CheckedStage@compiler/check/context using (bundled_root@compiler/workspace, io) {
-  let stage = find_program_at(program_path, root, os).check_stage_of(root, "");
+  let stage = find_program_at(program_path.clone(), root.clone(), os.clone()).check_stage_of(root.clone(), "");
   check_other_oses(program_path, &os, root);
   stage
 }
@@ -217,7 +236,11 @@ fn check_on(program_path: string, oses: &[string], root: string) -> i64 using (b
   match oses {
     [] => 0,
     [head, ..tail] => {
-      region { find_program_at(program_path, root, head).check_of(root, "", false); 0 };
+      region {
+        let found = find_program_at(program_path.clone(), root.clone(), head.clone());
+        found.named.check_of(&found.source.module, &found.os, root.clone(), "", false);
+        0
+      };
       check_on(program_path, tail, root)
     }
   }
@@ -226,26 +249,27 @@ fn check_on(program_path: string, oses: &[string], root: string) -> i64 using (b
 pub record NamedSource { source: LoadedProgram@compiler/workspace, named: Named@compiler/resolve, os: string }
 
 pub fn find_program_at(program_path: string, root: string, os: string) -> NamedSource using (bundled_root@compiler/workspace, io) {
-  let loaded = region { load_and_resolve_at@compiler/resolve(program_path, root, os) };
+  let loaded = region { load_and_resolve_at@compiler/resolve(program_path, root, os.clone()) };
   NamedSource(source: loaded.source, named: loaded.named, os: os)
 }
 
-fn check_of(self: NamedSource, root: string, wanted_test: &string, is_built: bool) -> Program@compiler/check/checked {
+fn check_of(self: Named@compiler/resolve, module: &string, os: &string, root: string, wanted_test: &string, is_built: bool) -> Program@compiler/check/checked {
   let root_name = if root.has_address@compiler/source() {
-    root.address_part@compiler/source().identity_in@compiler/source(&self.source.module, root.bare_name@compiler/source())
+    root.address_part@compiler/source().identity_in@compiler/source(module, root.bare_name@compiler/source())
   } else { root };
-  self.named.program.check_program_for_test(self.named.program.program_suggestions@compiler/resolve(),
-    root_name, &self.source.module, self.named.layers, wanted_test, &self.os, is_built)
+  let suggestions = self.program.program_suggestions@compiler/resolve();
+  self.program.check_program_for_test(suggestions,
+    root_name, module, self.layers, wanted_test, os, is_built)
 }
 
 pub fn check_stage_of(self: NamedSource, root: string, wanted_test: &string)
   -> CheckedStage@compiler/check/context using (bundled_root@compiler/workspace, io) {
-  let checked = region { self.check_of(root, wanted_test, true) };
+  let checked = region { self.named.check_of(&self.source.module, &self.os, root, wanted_test, true) };
   let hashes = region { checked.hash_functions@compiler/check/hash() };
   CheckedStage@compiler/check/context(source: self.source, checked: checked, hashes: hashes)
 }
 
 pub fn check_and_hash_for_test(program_path: string, root: string, wanted_test: &string, os: string)
   -> CheckedStage@compiler/check/context using (bundled_root@compiler/workspace, io) {
-  find_program_at(program_path, root, os).check_stage_of(root, wanted_test)
+  find_program_at(program_path, root.clone(), os).check_stage_of(root, wanted_test)
 }

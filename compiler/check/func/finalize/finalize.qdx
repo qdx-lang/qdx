@@ -1,9 +1,9 @@
-fn finalize_compare(self: &Solver@compiler/check/context, at: Pos@compiler/source, ctx: &Context@compiler/check/context, kind: Comparison@compiler/source,
+fn finalize_compare(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, at: Pos@compiler/source, ctx: &Context@compiler/check/context, kind: Comparison@compiler/source,
   left_at: &Pos@compiler/source, right_at: &Pos@compiler/source,
-  compared: Itype@compiler/check/context, left: PExpr@compiler/check/context, right: PExpr@compiler/check/context) -> Expr@compiler/check/checked {
+  compared: Itype@compiler/check/context, left: &PExpr@compiler/check/context, right: &PExpr@compiler/check/context) -> Expr@compiler/check/checked {
   let t = self.concrete_ty(compared);
-  let l = self.finalize_expr(left);
-  let r = self.finalize_expr(right);
+  let l = self.finalize_expr_ref(tables, left);
+  let r = self.finalize_expr_ref(tables, right);
   if t.is_simd_type() and kind.is_equality() {
     Expr@compiler/check/checked(at: at, kind: box(KBuiltin(which: t.compare_vectors@compiler/check/builtins(kind == CEq@compiler/source()), args: [l, r].to_vec())))
   } else if t.is_never@compiler/check/context() or (if kind.is_equality() { t.compared_by_machine@compiler/check/context() } else { t.ordered_by_machine@compiler/check/context() }) {
@@ -11,7 +11,7 @@ fn finalize_compare(self: &Solver@compiler/check/context, at: Pos@compiler/sourc
   } else if t.compared_by_machine@compiler/check/context() and not kind.is_equality() {
     fail@compiler/report(left_at, &("values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words@compiler/check/context()))
   } else {
-    let usable = ctx.trait_function_for@compiler/check/impls(t, ctx.find_operator(kind.comparison_trait().function));
+    let usable = ctx.trait_function_for@compiler/check/impls(t.clone(), ctx.find_operator(kind.comparison_trait().function));
     if usable.reason.len() != 0 {
       fail@compiler/report(left_at, &("values of type '" ++ t.type_name() ++ "' cannot be "
         ++ kind.comparison_words@compiler/check/context() ++ usable.reason))
@@ -23,10 +23,10 @@ fn finalize_compare(self: &Solver@compiler/check/context, at: Pos@compiler/sourc
         let bindings: Map[string, Ty@compiler/source] = match &sig.params {
           [] => empty_map(),
           [p0, ..later] => {
-            let b0 = p0.read_type@compiler/check/context().unify@compiler/check/context(t, empty_map[string, Ty@compiler/source]());
+            let b0 = p0.clone().read_type@compiler/check/context().unify@compiler/check/context(t.clone(), empty_map[string, Ty@compiler/source]());
             let b1 = match later {
               [] => b0,
-              [p1, ..] => p1.read_type@compiler/check/context().unify@compiler/check/context(t, b0)
+              [p1, ..] => p1.clone().read_type@compiler/check/context().unify@compiler/check/context(t.clone(), b0)
             };
             b1
           }
@@ -37,39 +37,44 @@ fn finalize_compare(self: &Solver@compiler/check/context, at: Pos@compiler/sourc
       }
     };
     let params = ctx.find_signature(&usable.chosen).map(|sig| sig.params).unwrap_or(empty_vec());
-    let call = Expr@compiler/check/checked(at: at, kind: box(KCall(name: usable.chosen, type_args: type_args, args: [l.lent_as(params.at(0), t), r.lent_as(params.at(1), t)].to_vec())));
-    let zero = Expr@compiler/check/checked(at: at, kind: box(KInt(value: 0)));
-    let by_call = Expr@compiler/check/checked(at: at, kind: box(match kind {
-      CEq() => call.kind,
+    let call = Expr@compiler/check/checked(at: at.clone(), kind: box(KCall(name: usable.chosen, type_args: type_args, args: [l.clone().lent_as(&params.at(0), &t), r.clone().lent_as(&params.at(1), &t)].to_vec())));
+    let zero = Expr@compiler/check/checked(at: at.clone(), kind: box(KInt(value: 0)));
+    let by_call = Expr@compiler/check/checked(at: at.clone(), kind: box(match kind {
+      CEq() => call.kind.inside,
       CNe() => KNot(operand: call),
       CLt() | CLe() | CGt() | CGe() => KCompare(op: kind.compare_op(), compared: t_i64@compiler/source(), left: call, right: zero)
     }));
-    Expr@compiler/check/checked(at: at, kind: box(KByType(of: t,
+    Expr@compiler/check/checked(at: at.clone(), kind: box(KByType(of: t.clone(),
       machine: Expr@compiler/check/checked(at: at, kind: box(KCompare(op: kind.compare_op(), compared: t, left: l, right: r))),
       other: by_call)))
   }
 }
 
-fn lent_as(self: Expr@compiler/check/checked, param: Ty@compiler/source, of: Ty@compiler/source) -> Expr@compiler/check/checked {
-  if param.read_type@compiler/check/context() == param { self } else {
-    let borrow = TRecord@compiler/source(name: borrow_type@compiler/source, args: [of].to_vec());
-    self.with_kind(KMake(of: borrow, case_index: 0, fields: [Placed@compiler/check/checked(slot: 0, value: self)].to_vec()))
+fn lent_as(self: Expr@compiler/check/checked, param: &Ty@compiler/source, of: &Ty@compiler/source) -> Expr@compiler/check/checked {
+  if &param.clone().read_type@compiler/check/context() == param { self } else {
+    let borrow = TRecord@compiler/source(name: borrow_type@compiler/source, args: [of.clone()].to_vec());
+    let at = self.at.clone();
+    Expr@compiler/check/checked(at: at, kind: box(KMake(of: borrow, case_index: 0, fields: [Placed@compiler/check/checked(slot: 0, value: self)].to_vec())))
   }
 }
 
-fn finalize_try(self: &Solver@compiler/check/context, at: Pos@compiler/source, ctx: &Context@compiler/check/context, operand: PExpr@compiler/check/context,
+fn finalize_try(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, at: Pos@compiler/source, ctx: &Context@compiler/check/context, operand: &PExpr@compiler/check/context,
   is_result: bool, ok_index: i64, err_index: i64, ret_union: string, operand_in: Itype@compiler/check/context, err_in: Itype@compiler/check/context,
   err_out: Ty@compiler/source, returned: Ty@compiler/source) -> Expr@compiler/check/checked {
-  let op_val = self.finalize_expr(operand);
-  let wrap = if is_result { ctx.wrap_error_case(&at, self.concrete_ty(err_in), err_out) } else { None() };
+  let op_val = self.finalize_expr_ref(tables, operand);
+  let wrap = if is_result { ctx.wrap_error_case(&at, &self.concrete_ty(err_in), &err_out) } else { None() };
   Expr@compiler/check/checked(at: at, kind: box(KTry(operand: op_val,
     shape: TryShape@compiler/check/checked(ok_index: ok_index, err_index: err_index,
       has_error: is_result, wrap_case: wrap, ret_union: ret_union, operand_type: self.concrete_ty(operand_in),
-      made_type: returned, returned_type: returned, error_type: err_out, kept: empty_vec(), kept_types: empty_vec()))))
+      made_type: returned.clone(), returned_type: returned, error_type: err_out, kept: empty_vec(), kept_types: empty_vec()))))
 }
 
 fn concrete_int_kind(self: &Solver@compiler/check/context, t: Itype@compiler/check/context) -> IntKind@compiler/source {
-  match self.concrete_ty(t) {
+  int_kind_from_ty(&self.concrete_ty(t))
+}
+
+fn int_kind_from_ty(t: &Ty@compiler/source) -> IntKind@compiler/source {
+  match t {
     TInt(kind) => kind,
     TNever() => IkI64@compiler/source(),
     TFloat(_) | TBool() | TBytes() | TString() | TChar() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
@@ -81,8 +86,10 @@ const word_bits: i64 = 64
 
 fn quad_literal(at: Pos@compiler/source, value: WrittenFloat@compiler/source, shown: &string) -> ExprKind@compiler/check/checked {
   let bits = float_exact_bits(&at, value, shown, FkF128@compiler/source());
+  let low = bits.exact_low_word();
+  let high = bits.exact_shr(word_bits).exact_low_word();
   KBuiltin(which: MFloat@compiler/check/builtins(op: FoFromWords()),
-    args: [at.word_at(bits.exact_shr(word_bits).exact_low_word()), at.word_at(bits.exact_low_word())].to_vec())
+    args: [at.clone().word_at(high), at.word_at(low)].to_vec())
 }
 
 fn word_at(self: Pos@compiler/source, word: i64) -> Expr@compiler/check/checked { Expr@compiler/check/checked(at: self, kind: box(KInt(value: word))) }
@@ -102,7 +109,7 @@ test float_bits_sets_the_sign_of_every_value_but_zero {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
   let minus_two = WfLiteral@compiler/source(value: ExactDecimal@compiler/source(digits: (-2).exact_from_int@compiler/source(), tens: 0));
   let nothing = WfNegated@compiler/source(of: box(WfLiteral@compiler/source(value: ExactDecimal@compiler/source(digits: exact_zero@compiler/source(), tens: -1))));
-  float_bits(&at, minus_two, "-2.0", FkF64@compiler/source()) == i64(u64(0xC000000000000000))
+  float_bits(&at, minus_two.clone(), "-2.0", FkF64@compiler/source()) == i64(u64(0xC000000000000000))
     and float_bits(&at, minus_two, "-2.0", FkF32@compiler/source()) == 0xC0000000
     and float_bits(&at, nothing, "-0.0", FkF64@compiler/source()) == 0
 }
@@ -111,11 +118,11 @@ fn convert(from: &Ty@compiler/source, to: &Ty@compiler/source, operand: Expr@com
   match to {
     TInt(into) => match from.float_kind_of() {
       Some(kind) => KBuiltin(which: MFloat@compiler/check/builtins(op: FoToInt(from: kind, to: into)), args: [operand].to_vec()),
-      None() => if from == TChar() { operand.kind }
+      None() => if from == TChar() { operand.kind.inside }
         else { KCast(from: from.int_kind_of().unwrap_or(IkI64@compiler/source()), to: into, operand: operand) }
     },
     TFloat(into) => match from.float_kind_of() {
-      Some(kind) => if kind == into { operand.kind }
+      Some(kind) => if kind == into { operand.kind.inside }
         else { KBuiltin(which: MFloat@compiler/check/builtins(op: FoResized(from: kind, to: into)), args: [operand].to_vec()) },
       None() => KBuiltin(which: MFloat@compiler/check/builtins(op: FoFromInt(from: from.int_kind_of().unwrap_or(IkI64@compiler/source()), to: into)),
         args: [operand].to_vec())
@@ -162,13 +169,13 @@ fn int_vector_op(self: ArithOp@compiler/check/checked, elem: IntKind@compiler/so
   })
 }
 
-fn finalize_literal(self: &Solver@compiler/check/context, at: &Pos@compiler/source, value: ExactInt@compiler/source,
+fn finalize_literal(self: &Solver@compiler/check/context, at: &Pos@compiler/source, value: &ExactInt@compiler/source,
   hex: bool, text: &string, of: Itype@compiler/check/context) -> ExprKind@compiler/check/checked {
   let kind = self.concrete_int_kind(of);
   match value.exact_to_canonical(kind, hex) {
     Some(word) => KInt(value: word),
     None() => {
-      let shown = if text.len() > 0 { text } else { &value.exact_to_text() };
+      let shown = if text.len() > 0 { text } else { &value.clone().exact_to_text() };
       if hex {
         fail@compiler/report(at, &("number " ++ shown ++ " does not fit in " ++ kind.int_kind_name()
           ++ " (" ++ kind.int_bits().to_text() ++ " bits)"))
@@ -193,169 +200,193 @@ fn is_bool_or_append_arith(self: ArithOp@compiler/check/checked) -> bool {
     or self == ArithOr@compiler/check/checked()
 }
 
-fn finalize_captures(self: &Solver@compiler/check/context, captures: &Vec[PCapture@compiler/check/context]) -> Vec[Captured@compiler/check/checked] {
-  captures.map(|c| Captured@compiler/check/checked(name: c.name, type: self.concrete_ty(c.type), value: self.finalize_expr(c.value)))
+fn finalize_captures(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, captures: &Vec[PCapture@compiler/check/context]) -> Vec[Captured@compiler/check/checked] {
+  captures.map(|c| Captured@compiler/check/checked(name: c.name.clone(), type: self.concrete_ty(c.type.clone()), value: self.finalize_expr_ref(tables, &c.value)))
 }
 
-pub fn finalize_expr(self: &Solver@compiler/check/context, e: PExpr@compiler/check/context) -> Expr@compiler/check/checked {
-  Expr@compiler/check/checked(at: e.at, kind: box(match e.kind {
-    PeInt(value, hex, text, of) => self.finalize_literal(&e.at, value, hex, &text, of),
-    PeFloat(value, shown, of) => match self.concrete_ty(of).float_kind_of() {
-      Some(kind) => if kind == FkF128@compiler/source() { quad_literal(e.at, value, &shown) }
-        else { KBuiltin(which: MFloat@compiler/check/builtins(op: FoConstant(kind: kind, bits: float_bits(&e.at, value, &shown, kind))), args: empty_vec()) },
+pub fn finalize_expr(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, e: PExpr@compiler/check/context) -> Expr@compiler/check/checked {
+  self.finalize_expr_ref(tables, &e)
+}
+
+fn finalize_expr_ref(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, e: &PExpr@compiler/check/context) -> Expr@compiler/check/checked {
+  Expr@compiler/check/checked(at: e.at.clone(), kind: box(match &e.kind.inside {
+    PeInt(value, hex, text, of) => self.finalize_literal(&e.at, &value, hex, &text, of.clone()),
+    PeFloat(value, shown, of) => match self.concrete_ty(of.clone()).float_kind_of() {
+      Some(kind) => if kind == FkF128@compiler/source() { quad_literal(e.at.clone(), value.clone(), &shown) }
+        else { KBuiltin(which: MFloat@compiler/check/builtins(op: FoConstant(kind: kind, bits: float_bits(&e.at, value.clone(), &shown, kind))), args: empty_vec()) },
       None() => panic("a float literal has a type that is not a float")
     },
     PeBool(value) => KBool(value: value),
     PeBytes(text, of) => {
-      if self.concrete_ty(of) == TString() { check_text@compiler/report(&e.at, text); };
-      KBytes(text: text)
+      if self.concrete_ty(of.clone()) == TString() { check_text@compiler/report(&e.at, text.clone()); };
+      KBytes(text: text.clone())
     },
     PeChar(value, written, of) => {
-      if self.concrete_ty(of) != TChar() { check_ascii(&e.at, value, &written); };
+      if self.concrete_ty(of.clone()) != TChar() { check_ascii(&e.at, value, &written); };
       KInt(value: value)
     },
-    PeVar(name) => KVar(name: name),
-    PeConstant(name) => KCall(name: name, type_args: empty_vec(), args: empty_vec()),
+    PeVar(name) => KVar(name: name.clone()),
+    PeConstant(name) => KCall(name: name.clone(), type_args: empty_vec(), args: empty_vec()),
     PeStatic(name, place, type) => {
-      let mention = Expr@compiler/check/checked(at: e.at, kind: box(KCall(name: place, type_args: empty_vec(), args: empty_vec())));
-      let read = Expr@compiler/check/checked(at: e.at, kind: box(KCall(name: name, type_args: empty_vec(), args: empty_vec())));
-      KBlock(body: Block@compiler/check/checked(stmts: [SRun@compiler/check/checked(value: mention)].to_vec(), result: read), made: type)
+      let mention = Expr@compiler/check/checked(at: e.at.clone(), kind: box(KCall(name: place.clone(), type_args: empty_vec(), args: empty_vec())));
+      let read = Expr@compiler/check/checked(at: e.at.clone(), kind: box(KCall(name: name.clone(), type_args: empty_vec(), args: empty_vec())));
+      KBlock(body: Block@compiler/check/checked(stmts: [SRun@compiler/check/checked(value: mention)].to_vec(), result: read), made: type.clone())
     },
-    PeFn(ctx, name, shown, sig, type_args, fn_type) => {
+    PeFn(local, name, shown, sig, type_args, fn_type) => {
+      let ctx = local.clone().with_tables(tables);
       let concrete = self.all_concrete_ty(&type_args);
       ctx.check_constrained_args(&e.at, &shown, &sig, &sig.type_params, &concrete);
-      KFn(name: name, type_args: concrete, fn_type: self.concrete_ty(fn_type), captures: empty_vec())
+      KFn(name: name.clone(), type_args: concrete, fn_type: self.concrete_ty(fn_type.clone()), captures: empty_vec())
     },
-    PeClosure(name, type_args, fn_type, captures) => KFn(name: name, type_args: type_args,
-      fn_type: self.concrete_ty(fn_type), captures: self.finalize_captures(&captures)),
-    PeNeg(operand, of) => match self.concrete_ty(of).float_kind_of() {
-      Some(kind) => KBuiltin(which: MFloat@compiler/check/builtins(op: FoNeg(kind: kind)), args: [self.finalize_expr(operand)].to_vec()),
-      None() => match self.concrete_ty(of).float_lanes_of() {
-        Some(lanes) => KBuiltin(which: MSimd@compiler/check/builtins(op: SoFloat@compiler/check/builtins(op: FvNeg@compiler/check/builtins(), kind: lanes)),
-          args: [self.finalize_expr(operand)].to_vec()),
-        None() => KNeg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand))
+    PeClosure(name, type_args, fn_type, captures) => KFn(name: name.clone(), type_args: type_args.clone(),
+      fn_type: self.concrete_ty(fn_type.clone()), captures: self.finalize_captures(tables, &captures)),
+    PeNeg(operand, of) => {
+      let t = self.concrete_ty(of.clone());
+      match t.float_kind_of() {
+        Some(kind) => KBuiltin(which: MFloat@compiler/check/builtins(op: FoNeg(kind: kind)), args: [self.finalize_expr_ref(tables, &operand)].to_vec()),
+        None() => match t.float_lanes_of() {
+          Some(lanes) => KBuiltin(which: MSimd@compiler/check/builtins(op: SoFloat@compiler/check/builtins(op: FvNeg@compiler/check/builtins(), kind: lanes)),
+            args: [self.finalize_expr_ref(tables, &operand)].to_vec()),
+          None() => KNeg(kind: int_kind_from_ty(&t), operand: self.finalize_expr_ref(tables, &operand))
+        }
       }
     },
-    PeComplement(operand, of) => match self.concrete_ty(of) {
-      TSimd(_) => KBuiltin(which: MSimd@compiler/check/builtins(op: SoNot@compiler/check/builtins()), args: [self.finalize_expr(operand)].to_vec()),
-      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
-        | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) => {
-        let kind = self.concrete_int_kind(of);
-        KBinary(op: ArithBitXor@compiler/check/checked(), kind: kind,
-          left: self.finalize_expr(operand),
-          right: Expr@compiler/check/checked(at: e.at, kind: box(KInt(value: kind.complement_mask()))))
+    PeComplement(operand, of) => {
+      let t = self.concrete_ty(of.clone());
+      match &t {
+        TSimd(_) => KBuiltin(which: MSimd@compiler/check/builtins(op: SoNot@compiler/check/builtins()), args: [self.finalize_expr_ref(tables, &operand)].to_vec()),
+        TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
+          | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) => {
+          let kind = int_kind_from_ty(&t);
+          KBinary(op: ArithBitXor@compiler/check/checked(), kind: kind,
+            left: self.finalize_expr_ref(tables, &operand),
+            right: Expr@compiler/check/checked(at: e.at.clone(), kind: box(KInt(value: kind.complement_mask()))))
+        }
       }
     },
-    PeNot(operand) => KNot(operand: self.finalize_expr(operand)),
-    PeBinary(op, of, left, right) => match self.concrete_ty(of) {
-      TSimd(lane) => KBuiltin(which: match lane {
-        LkFloat(kind) => MSimd@compiler/check/builtins(op: SoFloat@compiler/check/builtins(op: op.float_vector_op(), kind: kind)),
-        LkInt(elem) => op.int_vector_op(elem)
-      }, args: [self.finalize_expr(left), self.finalize_expr(right)].to_vec()),
-      TFloat(kind) => if kind == FkF128@compiler/source() {
-        fail@compiler/report(&e.at, "these numbers become f128 only after they are calculated with, so give the name that holds them the type f128")
-      } else { KBuiltin(which: op.float_op(kind), args: [self.finalize_expr(left), self.finalize_expr(right)].to_vec()) },
-      TInt(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
-        | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) =>
-        if op.is_bool_or_append_arith() {
-          KBinary(op: op, kind: IkI64@compiler/source(), left: self.finalize_expr(left), right: self.finalize_expr(right))
-        } else { KBinary(op: op, kind: self.concrete_int_kind(of), left: self.finalize_expr(left), right: self.finalize_expr(right)) }
+    PeNot(operand) => KNot(operand: self.finalize_expr_ref(tables, &operand)),
+    PeBinary(op, of, left, right) => {
+      let t = self.concrete_ty(of.clone());
+      match &t {
+        TSimd(lane) => KBuiltin(which: match lane {
+          LkFloat(kind) => MSimd@compiler/check/builtins(op: SoFloat@compiler/check/builtins(op: op.float_vector_op(), kind: kind)),
+          LkInt(elem) => op.int_vector_op(elem)
+        }, args: [self.finalize_expr_ref(tables, &left), self.finalize_expr_ref(tables, &right)].to_vec()),
+        TFloat(kind) => if kind == FkF128@compiler/source() {
+          fail@compiler/report(&e.at, "these numbers become f128 only after they are calculated with, so give the name that holds them the type f128")
+        } else { KBuiltin(which: op.float_op(kind), args: [self.finalize_expr_ref(tables, &left), self.finalize_expr_ref(tables, &right)].to_vec()) },
+        TInt(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
+          | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) =>
+          if op.is_bool_or_append_arith() {
+            KBinary(op: op, kind: IkI64@compiler/source(), left: self.finalize_expr_ref(tables, &left), right: self.finalize_expr_ref(tables, &right))
+          } else { KBinary(op: op, kind: int_kind_from_ty(&t), left: self.finalize_expr_ref(tables, &left), right: self.finalize_expr_ref(tables, &right)) }
+      }
     },
     PeCast(from, to, operand) =>
-      convert(&self.concrete_ty(from), &to, self.finalize_expr(operand)),
-    PeCompare(ctx, kind, left_at, right_at, compared, left, right) =>
-      self.finalize_compare(e.at, &ctx, kind, &left_at, &right_at, compared, left, right).kind,
-    PeIf(cond, then_block, else_block, made) => KIf(cond: self.finalize_expr(cond),
-      then_block: self.finalize_block(then_block), else_block: self.finalize_block(else_block), made: self.concrete_ty(made)),
-    PeCall(ctx, name, shown, sig, type_args, args) => {
+      convert(&self.concrete_ty(from.clone()), &to, self.finalize_expr_ref(tables, &operand)),
+    PeCompare(local, kind, left_at, right_at, compared, left, right) => {
+      let ctx = local.clone().with_tables(tables);
+      self.finalize_compare(tables, e.at.clone(), &ctx, kind, &left_at, &right_at, compared.clone(), &left, &right).kind.inside
+    },
+    PeIf(cond, then_block, else_block, made) => KIf(cond: self.finalize_expr_ref(tables, &cond),
+      then_block: self.finalize_block_ref(tables, &then_block), else_block: self.finalize_block_ref(tables, &else_block), made: self.concrete_ty(made.clone())),
+    PeCall(local, name, shown, sig, type_args, args) => {
+      let ctx = local.clone().with_tables(tables);
       let concrete = self.all_concrete_ty(&type_args);
       ctx.check_constrained_args(&e.at, &shown, &sig, &sig.type_params, &concrete);
       ctx.check_clone@compiler/check/traits(&e.at, &name, &concrete);
-      call_kind(&e.at, name, sig, concrete, self.finalize_exprs(&args))
+      call_kind(&e.at, name.clone(), &sig, concrete, self.finalize_exprs(tables, &args))
     },
     PeCallIndirect(callee, args, taken, ret) =>
-      KCallIndirect(callee: self.finalize_expr(callee), args: self.finalize_exprs(&args), taken: self.all_concrete_ty(&taken), ret: self.concrete_ty(ret)),
-    PeCallPoly(ctx, callee, fn_type, type_args, args, ret) => {
-      let concrete_fn = self.concrete_ty(fn_type);
+      KCallIndirect(callee: self.finalize_expr_ref(tables, &callee), args: self.finalize_exprs(tables, &args), taken: self.all_concrete_ty(&taken), ret: self.concrete_ty(ret.clone())),
+    PeCallPoly(local, callee, fn_type, type_args, args, ret) => {
+      let ctx = local.clone().with_tables(tables);
+      let concrete_fn = self.concrete_ty(fn_type.clone());
       let concrete_args = self.all_concrete_ty(&type_args);
-      match concrete_fn {
+      match &concrete_fn {
         TPolyFn(tp, cs, _, _, _) => ctx.check_poly_fn_args(&e.at, &concrete_fn.type_name(), &tp, &concrete_args, &cs),
         TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
           | TUnion(..) | TParam(_) | TFn(..) | TVec(_) | TSimd(_) | TTuple(_) => 0
       };
-      KCallPoly(callee: self.finalize_expr(callee), fn_type: concrete_fn, type_args: concrete_args,
-        args: self.finalize_exprs(&args), ret: self.concrete_ty(ret))
+      KCallPoly(callee: self.finalize_expr_ref(tables, &callee), fn_type: concrete_fn, type_args: concrete_args,
+        args: self.finalize_exprs(tables, &args), ret: self.concrete_ty(ret.clone()))
     },
     PeMake(of, case_index, fields) =>
-      KMake(of: self.concrete_ty(of), case_index: case_index, fields: self.finalize_fields(&fields)),
-    PeBlock(body, made) => KBlock(body: self.finalize_block(body), made: self.concrete_ty(made)),
-    PeGet(target, index, of) => KGet(target: self.finalize_expr(target), index: index, of: self.concrete_ty(of)),
-    PeRegion(body, kept) => KRegion(body: self.finalize_block(body), kept: self.concrete_ty(kept)),
+      KMake(of: self.concrete_ty(of.clone()), case_index: case_index, fields: self.finalize_fields(tables, &fields)),
+    PeBlock(body, made) => KBlock(body: self.finalize_block_ref(tables, &body), made: self.concrete_ty(made.clone())),
+    PeGet(target, index, of) => KGet(target: self.finalize_expr_ref(tables, &target), index: index, of: self.concrete_ty(of.clone())),
+    PeRegion(body, kept) => KRegion(body: self.finalize_block_ref(tables, &body), kept: self.concrete_ty(kept.clone())),
     PeSwitch(scrutinee, arms, of, made) =>
-      KSwitch(scrutinee: self.finalize_expr(scrutinee), arms: self.finalize_arms(&arms), of: self.concrete_ty(of),
-        made: self.concrete_ty(made)),
+      KSwitch(scrutinee: self.finalize_expr_ref(tables, &scrutinee), arms: self.finalize_arms(tables, &arms), of: self.concrete_ty(of.clone()),
+        made: self.concrete_ty(made.clone())),
     PeShape(name, types, args) =>
-      KShape(name: name, types: types.map(|t| self.concrete_ty(t)).to_vec(), args: self.finalize_exprs(&args)),
-    PeTry(ctx, operand, is_result, ok_index, err_index, ret_union, operand_in, err_in, err_out, returned) =>
-      self.finalize_try(e.at, &ctx, operand, is_result, ok_index, err_index, ret_union, operand_in, err_in, err_out, returned).kind,
-    PeAmbient(name) => KAmbient(name: name),
-    PeWith(bindings, body) => KWith(bindings: self.finalize_ambient_binds(&bindings), body: self.finalize_block(body)),
-    PeSet(name, is_ambient, value) => KSet(name: name, is_ambient: is_ambient, value: self.finalize_expr(value)),
-    PeMutArg(name, is_ambient, type) => KMutArg(name: name, is_ambient: is_ambient, type: self.concrete_ty(type)),
+      KShape(name: name.clone(), types: types.map(|t| self.concrete_ty(t.clone())).to_vec(), args: self.finalize_exprs(tables, &args)),
+    PeTry(local, operand, is_result, ok_index, err_index, ret_union, operand_in, err_in, err_out, returned) => {
+      let ctx = local.clone().with_tables(tables);
+      self.finalize_try(tables, e.at.clone(), &ctx, &operand, is_result, ok_index, err_index, ret_union.clone(), operand_in.clone(), err_in.clone(), err_out.clone(), returned.clone()).kind.inside
+    },
+    PeAmbient(name) => KAmbient(name: name.clone()),
+    PeWith(bindings, body) => KWith(bindings: self.finalize_ambient_binds(tables, &bindings), body: self.finalize_block_ref(tables, &body)),
+    PeSet(name, is_ambient, value) => KSet(name: name.clone(), is_ambient: is_ambient, value: self.finalize_expr_ref(tables, &value)),
+    PeMutArg(name, is_ambient, type) => KMutArg(name: name.clone(), is_ambient: is_ambient, type: self.concrete_ty(type.clone())),
     PeHole(hole) => match self.holes.value_of(&hole) {
-      Some(inner) => self.finalize_expr(inner).kind,
+      Some(inner) => self.finalize_expr_ref(tables, inner).kind.inside,
       None() => panic("missing deferred expression hole")
     },
-    PeWhile(cond, body, next, reads) => KLoop(cond: self.finalize_expr(cond), body: self.finalize_block(body),
-      next: self.finalize_block(next),
-      reads: reads.map(|v| NamedType@compiler/check/checked(name: v.name, type: self.concrete_ty(v.type)))),
+    PeWhile(cond, body, next, reads) => KLoop(cond: self.finalize_expr_ref(tables, &cond), body: self.finalize_block_ref(tables, &body),
+      next: self.finalize_block_ref(tables, &next),
+      reads: reads.map(|v| NamedType@compiler/check/checked(name: v.name.clone(), type: self.concrete_ty(v.type.clone())))),
     PeLeave(again) => KLeave(again: again),
-    PeCode(body, made, reads) => KCode(body: self.finalize_block(body), made: self.concrete_ty(made),
-      reads: reads.map(|v| NamedType@compiler/check/checked(name: v.name, type: self.concrete_ty(v.type)))),
+    PeCode(body, made, reads) => KCode(body: self.finalize_block_ref(tables, &body), made: self.concrete_ty(made.clone()),
+      reads: reads.map(|v| NamedType@compiler/check/checked(name: v.name.clone(), type: self.concrete_ty(v.type.clone())))),
     PePut(value, type, is_code) => {
-      let made = self.concrete_ty(type);
+      let made = self.concrete_ty(type.clone());
       if not is_code { made.check_can_be_put(&e.at); };
-      KPut(value: self.finalize_expr(value), made: made)
+      KPut(value: self.finalize_expr_ref(tables, &value), made: made)
     }
   }))
 }
 
-fn check_can_be_put(self: Ty@compiler/source, at: &Pos@compiler/source) -> i64 {
+fn check_can_be_put(self: &Ty@compiler/source, at: &Pos@compiler/source) -> i64 {
   match self {
     TPointer() | TTraits(_) =>
       fail@compiler/report(at, &("'$' takes code or a value that can be written out, and a value of type '" ++ self.type_name() ++ "' cannot")),
     TTuple(items) => items.fold(0, |done, item| { item.check_can_be_put(at); done }),
-    TVec(elem) => elem.check_can_be_put(at),
+    TVec(elem) => elem.inside.check_can_be_put(at),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TSimd(_) | TRecord(..) | TUnion(..) | TParam(_) | TFn(..)
       | TPolyFn(..) => 0
   }
 }
 
-fn finalize_ambient_binds(self: &Solver@compiler/check/context, bindings: &Vec[PAmbientBind@compiler/check/context]) -> Vec[AmbientBind@compiler/check/checked] {
-  bindings.map(|b| AmbientBind@compiler/check/checked(name: b.name, value: self.finalize_expr(b.value)))
+fn finalize_ambient_binds(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, bindings: &Vec[PAmbientBind@compiler/check/context]) -> Vec[AmbientBind@compiler/check/checked] {
+  bindings.map(|b| AmbientBind@compiler/check/checked(name: b.name.clone(), value: self.finalize_expr_ref(tables, &b.value)))
 }
 
-fn finalize_exprs(self: &Solver@compiler/check/context, exprs: &Vec[PExpr@compiler/check/context]) -> Vec[Expr@compiler/check/checked] {
-  exprs.map(|e| self.finalize_expr(e))
+fn finalize_exprs(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, exprs: &Vec[PExpr@compiler/check/context]) -> Vec[Expr@compiler/check/checked] {
+  exprs.map(|e| self.finalize_expr_ref(tables, e))
 }
 
-fn finalize_fields(self: &Solver@compiler/check/context, fields: &Vec[PPlaced@compiler/check/context]) -> Vec[Placed@compiler/check/checked] {
-  fields.map(|f| Placed@compiler/check/checked(slot: f.slot, value: self.finalize_expr(f.value)))
+fn finalize_fields(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, fields: &Vec[PPlaced@compiler/check/context]) -> Vec[Placed@compiler/check/checked] {
+  fields.map(|f| Placed@compiler/check/checked(slot: f.slot, value: self.finalize_expr_ref(tables, &f.value)))
 }
 
-fn finalize_arms(self: &Solver@compiler/check/context, arms: &Vec[PArm@compiler/check/context]) -> Vec[Arm@compiler/check/checked] {
-  arms.map(|arm| Arm@compiler/check/checked(cases: arm.cases, body: self.finalize_expr(arm.body)))
+fn finalize_arms(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, arms: &Vec[PArm@compiler/check/context]) -> Vec[Arm@compiler/check/checked] {
+  arms.map(|arm| Arm@compiler/check/checked(cases: arm.cases.clone(), body: self.finalize_expr_ref(tables, &arm.body)))
 }
 
-fn finalize_stmts(self: &Solver@compiler/check/context, stmts: &Vec[PStmt@compiler/check/context]) -> Vec[Stmt@compiler/check/checked] {
+fn finalize_stmts(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, stmts: &Vec[PStmt@compiler/check/context]) -> Vec[Stmt@compiler/check/checked] {
   stmts.map(|s| match s {
-    PsBind(name, value) => SBind@compiler/check/checked(name: name, value: self.finalize_expr(value)),
-    PsRun(value) => SRun@compiler/check/checked(value: self.finalize_expr(value))
+    PsBind(name, value) => SBind@compiler/check/checked(name: name.clone(), value: self.finalize_expr_ref(tables, &value)),
+    PsRun(value) => SRun@compiler/check/checked(value: self.finalize_expr_ref(tables, &value))
   })
 }
 
-pub fn finalize_block(self: &Solver@compiler/check/context, b: PBlock@compiler/check/context) -> Block@compiler/check/checked {
-  Block@compiler/check/checked(stmts: self.finalize_stmts(&b.stmts), result: self.finalize_expr(b.result))
+pub fn finalize_block(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, b: PBlock@compiler/check/context) -> Block@compiler/check/checked {
+  self.finalize_block_ref(tables, &b)
+}
+
+fn finalize_block_ref(self: &Solver@compiler/check/context, tables: &ProgramTables@compiler/check/context, b: &PBlock@compiler/check/context) -> Block@compiler/check/checked {
+  Block@compiler/check/checked(stmts: self.finalize_stmts(tables, &b.stmts), result: self.finalize_expr_ref(tables, &b.result))
 }
 
 fn compare_op(self: Comparison@compiler/source) -> CompareOp@compiler/check/checked {

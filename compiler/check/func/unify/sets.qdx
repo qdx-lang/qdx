@@ -1,5 +1,11 @@
 record ParamNeeds { named: Vec[TraitNeed@compiler/check/context], open: Option[i64] }
 
+record TrySolverRes { found: bool, state: Solver@compiler/check/context, trail: UnifyTrail }
+
+record BeyondRes { state: Solver@compiler/check/context, missing: Vec[TraitNeed@compiler/check/context] }
+
+record AskRes { state: Solver@compiler/check/context, trail: UnifyTrail }
+
 pub fn is_trait_set(self: &Solver@compiler/check/context, t: &Itype@compiler/check/context) -> bool {
   match t {
     IvTraits(_) => true,
@@ -18,25 +24,27 @@ fn as_needs(self: Itype@compiler/check/context) -> Vec[TraitNeed@compiler/check/
 }
 
 fn moved_to(self: TraitNeed@compiler/check/context, param: string) -> TraitNeed@compiler/check/context {
-  let renames = empty_ordered_map@std/collections/ordered_map().with_entry(self.param, param);
+  let renames = empty_ordered_map@std/collections/ordered_map().with_entry(self.param, param.clone());
   TraitNeed(param: param, trait: self.trait, args: self.args.rename_all_itypes(&renames))
 }
 
 fn held_set(self: &TraitNeed@compiler/check/context) -> Option[Itype@compiler/check/context] {
-  if self.trait.is_set_name@compiler/source() and not self.args.is_empty() { Some(value: self.args.at(0)) } else { None() }
+  if self.trait.is_set_name@compiler/source() and not self.args.is_empty() { Some(value: self.args.at(0).clone()) } else { None() }
 }
 
 fn open_need(self: &Solver@compiler/check/context, need: TraitNeed@compiler/check/context) -> Vec[TraitNeed@compiler/check/context] {
   match need.held_set() {
     None() => [need].to_vec(),
     Some(set) => match self.resolve(set) {
-      IvTraits(needs) => self.open_needs(&needs).map(|n| n.moved_to(need.param)),
+      IvTraits(needs) => self.open_needs(&needs).into_iter().map(|n| n.moved_to(need.param.clone())).collect(),
       IvVar(_) | IvFixed(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) => [need].to_vec()
     }
   }
 }
 
-fn open_needs(self: &Solver@compiler/check/context, needs: &Vec[TraitNeed@compiler/check/context]) -> Vec[TraitNeed@compiler/check/context] { needs.fold(empty_vec(), |open, need| open ++ self.open_need(need)) }
+fn open_needs(self: &Solver@compiler/check/context, needs: &Vec[TraitNeed@compiler/check/context]) -> Vec[TraitNeed@compiler/check/context] {
+  needs.fold(empty_vec(), |open, need| open ++ self.open_need(need.clone()))
+}
 
 fn open_set_of(self: &Solver@compiler/check/context, need: &TraitNeed@compiler/check/context) -> Option[i64] {
   match need.held_set() {
@@ -49,63 +57,86 @@ fn open_set_of(self: &Solver@compiler/check/context, need: &TraitNeed@compiler/c
 }
 
 fn split_needs(self: &Solver@compiler/check/context, needs: &Vec[TraitNeed@compiler/check/context]) -> ParamNeeds {
-  self.open_needs(needs).fold(ParamNeeds(named: empty_vec(), open: None()), |split, need| match self.open_set_of(need) {
+  self.open_needs(needs).into_iter().fold(ParamNeeds(named: empty_vec(), open: None()), |split, need| match self.open_set_of(&need) {
     Some(id) => ParamNeeds(named: split.named, open: Some(value: id)),
     None() => ParamNeeds(named: split.named.push(need), open: split.open)
   })
 }
 
-fn find_need(self: Solver@compiler/check/context, need: &TraitNeed@compiler/check/context, given: &Vec[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> Option[Solver@compiler/check/context] {
-  let mut found: Option[Solver@compiler/check/context] = None();
+fn find_need_step(self: Solver@compiler/check/context, trail: UnifyTrail, need: &TraitNeed@compiler/check/context, given: &Vec[TraitNeed@compiler/check/context], at: &Pos@compiler/source) -> TrySolverRes {
+  let mut state = self;
+  let mut cur_trail = trail;
+  let mut found = false;
   for have in given {
     if have.trait == need.trait {
-      match self.unify_lists(&have.args, &need.args, at) {
-        UOk(next) => { found = Some(value: next); break; },
-        UOccurs() | UMismatch(_) => {}
+      match state.unify_lists_step(empty_trail(), &have.args, &need.args, at) {
+        SOk(next, sub) => { state = next; cur_trail = cur_trail.append_trail(sub); found = true; break; },
+        SOccurs(s, sub) | SMismatch(_, s, sub) => { state = s.undo_trail(sub); }
       }
     }
   }
-  found
+  TrySolverRes(found: found, state: state, trail: cur_trail)
 }
 
-fn find_needs(self: Solver@compiler/check/context, needs: &Vec[TraitNeed@compiler/check/context], given: &Vec[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> Option[Solver@compiler/check/context] {
-  let mut found: Option[Solver@compiler/check/context] = Some(value: self);
+fn find_needs_step(self: Solver@compiler/check/context, trail: UnifyTrail, needs: &Vec[TraitNeed@compiler/check/context], given: &Vec[TraitNeed@compiler/check/context], at: &Pos@compiler/source) -> TrySolverRes {
+  let mut state = self;
+  let mut cur_trail = trail;
+  let mut ok = true;
   for need in needs {
-    match found {
-      Some(state) => { found = state.find_need(&need, given, at); },
-      None() => { break; }
-    }
+    let res = state.find_need_step(cur_trail, &need, given, at);
+    state = res.state;
+    cur_trail = res.trail;
+    if not res.found { ok = false; break; }
   }
-  found
+  TrySolverRes(found: ok, state: state, trail: cur_trail)
 }
 
-fn needs_beyond(self: &Solver@compiler/check/context, needs: &Vec[TraitNeed@compiler/check/context], given: &Vec[TraitNeed@compiler/check/context], at: &Pos@compiler/source) -> Vec[TraitNeed@compiler/check/context] {
-  needs.filter(|n| match self.find_need(n, given, at) {
-    Some(_) => false,
-    None() => true
-  })
+fn needs_beyond_step(self: Solver@compiler/check/context, needs: &Vec[TraitNeed@compiler/check/context], given: &Vec[TraitNeed@compiler/check/context], at: &Pos@compiler/source) -> BeyondRes {
+  let mut state = self;
+  let mut missing: Vec[TraitNeed@compiler/check/context] = empty_vec();
+  for n in needs {
+    let res = state.find_need_step(empty_trail(), &n, given, at);
+    state = res.state.undo_trail(res.trail);
+    if not res.found { missing = missing.push(n.clone()); }
+  }
+  BeyondRes(state: state, missing: missing)
 }
 
-fn ask_need(self: Solver@compiler/check/context, id: i64, need: TraitNeed@compiler/check/context, at: Pos@compiler/source) -> Solver@compiler/check/context {
+fn ask_need_step(self: Solver@compiler/check/context, trail: UnifyTrail, id: i64, need: TraitNeed@compiler/check/context, at: &Pos@compiler/source) -> AskRes {
   let wanted = need.moved_to(set_owner@compiler/source);
-  let asked = self.asked.value_of(&id).unwrap_or(&empty_vec());
-  match self.find_need(&wanted, asked, at) {
-    Some(next) => next,
-    None() => { let mut updated = self; updated.asked = updated.asked.with_entry(id, asked.push(wanted)); updated }
+  let asked = self.asked.value_of(&id).unwrap_or(&empty_vec()).clone();
+  let res = self.find_need_step(trail, &wanted, &asked, at);
+  if res.found { AskRes(state: res.state, trail: res.trail) }
+  else {
+    let mut updated = res.state;
+    let next_trail = UnifyTrail(vars: res.trail.vars, asked: res.trail.asked.push(AskedUndo(id: id, prev: asked.clone())));
+    updated.asked = updated.asked.with_entry(id, asked.push(wanted));
+    AskRes(state: updated, trail: next_trail)
   }
 }
 
-fn settle_set(self: Solver@compiler/check/context, id: i64, needs: &Vec[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  let set = needs.map(|n| n.moved_to(set_owner@compiler/source));
-  let asked = self.asked.value_of(&id).unwrap_or(&empty_vec());
+fn settle_set_step(self: Solver@compiler/check/context, trail: UnifyTrail, id: i64, needs: &Vec[TraitNeed@compiler/check/context], at: &Pos@compiler/source) -> UnifyStep {
+  let set = needs.map(|n| n.clone().moved_to(set_owner@compiler/source));
+  let asked = self.asked.value_of(&id).unwrap_or(&empty_vec()).clone();
+  let bound_at = self.var_of(id).bound_at;
   let split = self.split_needs(&set);
-  let settled = match split.open {
-    Some(other) => Some(value: self.needs_beyond(asked, &split.named, &at).fold(self, |state, n| state.ask_need(other, n, at))),
-    None() => self.find_needs(asked, &set, at)
-  };
-  match settled {
-    None() => UMismatch(decided_at: self.var_of(id).bound_at),
-    Some(next) => next.bound_to(id, set.as_set(), at)
+  match split.open {
+    Some(other) => {
+      let beyond = self.needs_beyond_step(&asked, &split.named, at);
+      let mut state = beyond.state;
+      let mut cur_trail = trail;
+      for n in beyond.missing.into_iter() {
+        let asked_res = state.ask_need_step(cur_trail, other, n, at);
+        state = asked_res.state;
+        cur_trail = asked_res.trail;
+      }
+      state.bound_to_step(cur_trail, id, set.as_set(), at.clone())
+    },
+    None() => {
+      let res = self.find_needs_step(trail, &asked, &set, at);
+      if res.found { res.state.bound_to_step(res.trail, id, set.as_set(), at.clone()) }
+      else { SMismatch(decided_at: bound_at, state: res.state, trail: res.trail) }
+    }
   }
 }
 
@@ -113,85 +144,120 @@ fn as_set(self: Vec[TraitNeed@compiler/check/context]) -> Itype@compiler/check/c
   if self.len() == 1 { self.at(0).held_set().unwrap_or(IvTraits(needs: self)) } else { IvTraits(needs: self) }
 }
 
-fn unify_split(self: Solver@compiler/check/context, a: &ParamNeeds, b: &ParamNeeds, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  let found: Option[Solver@compiler/check/context] = match self.find_needs(&(if b.open == None() or a.open == b.open { a.named } else { empty_vec() }), &b.named, at) {
-    Some(next) => next.find_needs(&(if a.open == None() or a.open == b.open { b.named } else { empty_vec() }), &a.named, at),
-    None() => None()
-  };
-  match found {
-    None() => UMismatch(decided_at: None()),
-    Some(next) =>
-      if a.open == b.open { UOk(state: next) }
-      else {
-        match (a.open, b.open) {
-          (Some(id), None()) => next.settle_set(id, &next.needs_beyond(&b.named, &a.named, &at), at),
-          (None(), Some(id)) => next.settle_set(id, &next.needs_beyond(&a.named, &b.named, &at), at),
-          (Some(id), Some(other)) => {
-            let ahead = next.needs_beyond(&a.named, &b.named, &at);
-            let behind = next.needs_beyond(&b.named, &a.named, &at);
-            if ahead.is_empty() { next.settle_set(id, &(behind ++ IvVar@compiler/check/context(id: other).as_needs()), at) }
-            else if behind.is_empty() { next.settle_set(other, &(ahead ++ IvVar@compiler/check/context(id: id).as_needs()), at) }
-            else { UMismatch(decided_at: None()) }
-          },
-          (None(), None()) => UOk(state: next)
-        }
+fn unify_split_step(self: Solver@compiler/check/context, trail: UnifyTrail, a: &ParamNeeds, b: &ParamNeeds, at: &Pos@compiler/source) -> UnifyStep {
+  let empty: Vec[TraitNeed@compiler/check/context] = empty_vec();
+  let first_needs = if b.open == None() or a.open == b.open { &a.named } else { &empty };
+  let r1 = self.find_needs_step(trail, first_needs, &b.named, at);
+  if not r1.found { SMismatch(decided_at: None(), state: r1.state, trail: r1.trail) }
+  else {
+    let second_needs = if a.open == None() or a.open == b.open { &b.named } else { &empty };
+    let r2 = r1.state.find_needs_step(r1.trail, second_needs, &a.named, at);
+    if not r2.found { SMismatch(decided_at: None(), state: r2.state, trail: r2.trail) }
+    else if a.open == b.open { SOk(state: r2.state, trail: r2.trail) }
+    else {
+      match (a.open, b.open) {
+        (Some(id), None()) => {
+          let beyond = r2.state.needs_beyond_step(&b.named, &a.named, at);
+          beyond.state.settle_set_step(r2.trail, id, &beyond.missing, at)
+        },
+        (None(), Some(id)) => {
+          let beyond = r2.state.needs_beyond_step(&a.named, &b.named, at);
+          beyond.state.settle_set_step(r2.trail, id, &beyond.missing, at)
+        },
+        (Some(id), Some(other)) => {
+          let b1 = r2.state.needs_beyond_step(&a.named, &b.named, at);
+          let b2 = b1.state.needs_beyond_step(&b.named, &a.named, at);
+          if b1.missing.is_empty() { b2.state.settle_set_step(r2.trail, id, &(b2.missing ++ IvVar@compiler/check/context(id: other).as_needs()), at) }
+          else if b2.missing.is_empty() { b2.state.settle_set_step(r2.trail, other, &(b1.missing ++ IvVar@compiler/check/context(id: id).as_needs()), at) }
+          else { SMismatch(decided_at: None(), state: b2.state, trail: r2.trail) }
+        },
+        (None(), None()) => SOk(state: r2.state, trail: r2.trail)
       }
+    }
   }
 }
 
-fn unify_sets(self: Solver@compiler/check/context, a: Itype@compiler/check/context, b: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  if self.is_trait_set(&a) and self.is_trait_set(&b) { self.unify_split(&self.split_needs(&a.as_needs()), &self.split_needs(&b.as_needs()), at) }
-  else { UMismatch(decided_at: None()) }
+fn unify_sets_step(self: Solver@compiler/check/context, trail: UnifyTrail, a: Itype@compiler/check/context, b: Itype@compiler/check/context, at: &Pos@compiler/source) -> UnifyStep {
+  if self.is_trait_set(&a) and self.is_trait_set(&b) {
+    let sa = self.split_needs(&a.as_needs());
+    let sb = self.split_needs(&b.as_needs());
+    self.unify_split_step(trail, &sa, &sb, at)
+  }
+  else { SMismatch(decided_at: None(), state: self, trail: trail) }
 }
 
 pub fn same_traits(self: Solver@compiler/check/context, a: Itype@compiler/check/context, b: Itype@compiler/check/context) -> bool {
-  match self.unify_sets(self.resolve(a), self.resolve(b), Pos@compiler/source(file: "", line: 0, col: 0)) {
-    UOk(_) => true,
-    UOccurs() | UMismatch(_) => false
+  let ra = self.resolve(a);
+  let rb = self.resolve(b);
+  let at = Pos@compiler/source(file: "", line: 0, col: 0);
+  match self.unify_sets_step(empty_trail(), ra, rb, &at) {
+    SOk(..) => true,
+    SOccurs(..) | SMismatch(..) => false
   }
 }
 
-fn unify_needs(self: Solver@compiler/check/context, params: &[string], a: &Vec[TraitNeed@compiler/check/context], b: &Vec[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+fn unify_needs_step(self: Solver@compiler/check/context, trail: UnifyTrail, params: &[string], a: &Vec[TraitNeed@compiler/check/context], b: &Vec[TraitNeed@compiler/check/context], at: &Pos@compiler/source) -> UnifyStep {
   match params {
-    [] => UOk(state: self),
+    [] => SOk(state: self, trail: trail),
     [head, ..tail] => {
-      let of_head: fn(Vec[TraitNeed@compiler/check/context]) -> ParamNeeds = |needs| self.split_needs(&needs.filter(|n| n.param == head));
-      match self.unify_split(&of_head(a), &of_head(b), at) {
-        UOk(next) => next.unify_needs(tail, a, b, at),
-        UOccurs() => UOccurs(),
-        UMismatch(d) => UMismatch(decided_at: d)
+      let sa = self.split_needs(&a.filter(|n| n.param == head));
+      let sb = self.split_needs(&b.filter(|n| n.param == head));
+      match self.unify_split_step(trail, &sa, &sb, at) {
+        SOk(next, next_trail) => next.unify_needs_step(next_trail, tail, a, b, at),
+        SOccurs(s, t) => SOccurs(state: s, trail: t),
+        SMismatch(d, s, t) => SMismatch(decided_at: d, state: s, trail: t)
       }
     }
   }
 }
 test unify_needs_takes_the_traits_in_any_order_and_gives_their_arguments {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let made = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OResult(at: at));
+  let made = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OResult(at: at.clone()));
   let need: fn(string, Itype@compiler/check/context) -> TraitNeed@compiler/check/context = |trait, arg| TraitNeed(param: "F", trait: trait, args: [arg].to_vec());
   let whole = IvFixed@compiler/check/context(t: TBool());
-  let given = [need("Show", whole), need("Into", whole)].to_vec();
-  let agreed = made.state.unify_needs(&["F"].to_vec(), &[need("Into", IvVar(id: made.id)), need("Show", whole)].to_vec(), &given, at).state_or(made.state);
-  agreed.resolve(IvVar(id: made.id)) == whole and made.state.unify_needs(&["F"].to_vec(), &[need("Hash", whole)].to_vec(), &given, at).is_mismatch()
+  let given = [need("Show", whole.clone()), need("Into", whole.clone())].to_vec();
+  let ok = match made.state.unify_needs_step(empty_trail(), &["F"].to_vec(), &[need("Into", IvVar(id: made.id)), need("Show", whole.clone())].to_vec(), &given, &at) {
+    SOk(agreed, _) => agreed.resolve(IvVar(id: made.id)) == whole,
+    SOccurs(..) | SMismatch(..) => false
+  };
+  let made2 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OResult(at: at.clone()));
+  let mismatched = match made2.state.unify_needs_step(empty_trail(), &["F"].to_vec(), &[need("Hash", whole)].to_vec(), &given, &at) {
+    SMismatch(..) => true,
+    SOk(..) | SOccurs(..) => false
+  };
+  ok and mismatched
 }
 test unify_needs_gives_an_open_set_the_traits_that_are_not_named {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let made = empty_solver@compiler/check/context().fresh_var(VkTraits(), OResult(at: at));
+  let made = empty_solver@compiler/check/context().fresh_var(VkTraits(), OResult(at: at.clone()));
   let need: fn(string) -> TraitNeed@compiler/check/context = |trait| TraitNeed(param: "F", trait: trait, args: empty_vec());
-  let wanted = [need("Show")].to_vec() ++ IvVar@compiler/check/context(id: made.id).as_needs().map(|n| n.moved_to("F"));
-  let agreed = made.state.unify_needs(&["F"].to_vec(), &wanted, &[need("Hash"), need("Show")].to_vec(), at).state_or(made.state);
-  agreed.concrete_ty(IvVar(id: made.id)).type_name() == "Hash"
+  let wanted = [need("Show")].to_vec() ++ IvVar@compiler/check/context(id: made.id).as_needs().into_iter().map(|n| n.moved_to("F")).collect();
+  let got = match made.state.unify_needs_step(empty_trail(), &["F"].to_vec(), &wanted, &[need("Hash"), need("Show")].to_vec(), &at) {
+    SOk(agreed, _) => agreed.concrete_ty(IvVar(id: made.id)).type_name(),
+    SOccurs(..) | SMismatch(..) => ""
+  };
+  got == "Hash"
 }
 
 pub fn agree_need(self: Solver@compiler/check/context, need: &TraitNeed@compiler/check/context, given: &Vec[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> Option[Solver@compiler/check/context] {
   let split = self.split_needs(&given.filter(|n| n.param == need.param));
-  match self.find_need(need, &split.named, at) {
-    Some(next) => Some(value: next),
-    None() => split.open.map(|id| self.ask_need(id, need, at))
+  let res = self.find_need_step(empty_trail(), need, &split.named, &at);
+  if res.found { Some(value: res.state) }
+  else {
+    let restored = res.state.undo_trail(res.trail);
+    match split.open {
+      Some(id) => Some(value: restored.ask_need_step(empty_trail(), id, need.clone(), &at).state),
+      None() => None()
+    }
   }
 }
 
 pub fn has_open_set(self: &Solver@compiler/check/context, needs: &Vec[TraitNeed@compiler/check/context]) -> bool { self.open_needs(needs).any(|n| self.open_set_of(n) != None()) }
 
 pub fn settle_asked(self: Solver@compiler/check/context, id: i64, at: Pos@compiler/source) -> Solver@compiler/check/context {
-  self.settle_set(id, self.asked.value_of(&id).unwrap_or(&empty_vec()), at).state_or(self)
+  let asked = self.asked.value_of(&id).unwrap_or(&empty_vec()).clone();
+  match self.settle_set_step(empty_trail(), id, &asked, &at) {
+    SOk(next, _) => next,
+    SOccurs(s, t) | SMismatch(_, s, t) => s.undo_trail(t)
+  }
 }

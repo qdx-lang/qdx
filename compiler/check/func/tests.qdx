@@ -22,26 +22,30 @@ fn with_builtin(self: Scan, at: Pos@compiler/source, which: &MachineOp@compiler/
   else { self }
 }
 
-pub fn scan_all(self: Expr@compiler/check/checked, is_subject: fn(string, Vec[Ty@compiler/source]) -> bool, s: Scan) -> Scan {
+fn scan_all_ref(self: &Expr@compiler/check/checked, is_subject: fn(string, Vec[Ty@compiler/source]) -> bool, s: Scan) -> Scan {
   match self.kind {
-    KVar(name) => s.with_name(name),
-    KCall(name, type_args, args) => args.fold_parts[Expr@compiler/check/checked](s.with_call(is_subject(name, type_args), name), |found, e| e.scan_all(is_subject, found)),
-    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](s.with_name(name).with_call(is_subject(name, type_args), name), |found, e| e.scan_all(is_subject, found)),
-    KBuiltin(which, args) => args.fold_parts[Expr@compiler/check/checked](s.with_builtin(self.at, &which), |found, e| e.scan_all(is_subject, found)),
-    others => self.kind.fold_parts[Expr@compiler/check/checked](s, |found, e| e.scan_all(is_subject, found))
+    KVar(name) => s.with_name(name.clone()),
+    KCall(name, type_args, args) => args.fold_parts[Expr@compiler/check/checked](s.with_call(is_subject(name.clone(), type_args.clone()), name.clone()), |found, e| e.scan_all_ref(is_subject, found)),
+    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](s.with_name(name.clone()).with_call(is_subject(name.clone(), type_args.clone()), name.clone()), |found, e| e.scan_all_ref(is_subject, found)),
+    KBuiltin(which, args) => args.fold_parts[Expr@compiler/check/checked](s.with_builtin(self.at.clone(), &which), |found, e| e.scan_all_ref(is_subject, found)),
+    others => self.kind.fold_parts[Expr@compiler/check/checked](s, |found, e| e.scan_all_ref(is_subject, found))
   }
+}
+
+pub fn scan_all(self: Expr@compiler/check/checked, is_subject: fn(string, Vec[Ty@compiler/source]) -> bool, s: Scan) -> Scan {
+  self.scan_all_ref(is_subject, s)
 }
 
 fn shares_a_name(self: &[string], wanted: &[string]) -> bool { self.any(|name| wanted.contains(&name)) }
 
-fn depends_on_subject(self: Expr@compiler/check/checked, is_subject: fn(string, Vec[Ty@compiler/source]) -> bool, carriers: &[string]) -> bool {
-  let s = self.scan_all(is_subject, no_scan());
+fn depends_on_subject(self: &Expr@compiler/check/checked, is_subject: fn(string, Vec[Ty@compiler/source]) -> bool, carriers: &[string]) -> bool {
+  let s = self.scan_all_ref(is_subject, no_scan());
   s.calls_subject or s.names.shares_a_name(carriers)
 }
 
 fn subject_carriers(self: &Vec[Stmt@compiler/check/checked], is_subject: fn(string, Vec[Ty@compiler/source]) -> bool) -> Vec[string] {
   self.fold(empty_vec(), |carriers, s| match s {
-    SBind(name, value) => if value.depends_on_subject(is_subject, &carriers) { carriers.push(name) } else { carriers },
+    SBind(name, value) => if value.depends_on_subject(is_subject, &carriers) { carriers.push(name.clone()) } else { carriers },
     SRun(_) => carriers
   })
 }
@@ -98,7 +102,7 @@ fn calls_impl_at(self: &Context@compiler/check/context, t: &TestOf@compiler/sour
       [own, ..args] => if name.bare_name@compiler/source() != subject or not decl.funcs.any(|f| f.name == name) { false } else {
         let given = decl.params.trait_param_names@compiler/source().bindings_of@compiler/source(&args.to_vec());
         let inputs = decl.params.filter(|p| not p.output).map(|p| given.value_of(&p.name).unwrap());
-        match self.impl_for(&decl.name, own, inputs) {
+        match self.impl_for(&decl.name, own.clone(), inputs) {
           None() => false,
           Some(i) => i.at == owner or (decl.at == owner and i.funcs.any(|part| part.written == subject and part.is_default))
         }
@@ -114,32 +118,32 @@ fn finds_subject(self: &Context@compiler/check/context, t: &TestOf@compiler/sour
   }
 }
 
-fn check_test_body(self: &Func@compiler/source, ctx: &Context@compiler/check/context, t: &TestOf@compiler/source, body: Block@compiler/check/checked,
+fn check_test_body(test_at: &Pos@compiler/source, func_name: &string, result_expr: &Expr@compiler/source, ctx: &Context@compiler/check/context, t: &TestOf@compiler/source, body: &Block@compiler/check/checked,
   body_type: &Ty@compiler/source) -> i64 {
-  let test_name = self.name.bare_name@compiler/source();
+  let test_name = func_name.bare_name@compiler/source();
   let subject_name = t.subject.bare_name@compiler/source();
   match t.stops {
     None() => {
       if body_type != TBool() and not body_type.is_never@compiler/check/context() {
-        fail@compiler/report(&self.body.result.at, &("test '" ++ test_name
+        fail@compiler/report(&result_expr.at, &("test '" ++ test_name
           ++ "' must produce bool, or be declared with stops \"message\""))
       };
-      self.body.result.claim_shape(t.parts.len())
+      result_expr.claim_shape(t.parts.len())
     },
     Some(message) => 0
   };
   let is_subject = ctx.finds_subject(t);
-  let all = body.fold_parts[Expr@compiler/check/checked](no_scan(), |found, e| e.scan_all(is_subject, found));
+  let all = body.fold_parts[Expr@compiler/check/checked](no_scan(), |found, e| e.scan_all_ref(is_subject, found));
   match all.expect_at {
     Some(at) => fail@compiler/report(&at,
       "a test's claim is its value. Write the condition as the claim, not inside 'expect'"),
     None() => 0
   };
   if not all.calls_subject {
-    fail@compiler/report(&self.at, &("test '" ++ test_name ++ "' does not call '" ++ subject_name
+    fail@compiler/report(test_at, &("test '" ++ test_name ++ "' does not call '" ++ subject_name
       ++ if t.owner == None() { "', the function it belongs to" } else { "' on a type that uses the body it follows" }))
   } else if not body.result.depends_on_subject(is_subject, &body.stmts.subject_carriers(is_subject)) {
-    fail@compiler/report(&self.body.result.at, &("the claim of test '" ++ test_name
+    fail@compiler/report(&result_expr.at, &("the claim of test '" ++ test_name
       ++ "' does not use the result of '" ++ subject_name ++ "'"))
   } else { 0 }
 }

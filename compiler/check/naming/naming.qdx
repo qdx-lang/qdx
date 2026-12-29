@@ -4,16 +4,17 @@ ambient mut names_numbered: i64
 
 ambient mut names_at_closure: Map[string, OrderedMap@std/collections/ordered_map[string, string]]
 
+#[derive(Clone)]
 record Names { now: OrderedMap@std/collections/ordered_map[string, string] }
 
-fn name_now(self: &Names, name: string) -> string { self.now.value_of(&name).unwrap_or(name) }
+fn name_now(self: &Names, name: string) -> string { self.now.value_of(&name).map(|s| s.clone()).unwrap_or(name) }
 
 fn named_now(self: NamedType@compiler/check/checked, names: &Names) -> NamedType@compiler/check/checked {
   let mut updated = self; updated.name = names.name_now(updated.name); updated
 }
 
 trait Numbered {
-  fn with_numbers(self, names: Names) -> self using (names_numbered, names_at_closure) {
+  fn with_numbers(self, names: &Names) -> self using (names_numbered, names_at_closure) {
     $(map_fields[Expr@compiler/check/checked](code { self }, fn[F: Numbered]|part| code { $part.with_numbers(names) }))
   }
 }
@@ -34,66 +35,93 @@ fn numbered(self: Names, name: string) -> Names {
   if name == ignored_field@compiler/source or name.contains(&shadowing_mark@compiler/check/checked) { self } else {
     names_numbered = names_numbered + 1;
     let mut updated = self;
-    updated.now = updated.now.with_entry(name, name ++ number_mark ++ names_numbered.to_text());
+    let next_name = name.clone() ++ number_mark ++ names_numbered.to_text();
+    updated.now = updated.now.with_entry(name, next_name);
     updated
   }
 }
 
 fn all_numbered(self: Names, bound: &[string]) -> Names {
   let mut names = self;
-  for name in bound { names = names.numbered(name); }
+  for name in bound { names = names.numbered(name.clone()); }
   names
 }
 
 impl Numbered for Expr@compiler/check/checked {
-  fn with_numbers(self: Expr@compiler/check/checked, names: Names) -> Expr@compiler/check/checked using (names_numbered, names_at_closure) {
-    self.with_kind(match self.kind {
+  fn with_numbers(self: Expr@compiler/check/checked, names: &Names) -> Expr@compiler/check/checked using (names_numbered, names_at_closure) {
+    let at = self.at;
+    let orig = self.kind;
+    let kind: ExprKind@compiler/check/checked = match orig {
       KVar(name) => KVar(name: names.name_now(name)),
       KFn(name, types, of, captures) => {
-        names_at_closure = names_at_closure.with_entry(name, names.now);
+        names_at_closure = names_at_closure.with_entry(name.clone(), names.now.clone());
         KFn(name: name, type_args: types, fn_type: of, captures: captures.with_numbers(names))
       },
       KLoop(cond, body, next, reads) => KLoop(cond: cond.with_numbers(names), body: body.with_numbers(names), next: next.with_numbers(names),
-        reads: reads.map(|r| r.named_now(&names))),
-      KCode(body, made, reads) => KCode(body: body.with_numbers(names), made: made, reads: reads.map(|r| r.named_now(&names))),
-      others => self.kind.with_numbers(names)
-    })
+        reads: reads.into_iter().map(|r| r.named_now(names)).collect()),
+      KCode(body, made, reads) => KCode(body: body.with_numbers(names), made: made, reads: reads.into_iter().map(|r| r.named_now(names)).collect()),
+      others => orig.with_numbers(names)
+    };
+    Expr@compiler/check/checked(at: at, kind: box(kind))
   }
 }
 
 impl Numbered for Arm@compiler/check/checked {
-  fn with_numbers(self: Arm@compiler/check/checked, names: Names) -> Arm@compiler/check/checked using (names_numbered, names_at_closure) {
-    let bound = self.cases.fold(empty_vec(), |all, c| all ++ c.binders.filter(|b| not all.contains(&b)));
-    let inside = names.all_numbered(&bound);
-    let mut updated = self;
-    updated.cases = updated.cases.map(|c| { let mut renamed = c; renamed.binders = renamed.binders.map(|b| if b == ignored_field@compiler/source { b } else { inside.name_now(b) }); renamed });
-    updated.body = updated.body.with_numbers(inside);
-    updated
+  fn with_numbers(self: Arm@compiler/check/checked, names: &Names) -> Arm@compiler/check/checked using (names_numbered, names_at_closure) {
+    let mut bound: Vec[string] = empty_vec();
+    for c in &self.cases {
+      for b in &c.binders {
+        if not bound.contains(&b) { bound = bound.push(b.clone()); }
+      }
+    }
+    if bound.is_empty() {
+      let mut updated = self;
+      updated.body = updated.body.with_numbers(names);
+      updated
+    } else {
+      let inside = names.clone().all_numbered(&bound);
+      let mut new_cases = vec_with_capacity(self.cases.len());
+      for c in self.cases.into_iter() {
+        let mut renamed = c;
+        let mut new_binders: Vec[string] = vec_with_capacity(renamed.binders.len());
+        for b in renamed.binders.into_iter() {
+          new_binders = new_binders.push(if b == ignored_field@compiler/source { b } else { inside.name_now(b) });
+        }
+        renamed.binders = new_binders;
+        new_cases = new_cases.push(renamed);
+      }
+      Arm@compiler/check/checked(cases: new_cases, body: self.body.with_numbers(&inside))
+    }
   }
 }
 
 impl Numbered for Block@compiler/check/checked {
-  fn with_numbers(self: Block@compiler/check/checked, names: Names) -> Block@compiler/check/checked using (names_numbered, names_at_closure) {
-    let mut inside = names;
-    let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
-    for s in self.stmts {
-      match s {
-        SBind(name, value) => {
-          let bound = value.with_numbers(inside);
-          inside = inside.numbered(name);
-          done = done.push(SBind(name: if name == ignored_field@compiler/source { name } else { inside.name_now(name) }, value: bound));
-        },
-        SRun(value) => { done = done.push(SRun(value: value.with_numbers(inside))); }
+  fn with_numbers(self: Block@compiler/check/checked, names: &Names) -> Block@compiler/check/checked using (names_numbered, names_at_closure) {
+    if self.stmts.is_empty() {
+      Block@compiler/check/checked(stmts: self.stmts, result: self.result.with_numbers(names))
+    } else {
+      let mut inside = names.clone();
+      let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
+      for s in self.stmts.into_iter() {
+        match s {
+          SBind(name, value) => {
+            let bound = value.with_numbers(&inside);
+            inside = inside.numbered(name.clone());
+            let renamed = if name == ignored_field@compiler/source { name } else { inside.name_now(name) };
+            done = done.push(SBind(name: renamed, value: bound));
+          },
+          SRun(value) => { done = done.push(SRun(value: value.with_numbers(&inside))); }
+        }
       }
+      Block@compiler/check/checked(stmts: done, result: self.result.with_numbers(&inside))
     }
-    Block@compiler/check/checked(stmts: done, result: self.result.with_numbers(inside))
   }
 }
 
 fn numbered_from(self: Func@compiler/check/checked, known: OrderedMap@std/collections/ordered_map[string, string]) -> Func@compiler/check/checked {
-  let now = self.params.fold(known, |names, p| names.with_entry(p, p));
+  let now = self.params.fold(known, |names, p| names.with_entry(p.clone(), p.clone()));
   let mut updated = self;
-  updated.body = updated.body.with_numbers(Names(now: now));
+  updated.body = updated.body.with_numbers(&Names(now: now));
   updated
 }
 
@@ -102,17 +130,18 @@ pub fn with_names_numbered(self: Func@compiler/check/checked, closures: Vec[Func
     let mut done = [self.numbered_from(empty_ordered_map@std/collections/ordered_map())].to_vec();
     let mut waiting = closures;
     while not waiting.is_empty() {
+      let before = waiting.len();
       let mut unnamed: Vec[Func@compiler/check/checked] = empty_vec();
-      for closure in waiting {
+      for closure in waiting.into_iter() {
         match names_at_closure.value_of(&closure.name) {
-          Some(known) => { done = done.push(closure.numbered_from(known)); },
+          Some(known) => { done = done.push(closure.numbered_from(known.clone())); },
           None() => { unnamed = unnamed.push(closure); }
         }
       }
-      let any_named = unnamed.len() < waiting.len();
+      let any_named = unnamed.len() < before;
       waiting = unnamed.reverse();
       if not any_named {
-        for closure in waiting { done = done.push(closure.numbered_from(empty_ordered_map@std/collections/ordered_map())); }
+        for closure in waiting.into_iter() { done = done.push(closure.numbered_from(empty_ordered_map@std/collections/ordered_map())); }
         break;
       }
     }
@@ -121,10 +150,10 @@ pub fn with_names_numbered(self: Func@compiler/check/checked, closures: Vec[Func
 }
 test with_names_numbered_tells_a_hiding_name_from_the_one_it_hides {
   let at = Pos@compiler/source(file: "", line: 0, col: 0);
-  let read: fn(string) -> Expr@compiler/check/checked = |name| Expr@compiler/check/checked(at: at, kind: box(KVar(name: name)));
-  let hides = Expr@compiler/check/checked(at: at, kind: box(KBlock(body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: "a", value: read("a"))].to_vec(), result: read("a")), made: TBool())));
+  let read: fn(string) -> Expr@compiler/check/checked = |name| Expr@compiler/check/checked(at: at.clone(), kind: box(KVar(name: name)));
+  let hides = Expr@compiler/check/checked(at: at.clone(), kind: box(KBlock(body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: "a", value: read("a"))].to_vec(), result: read("a")), made: TBool())));
   let body = Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: "b", value: hides)].to_vec(), result: read("a"));
   let f = Func@compiler/check/checked(name: "f", params: ["a"].to_vec(), param_types: [TBool@compiler/source()].to_vec(), modes: empty_vec(), ret: TBool(), bindings: empty_map(), assigned_types: empty_map(), body: body, is_const: false);
-  let inner = Expr@compiler/check/checked(at: at, kind: box(KBlock(body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: "a%n1", value: read("a"))].to_vec(), result: read("a%n1")), made: TBool())));
-  f.with_names_numbered(empty_vec()).map(|g| g.body) == [Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: "b%n2", value: inner)].to_vec(), result: read("a"))].to_vec()
+  let inner = Expr@compiler/check/checked(at: at.clone(), kind: box(KBlock(body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: "a%n1", value: read("a"))].to_vec(), result: read("a%n1")), made: TBool())));
+  f.with_names_numbered(empty_vec()).into_iter().map(|g| g.body).collect() == [Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: "b%n2", value: inner)].to_vec(), result: read("a"))].to_vec()
 }

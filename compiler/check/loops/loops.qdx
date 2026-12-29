@@ -15,12 +15,13 @@ ambient mut loop_funcs: Vec[Func@compiler/check/checked]
 
 ambient mut loops_made: i64
 
+#[derive(Clone)]
 record Leaving { leave: Expr@compiler/check/checked, again: Expr@compiler/check/checked, ret: Ty@compiler/source, depth: i64 }
 
 record LoopBody { names: OrderedMap@std/collections/ordered_map[string, string], assigned: OrderedMap@std/collections/ordered_map[string, bool] }
 
 trait RenamesOutside {
-  fn rename_outside(self, names: OrderedMap@std/collections/ordered_map[string, string]) -> self {
+  fn rename_outside(self, names: &OrderedMap@std/collections/ordered_map[string, string]) -> self {
     $(map_fields[Expr@compiler/check/checked](code { self }, fn[F: RenamesOutside]|part| code { $part.rename_outside(names) }))
   }
 }
@@ -35,61 +36,91 @@ impl RenamesOutside for AmbientBind@compiler/check/checked {}
 
 impl RenamesOutside for TryShape@compiler/check/checked {}
 
-impl[T: RenamesOutside] RenamesOutside for Vec[T] {}
+impl[T: RenamesOutside] RenamesOutside for Vec[T] {
+  fn rename_outside(self: Vec[T], names: &OrderedMap@std/collections/ordered_map[string, string]) -> Vec[T] {
+    let mut made: Vec[T] = vec_with_capacity(self.len());
+    for item in self.into_iter() { made = made.push(item.rename_outside(names)); }
+    made
+  }
+}
 
-fn name_inside(self: &OrderedMap@std/collections/ordered_map[string, string], name: string) -> string { self.value_of(&name).unwrap_or(name) }
+fn name_inside(self: &OrderedMap@std/collections/ordered_map[string, string], name: string) -> string {
+  match self.value_of(&name) { Some(renamed) => renamed.clone(), None() => name }
+}
 
 fn hide(self: OrderedMap@std/collections/ordered_map[string, string], names: &Vec[string]) -> OrderedMap@std/collections/ordered_map[string, string] {
-  names.fold(self, |inside, name| if inside.contains(&name) { inside.with_entry(name, name) } else { inside })
+  names.fold(self, |inside, name| if inside.contains(name) { inside.with_entry(name.clone(), name.clone()) } else { inside })
 }
 
 impl RenamesOutside for Expr@compiler/check/checked {
-  fn rename_outside(self: Expr@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string]) -> Expr@compiler/check/checked {
-    self.with_kind(match self.kind {
+  fn rename_outside(self: Expr@compiler/check/checked, names: &OrderedMap@std/collections/ordered_map[string, string]) -> Expr@compiler/check/checked {
+    let at = self.at;
+    let kind: ExprKind@compiler/check/checked = match self.kind {
       KVar(name) => KVar(name: names.name_inside(name)),
       KSet(name, is_ambient, value) => KSet(name: if is_ambient { name } else { names.name_inside(name) }, is_ambient: is_ambient, value: value.rename_outside(names)),
       KMutArg(name, is_ambient, type) => KMutArg(name: if is_ambient { name } else { names.name_inside(name) }, is_ambient: is_ambient, type: type),
       others => self.kind.rename_outside(names)
-    })
+    };
+    Expr@compiler/check/checked(at: at, kind: box(kind))
   }
 }
 
 impl RenamesOutside for Arm@compiler/check/checked {
-  fn rename_outside(self: Arm@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string]) -> Arm@compiler/check/checked {
+  fn rename_outside(self: Arm@compiler/check/checked, names: &OrderedMap@std/collections/ordered_map[string, string]) -> Arm@compiler/check/checked {
     let mut updated = self;
-    updated.body = updated.body.rename_outside(names.hide(&updated.cases.fold(empty_vec(), |all, c| all ++ c.binders)));
+    let shadows = updated.cases.any(|c| c.binders.any(|b| names.contains(b)));
+    updated.body = if shadows {
+      let mut hidden = names.clone();
+      for c in updated.cases {
+        for b in c.binders { if hidden.contains(&b) { hidden = hidden.with_entry(b.clone(), b.clone()); } }
+      }
+      updated.body.rename_outside(&hidden)
+    } else { updated.body.rename_outside(names) };
     updated
   }
 }
 
 impl RenamesOutside for Block@compiler/check/checked {
-  fn rename_outside(self: Block@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string]) -> Block@compiler/check/checked {
-    let mut inside = names;
-    let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
-    for s in self.stmts {
-      match s {
-        SBind(name, value) => {
-          done = done.push(SBind(name: name, value: value.rename_outside(inside)));
-          inside = inside.hide(&[name].to_vec());
-        },
-        SRun(value) => { done = done.push(SRun(value: value.rename_outside(inside))); }
+  fn rename_outside(self: Block@compiler/check/checked, names: &OrderedMap@std/collections/ordered_map[string, string]) -> Block@compiler/check/checked {
+    let shadows = self.stmts.any(|s| match s { SBind(name, _) => names.contains(&name), SRun(_) => false });
+    if not shadows {
+      let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
+      for s in self.stmts.into_iter() {
+        done = done.push(match s {
+          SBind(name, value) => SBind(name: name, value: value.rename_outside(names)),
+          SRun(value) => SRun(value: value.rename_outside(names))
+        });
       }
+      Block@compiler/check/checked(stmts: done, result: self.result.rename_outside(names))
+    } else {
+      let mut inside = names.clone();
+      let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
+      for s in self.stmts.into_iter() {
+        match s {
+          SBind(name, value) => {
+            let renamed = value.rename_outside(&inside);
+            if inside.contains(&name) { inside = inside.with_entry(name.clone(), name.clone()); }
+            done = done.push(SBind(name: name, value: renamed));
+          },
+          SRun(value) => { done = done.push(SRun(value: value.rename_outside(&inside))); }
+        }
+      }
+      Block@compiler/check/checked(stmts: done, result: self.result.rename_outside(&inside))
     }
-    Block@compiler/check/checked(stmts: done, result: self.result.rename_outside(inside))
   }
 }
 
-fn names_assigned(self: Expr@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+fn names_assigned(self: &Expr@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   match self.kind {
-    KSet(name, is_ambient, value) => value.names_assigned(if is_ambient { found } else { found.with_entry(name, true) }),
-    KMutArg(name, is_ambient, _) => if is_ambient { found } else { found.with_entry(name, true) },
+    KSet(name, is_ambient, value) => value.names_assigned(if is_ambient { found } else { found.with_entry(name.clone(), true) }),
+    KMutArg(name, is_ambient, _) => if is_ambient { found } else { found.with_entry(name.clone(), true) },
     others => self.kind.fold_parts[Expr@compiler/check/checked](found, |so_far, e| e.names_assigned(so_far))
   }
 }
 
-fn first_try(self: Expr@compiler/check/checked) -> Option[TryShape@compiler/check/checked] {
+fn first_try(self: &Expr@compiler/check/checked) -> Option[TryShape@compiler/check/checked] {
   match self.kind {
-    KTry(_, shape) => Some(value: shape),
+    KTry(_, shape) => Some(value: shape.clone()),
     others => self.kind.fold_parts[Expr@compiler/check/checked](None(), |found, e| if found == None() { e.first_try() } else { found })
   }
 }
@@ -142,7 +173,7 @@ fn is_small(self: &Expr@compiler/check/checked) -> bool { self.is_short() or sel
 
 fn is_nothing(self: &Expr@compiler/check/checked) -> bool { self.kind == KInt(value: 0) }
 
-fn ends_by_choosing(self: Expr@compiler/check/checked) -> bool {
+fn ends_by_choosing(self: &Expr@compiler/check/checked) -> bool {
   match self.kind {
     KIf(..) | KSwitch(..) => not self.names_assigned(empty_ordered_map@std/collections/ordered_map()).is_empty(),
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KCall(..)
@@ -151,86 +182,117 @@ fn ends_by_choosing(self: Expr@compiler/check/checked) -> bool {
   }
 }
 
-fn go_through(self: Block@compiler/check/checked, exits: Leaving, after: Expr@compiler/check/checked) -> Block@compiler/check/checked {
+fn go_through(self: Block@compiler/check/checked, exits: &Leaving, after: Expr@compiler/check/checked) -> Block@compiler/check/checked {
   let may_choose_last = self.result.is_nothing() and after.is_short();
-  let mut before: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
-  let mut leaving: Option[Expr@compiler/check/checked] = None();
+  let total = self.stmts.len();
+  let mut split_at: i64 = -1;
+  let mut idx: i64 = 0;
   for s in self.stmts {
-    leaving = match s {
-      SRun(value) => if value.leaves() or (may_choose_last and before.len() == self.stmts.len() - 1 and value.ends_by_choosing()) { Some(value: value) } else { None() },
-      SBind(..) => None()
+    let is_leaving = match s {
+      SRun(value) => value.leaves() or (may_choose_last and idx == total - 1 and value.ends_by_choosing()),
+      SBind(..) => false
     };
-    if leaving != None() { break; }
-    before = before.push(s);
+    if is_leaving { split_at = idx; break; }
+    idx = idx + 1;
   }
-  match leaving {
-    Some(value) => {
-      let rest = self.after(before.len()).go_through(exits, after);
-      Block@compiler/check/checked(stmts: before, result: value.leave_through(exits, Expr@compiler/check/checked(at: value.at, kind: box(KBlock(body: rest, made: exits.ret)))))
-    },
-    None() => if self.result.leaves() or (self.result.ends_by_choosing() and after.is_short()) { Block@compiler/check/checked(stmts: before, result: self.result.leave_through(exits, after)) }
-      else { Block@compiler/check/checked(stmts: before.push(SRun@compiler/check/checked(value: self.result)), result: after) }
+  if split_at >= 0 {
+    let mut before: Vec[Stmt@compiler/check/checked] = vec_with_capacity(split_at);
+    let mut rest_stmts: Vec[Stmt@compiler/check/checked] = vec_with_capacity(total - split_at - 1);
+    let mut leaving: Option[Expr@compiler/check/checked] = None();
+    let mut i: i64 = 0;
+    for s in self.stmts.into_iter() {
+      if i < split_at { before = before.push(s); }
+      else if i == split_at {
+        leaving = match s { SRun(value) => Some(value: value), SBind(..) => None() };
+      } else { rest_stmts = rest_stmts.push(s); }
+      i = i + 1;
+    }
+    let rest = Block@compiler/check/checked(stmts: rest_stmts, result: self.result).go_through(exits, after);
+    match leaving {
+      Some(value) => {
+        let at = value.at.clone();
+        Block@compiler/check/checked(stmts: before, result: value.leave_through(exits, Expr@compiler/check/checked(at: at, kind: box(KBlock(body: rest, made: exits.ret.clone())))))
+      },
+      None() => panic("unreachable")
+    }
+  } else if self.result.leaves() or (self.result.ends_by_choosing() and after.is_short()) {
+    Block@compiler/check/checked(stmts: self.stmts, result: self.result.leave_through(exits, after))
+  } else {
+    Block@compiler/check/checked(stmts: self.stmts.push(SRun@compiler/check/checked(value: self.result)), result: after)
   }
 }
 
-fn leave_through(self: Expr@compiler/check/checked, exits: Leaving, after: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+fn leave_through(self: Expr@compiler/check/checked, exits: &Leaving, after: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+  let at = self.at;
   match self.kind {
-    KLeave(again) => if again { exits.again } else { exits.leave },
-    KBlock(body, _) => self.with_kind(KBlock(body: body.go_through(exits, after), made: exits.ret)),
-    KIf(cond, then_block, else_block, _) =>
+    KLeave(again) => if again { exits.again.clone() } else { exits.leave.clone() },
+    KBlock(body, _) => Expr@compiler/check/checked(at: at, kind: box(KBlock(body: body.go_through(exits, after), made: exits.ret.clone()))),
+    KIf(cond, then_block, else_block, made) =>
       if then_block.block_leaves() or else_block.block_leaves() or after.is_small() {
-        self.with_kind(KIf(cond: cond, then_block: then_block.go_through(exits, after), else_block: else_block.go_through(exits, after), made: exits.ret))
-      } else { self.leave_by_mark(exits, &after) },
-    KSwitch(scrutinee, arms, of, _) =>
+        Expr@compiler/check/checked(at: at, kind: box(KIf(cond: cond, then_block: then_block.go_through(exits, after.clone()), else_block: else_block.go_through(exits, after), made: exits.ret.clone())))
+      } else { Expr@compiler/check/checked(at: at, kind: box(KIf(cond: cond, then_block: then_block, else_block: else_block, made: made))).leave_by_mark(exits, after) },
+    KSwitch(scrutinee, arms, of, made) =>
       if arms.filter(|a| not a.body.always_leaves()).len() < 2 or after.is_small() {
-        self.with_kind(KSwitch(scrutinee: scrutinee, arms: arms.map(|a| {
+        let mut new_arms: Vec[Arm@compiler/check/checked] = vec_with_capacity(arms.len());
+        for a in arms.into_iter() {
           let mut updated = a;
-          updated.body = Expr@compiler/check/checked(at: updated.body.at, kind: box(KBlock(body: updated.body.only().go_through(exits, after), made: exits.ret)));
-          updated
-        }), of: of, made: exits.ret))
-      } else { self.leave_by_mark(exits, &after) },
-    KRegion(..) | KWith(..) => self.leave_by_mark(exits, &after),
+          let body_at = updated.body.at.clone();
+          updated.body = Expr@compiler/check/checked(at: body_at, kind: box(KBlock(body: updated.body.only().go_through(exits, after.clone()), made: exits.ret.clone())));
+          new_arms = new_arms.push(updated);
+        }
+        Expr@compiler/check/checked(at: at, kind: box(KSwitch(scrutinee: scrutinee, arms: new_arms, of: of, made: exits.ret.clone())))
+      } else { Expr@compiler/check/checked(at: at, kind: box(KSwitch(scrutinee: scrutinee, arms: arms, of: of, made: made))).leave_by_mark(exits, after) },
+    KRegion(body, kept) => Expr@compiler/check/checked(at: at, kind: box(KRegion(body: body, kept: kept))).leave_by_mark(exits, after),
+    KWith(bindings, body) => Expr@compiler/check/checked(at: at, kind: box(KWith(bindings: bindings, body: body))).leave_by_mark(exits, after),
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KCall(..)
       | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KShape(..) | KByType(..) | KTry(..)
       | KAmbient(_) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) => panic("a loop is left from inside a value")
   }
 }
 
-fn leave_by_mark(self: Expr@compiler/check/checked, exits: Leaving, after: &Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+fn leave_by_mark(self: Expr@compiler/check/checked, exits: &Leaving, after: Expr@compiler/check/checked) -> Expr@compiler/check/checked {
+  let at = self.at;
   let mark = left_mark ++ exits.depth.to_text();
-  let set: fn(i64) -> Expr@compiler/check/checked = |how| self.with_kind(KSet(name: mark, is_ambient: false, value: self.with_kind(KInt(value: how))));
+  let set: fn(i64) -> Expr@compiler/check/checked = |how| Expr@compiler/check/checked(at: at.clone(), kind: box(KSet(name: mark.clone(), is_ambient: false, value: Expr@compiler/check/checked(at: at.clone(), kind: box(KInt(value: how))))));
   let marking = Leaving(leave: set(left_by_break), again: set(left_by_continue), ret: TTuple(items: empty_vec()), depth: exits.depth + 1);
-  let done = nothing(self.at);
+  let done = nothing(at.clone());
   let marked = match self.kind {
-    KRegion(body, kept) => self.with_kind(KRegion(body: body.go_through(marking, done), kept: kept)),
-    KWith(bindings, body) => self.with_kind(KWith(bindings: bindings, body: body.go_through(marking, done))),
+    KRegion(body, kept) => Expr@compiler/check/checked(at: at.clone(), kind: box(KRegion(body: body.go_through(&marking, done), kept: kept))),
+    KWith(bindings, body) => Expr@compiler/check/checked(at: at.clone(), kind: box(KWith(bindings: bindings, body: body.go_through(&marking, done)))),
     KIf(cond, then_block, else_block, made) =>
-      self.with_kind(KIf(cond: cond, then_block: then_block.go_through(marking, done), else_block: else_block.go_through(marking, done), made: made)),
-    KSwitch(scrutinee, arms, of, made) => self.with_kind(KSwitch(scrutinee: scrutinee, arms: arms.map(|a| {
-      let mut updated = a;
-      updated.body = Expr@compiler/check/checked(at: updated.body.at, kind: box(KBlock(body: updated.body.only().go_through(marking, done), made: made)));
-      updated
-    }), of: of, made: made)),
+      Expr@compiler/check/checked(at: at.clone(), kind: box(KIf(cond: cond, then_block: then_block.go_through(&marking, done.clone()), else_block: else_block.go_through(&marking, done), made: made))),
+    KSwitch(scrutinee, arms, of, made) => {
+      let mut new_arms: Vec[Arm@compiler/check/checked] = vec_with_capacity(arms.len());
+      for a in arms.into_iter() {
+        let mut updated = a;
+        let body_at = updated.body.at.clone();
+        updated.body = Expr@compiler/check/checked(at: body_at, kind: box(KBlock(body: updated.body.only().go_through(&marking, done.clone()), made: made.clone())));
+        new_arms = new_arms.push(updated);
+      }
+      Expr@compiler/check/checked(at: at.clone(), kind: box(KSwitch(scrutinee: scrutinee, arms: new_arms, of: of, made: made)))
+    },
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KCall(..)
       | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KShape(..) | KByType(..) | KTry(..)
       | KAmbient(_) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => panic("a loop is left from inside a value")
   };
-  let was: fn(i64) -> Expr@compiler/check/checked = |how| self.with_kind(KCompare(op: CmpEq(), compared: t_i64@compiler/source(), left: self.with_kind(KVar(name: mark)), right: self.with_kind(KInt(value: how))));
+  let was: fn(i64) -> Expr@compiler/check/checked = |how| Expr@compiler/check/checked(at: at.clone(), kind: box(KCompare(op: CmpEq(), compared: t_i64@compiler/source(), left: Expr@compiler/check/checked(at: at.clone(), kind: box(KVar(name: mark.clone()))), right: Expr@compiler/check/checked(at: at.clone(), kind: box(KInt(value: how))))));
   let choose: fn(Expr@compiler/check/checked, Expr@compiler/check/checked, Expr@compiler/check/checked) -> Expr@compiler/check/checked = |cond, then_value, else_value|
-    self.with_kind(KIf(cond: cond, then_block: then_value.only(), else_block: else_value.only(), made: exits.ret));
-  self.with_kind(KBlock(body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: mark, value: self.with_kind(KInt(value: 0))), SRun@compiler/check/checked(value: marked)].to_vec(),
-    result: choose(was(left_by_break), exits.leave, choose(was(left_by_continue), exits.again, after))), made: exits.ret))
+    Expr@compiler/check/checked(at: at.clone(), kind: box(KIf(cond: cond, then_block: then_value.only(), else_block: else_value.only(), made: exits.ret.clone())));
+  Expr@compiler/check/checked(at: at.clone(), kind: box(KBlock(body: Block@compiler/check/checked(stmts: [SBind@compiler/check/checked(name: mark.clone(), value: Expr@compiler/check/checked(at: at.clone(), kind: box(KInt(value: 0)))), SRun@compiler/check/checked(value: marked)].to_vec(),
+    result: choose(was(left_by_break), exits.leave.clone(), choose(was(left_by_continue), exits.again.clone(), after))), made: exits.ret.clone())))
 }
 
-fn try_into(self: Expr@compiler/check/checked, ret: Ty@compiler/source) -> Expr@compiler/check/checked {
-  match self.kind {
-    KTry(operand, shape) => self.with_kind(KTry(operand: operand.try_into(ret), shape: { let mut updated = shape; updated.made_type = ret; updated.returned_type = ret; updated })),
-    others => self.with_kind(self.kind.map_parts[Expr@compiler/check/checked](|e| e.try_into(ret)))
-  }
+fn try_into(self: Expr@compiler/check/checked, ret: &Ty@compiler/source) -> Expr@compiler/check/checked {
+  let at = self.at;
+  let kind: ExprKind@compiler/check/checked = match self.kind {
+    KTry(operand, shape) => KTry(operand: operand.try_into(ret), shape: { let mut updated = shape; updated.made_type = ret.clone(); updated.returned_type = ret.clone(); updated }),
+    others => self.kind.map_parts[Expr@compiler/check/checked](|e| e.try_into(ret))
+  };
+  Expr@compiler/check/checked(at: at, kind: box(kind))
 }
 
 trait NamesDeclared {
-  fn names_declared(self, found: List[string]) -> List[string] {
+  fn names_declared(self: &self, found: List[string]) -> List[string] {
     $(fold_fields[Stmt@compiler/check/checked](code { self }, code { found }, fn[F: NamesDeclared]|so_far, part| code { $part.names_declared($so_far) }))
   }
 }
@@ -256,9 +318,9 @@ impl[T: NamesDeclared] NamesDeclared for Vec[T] {}
 impl[T: NamesDeclared] NamesDeclared for Box[T] {}
 
 impl NamesDeclared for Stmt@compiler/check/checked {
-  fn names_declared(self: Stmt@compiler/check/checked, found: List[string]) -> List[string] {
+  fn names_declared(self: &Stmt@compiler/check/checked, found: List[string]) -> List[string] {
     match self {
-      SBind(name, value) => Cons(head: name, tail: value.names_declared(found)),
+      SBind(name, value) => Cons(head: name.clone(), tail: value.names_declared(found)),
       SRun(value) => value.names_declared(found)
     }
   }
@@ -273,40 +335,46 @@ test as_declared_puts_names_in_the_order_they_were_declared {
   [named("b"), named("x"), named("a")].to_vec().as_declared(&["n", "a", "b", "a"].to_vec()) == [named("a"), named("b"), named("x")].to_vec()
 }
 
-fn as_function(self: Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, body: Block@compiler/check/checked, next: Block@compiler/check/checked, reads: &[NamedType@compiler/check/checked], later: &OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+fn as_function(self: &Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, body: Block@compiler/check/checked, next: Block@compiler/check/checked, reads: &[NamedType@compiler/check/checked], later: &OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
   let number = loops_made;
   loops_made = number + 1;
   let name = self.name ++ loop_mark ++ number.to_text();
-  let fresh = reads.fold(empty_ordered_map@std/collections/ordered_map[string, string](), |all, r| all.with_entry(r.name, r.name ++ loop_mark ++ number.to_text()));
-  let whole = Expr@compiler/check/checked(at: at, kind: box(KBlock(body: Block@compiler/check/checked(stmts: [SRun@compiler/check/checked(value: cond), SRun@compiler/check/checked(value: Expr@compiler/check/checked(at: at, kind: box(KBlock(body: body, made: TTuple(items: empty_vec())))))].to_vec(),
-    result: Expr@compiler/check/checked(at: at, kind: box(KBlock(body: next, made: TTuple(items: empty_vec()))))), made: TTuple(items: empty_vec()))));
-  let set = whole.names_assigned(empty_ordered_map@std/collections/ordered_map());
-  let handed_back = reads.filter(|v| set.contains(&v.name) and later.contains(&v.name)).map(|v| v.name);
+  let fresh = reads.fold(empty_ordered_map@std/collections/ordered_map[string, string](), |all, r| all.with_entry(r.name.clone(), r.name ++ loop_mark ++ number.to_text()));
+  let set = next.fold_parts[Expr@compiler/check/checked](body.fold_parts[Expr@compiler/check/checked](cond.names_assigned(empty_ordered_map@std/collections/ordered_map()), |f, e| e.names_assigned(f)), |f, e| e.names_assigned(f));
+  let handed_back = reads.filter(|v| set.contains(&v.name) and later.contains(&v.name)).map(|v| v.name.clone());
   let nothing_type = TTuple@compiler/source(items: empty_vec());
-  let shape = whole.first_try();
-  let ret = match shape {
+  let shape = match cond.first_try() {
+    Some(s) => Some(value: s),
+    None() => match body.fold_parts[Expr@compiler/check/checked](None(), |found, e| if found == None() { e.first_try() } else { found }) {
+      Some(s) => Some(value: s),
+      None() => next.fold_parts[Expr@compiler/check/checked](None(), |found, e| if found == None() { e.first_try() } else { found })
+    }
+  };
+  let ret = match &shape {
     None() => nothing_type,
-    Some(found) => TUnion(name: found.ret_union, args: if found.has_error { [nothing_type, found.error_type].to_vec() } else { [nothing_type].to_vec() })
+    Some(found) => TUnion(name: found.ret_union.clone(), args: if found.has_error { [nothing_type, found.error_type.clone()].to_vec() } else { [nothing_type].to_vec() })
   };
-  let passed: fn(string, NamedType@compiler/check/checked) -> Expr@compiler/check/checked = |named, r| Expr@compiler/check/checked(at: at, kind: box(if handed_back.contains(&r.name) { KMutArg(name: named, is_ambient: false, type: r.type) } else { KVar(name: named) }));
-  let again = Expr@compiler/check/checked(at: at, kind: box(KCall(name: name, type_args: empty_vec(), args: reads.map(|r| passed(fresh.name_inside(r.name), r)))));
-  let ended = match shape {
-    None() => nothing(at),
-    Some(found) => Expr@compiler/check/checked(at: at, kind: box(KMake(of: ret, case_index: found.ok_index, fields: [Placed@compiler/check/checked(slot: 0, value: nothing(at))].to_vec())))
+  let passed: fn(string, &NamedType@compiler/check/checked) -> Expr@compiler/check/checked = |named, r| Expr@compiler/check/checked(at: at.clone(), kind: box(if handed_back.contains(&r.name) { KMutArg(name: named, is_ambient: false, type: r.type.clone()) } else { KVar(name: named) }));
+  let again = Expr@compiler/check/checked(at: at.clone(), kind: box(KCall(name: name.clone(), type_args: empty_vec(), args: reads.map(|r| passed(fresh.name_inside(r.name.clone()), r)))));
+  let ended = match &shape {
+    None() => nothing(at.clone()),
+    Some(found) => Expr@compiler/check/checked(at: at.clone(), kind: box(KMake(of: ret.clone(), case_index: found.ok_index, fields: [Placed@compiler/check/checked(slot: 0, value: nothing(at.clone()))].to_vec())))
   };
-  let once_more = Expr@compiler/check/checked(at: at, kind: box(KBlock(body: Block@compiler/check/checked(stmts: next.rename_outside(fresh).as_stmts(), result: again), made: ret)));
-  let exits = Leaving(leave: ended, again: once_more, ret: ret, depth: 0);
-  let round = Expr@compiler/check/checked(at: at, kind: box(KIf(cond: cond.rename_outside(fresh), then_block: body.rename_outside(fresh).go_through(exits, once_more), else_block: ended.only(), made: ret)));
-  let made = Func@compiler/check/checked(name: name, params: reads.map(|r| fresh.name_inside(r.name)), param_types: reads.map(|r| r.type),
-    modes: if handed_back.is_empty() { empty_vec() } else { reads.map(|r| if handed_back.contains(&r.name) { ModeMut@compiler/source() } else { ModeValue@compiler/source() }) }, ret: ret, bindings: self.bindings,
-    assigned_types: round.names_assigned(empty_ordered_map@std/collections/ordered_map()).entries().fold(reads.fold(self.assigned_types, |all, r| all.with_entry(fresh.name_inside(r.name), r.type)),
-      |all, e| if e.key.starts_with(&left_mark) { all.with_entry(e.key, t_i64@compiler/source()) } else { all }),
-    body: (if shape == None() { round } else { round.try_into(ret) }).only(), is_const: false);
+  let once_more = Expr@compiler/check/checked(at: at.clone(), kind: box(KBlock(body: Block@compiler/check/checked(stmts: next.rename_outside(&fresh).as_stmts(), result: again), made: ret.clone())));
+  let exits = Leaving(leave: ended.clone(), again: once_more.clone(), ret: ret.clone(), depth: 0);
+  let round = Expr@compiler/check/checked(at: at.clone(), kind: box(KIf(cond: cond.rename_outside(&fresh), then_block: body.rename_outside(&fresh).go_through(&exits, once_more), else_block: ended.only(), made: ret.clone())));
+  let assigned_types = round.names_assigned(empty_ordered_map@std/collections/ordered_map()).entries().fold(reads.fold(self.assigned_types.clone(), |all, r| all.with_entry(fresh.name_inside(r.name.clone()), r.type.clone())),
+    |all, e| if e.key.starts_with(&left_mark) { all.with_entry(e.key.clone(), t_i64@compiler/source()) } else { all });
+  let round_body = (if shape == None() { round } else { round.try_into(&ret) }).only();
+  let made = Func@compiler/check/checked(name: name.clone(), params: reads.map(|r| fresh.name_inside(r.name.clone())), param_types: reads.map(|r| r.type.clone()),
+    modes: if handed_back.is_empty() { empty_vec() } else { reads.map(|r| if handed_back.contains(&r.name) { ModeMut@compiler/source() } else { ModeValue@compiler/source() }) }, ret: ret.clone(), bindings: self.bindings.clone(),
+    assigned_types: assigned_types,
+    body: round_body, is_const: false);
   loop_funcs = loop_funcs.push(made);
-  let call = Expr@compiler/check/checked(at: at, kind: box(KCall(name: name, type_args: empty_vec(), args: reads.map(|r| passed(r.name, r)))));
+  let call = Expr@compiler/check/checked(at: at.clone(), kind: box(KCall(name: name, type_args: empty_vec(), args: reads.map(|r| passed(r.name.clone(), r)))));
   match shape {
     None() => call,
-    Some(found) => Expr@compiler/check/checked(at: at, kind: box(KTry(operand: call, shape: { let mut updated = found; updated.wrap_case = None(); updated.operand_type = ret; updated.err_index = found.failing_case(); updated })))
+    Some(found) => Expr@compiler/check/checked(at: at, kind: box(KTry(operand: call, shape: { let mut updated = found; updated.wrap_case = None(); updated.operand_type = ret; updated.err_index = updated.failing_case(); updated })))
   }
 }
 
@@ -314,10 +382,10 @@ fn failing_case(self: &TryShape@compiler/check/checked) -> i64 { self.err_index 
 
 fn as_stmts(self: Block@compiler/check/checked) -> Vec[Stmt@compiler/check/checked] { self.stmts.push(SRun(value: self.result)) }
 
-fn names_used(self: Expr@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+fn names_used(self: &Expr@compiler/check/checked, found: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   match self.kind {
-    KVar(name) => found.with_entry(name, true),
-    KMutArg(name, is_ambient, _) => if is_ambient { found } else { found.with_entry(name, true) },
+    KVar(name) => found.with_entry(name.clone(), true),
+    KMutArg(name, is_ambient, _) => if is_ambient { found } else { found.with_entry(name.clone(), true) },
     others => self.kind.fold_parts[Expr@compiler/check/checked](found, |so_far, e| e.names_used(so_far))
   }
 }
@@ -330,12 +398,14 @@ fn used_names(self: &[NamedType@compiler/check/checked], used: &OrderedMap@std/c
   self.filter(|v| used.contains(&v.name))
 }
 
-fn declared_order(self: Func@compiler/check/checked) -> Vec[string] { self.params ++ self.body.names_declared([]).reverse().to_vec() }
+fn declared_order(self: &Func@compiler/check/checked) -> Vec[string] { self.params.clone() ++ self.body.names_declared([]).reverse().to_vec() }
 
-fn block_uses(self: &Block@compiler/check/checked, found: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] { self.fold_parts[Expr@compiler/check/checked](found, |so_far, e| e.names_used(so_far)) }
+fn block_uses(self: &Block@compiler/check/checked, found: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  self.fold_parts[Expr@compiler/check/checked](found.clone(), |so_far, e| e.names_used(so_far))
+}
 
 trait LoopsReplaced {
-  fn replace_loops(self, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> self using (loop_funcs, loops_made) {
+  fn replace_loops(self, f: &Func@compiler/check/checked, later: &OrderedMap@std/collections/ordered_map[string, bool]) -> self using (loop_funcs, loops_made) {
     $(map_fields[Expr@compiler/check/checked](code { self }, fn[F: LoopsReplaced]|part| code { $part.replace_loops(f, later) }))
   }
 }
@@ -352,23 +422,30 @@ impl LoopsReplaced for TryShape@compiler/check/checked {}
 
 impl LoopsReplaced for Arm@compiler/check/checked {}
 
-impl[T: LoopsReplaced] LoopsReplaced for Vec[T] {}
+impl[T: LoopsReplaced] LoopsReplaced for Vec[T] {
+  fn replace_loops(self: Vec[T], f: &Func@compiler/check/checked, later: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[T] using (loop_funcs, loops_made) {
+    let mut made: Vec[T] = vec_with_capacity(self.len());
+    for item in self.into_iter() { made = made.push(item.replace_loops(f, later)); }
+    made
+  }
+}
 
 impl LoopsReplaced for Block@compiler/check/checked {
-  fn replace_loops(self: Block@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
+  fn replace_loops(self: Block@compiler/check/checked, f: &Func@compiler/check/checked, later: &OrderedMap@std/collections/ordered_map[string, bool]) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
     let uses = self.uses_after_each(later);
     let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.stmts.len());
-    for s in self.stmts { done = done.push(s.replace_in_stmt(f, uses.at(done.len()))); }
+    let mut i: i64 = 0;
+    for s in self.stmts.into_iter() { done = done.push(s.replace_in_stmt(f, &uses.at(i))); i = i + 1; }
     Block@compiler/check/checked(stmts: done, result: self.result.replace_loops(f, later))
   }
 }
 
-fn uses_after_each(self: Block@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[OrderedMap@std/collections/ordered_map[string, bool]] {
-  let mut found = self.result.names_used(later);
-  let mut uses = vec_repeat(found, self.stmts.len());
+fn uses_after_each(self: &Block@compiler/check/checked, later: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[OrderedMap@std/collections/ordered_map[string, bool]] {
+  let mut found = self.result.names_used(later.clone());
+  let mut uses = vec_repeat(found.clone(), self.stmts.len());
   let mut at = self.stmts.len() - 1;
   while at >= 0 {
-    uses = uses.with_at(at, found);
+    uses = uses.with_at(at, found.clone());
     found = match self.stmts.at(at) { SBind(_, value) | SRun(value) => value.names_used(found) };
     at = at - 1;
   }
@@ -377,11 +454,11 @@ fn uses_after_each(self: Block@compiler/check/checked, later: OrderedMap@std/col
 test uses_after_each_leaves_out_what_only_the_statement_itself_and_those_before_it_use {
   let read: fn(string) -> Expr@compiler/check/checked = |name| Expr@compiler/check/checked(at: Pos@compiler/source(file: "", line: 0, col: 0), kind: box(KVar(name: name)));
   let block = Block@compiler/check/checked(stmts: [SRun@compiler/check/checked(value: read("a")), SRun@compiler/check/checked(value: read("b"))].to_vec(), result: read("c"));
-  let uses = block.uses_after_each(empty_ordered_map@std/collections/ordered_map());
+  let uses = block.uses_after_each(&empty_ordered_map@std/collections/ordered_map());
   uses.map(|u| [u.contains("a"), u.contains("b"), u.contains("c")]) == [[false, true, true], [false, false, true]].to_vec()
 }
 
-fn replace_in_stmt(self: Stmt@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Stmt@compiler/check/checked using (loop_funcs, loops_made) {
+fn replace_in_stmt(self: Stmt@compiler/check/checked, f: &Func@compiler/check/checked, later: &OrderedMap@std/collections/ordered_map[string, bool]) -> Stmt@compiler/check/checked using (loop_funcs, loops_made) {
   match self {
     SBind(name, value) => SBind@compiler/check/checked(name: name, value: value.replace_loops(f, later)),
     SRun(value) => SRun@compiler/check/checked(value: value.replace_loops(f, later))
@@ -389,22 +466,35 @@ fn replace_in_stmt(self: Stmt@compiler/check/checked, f: Func@compiler/check/che
 }
 
 impl LoopsReplaced for Expr@compiler/check/checked {
-  fn replace_loops(self: Expr@compiler/check/checked, f: Func@compiler/check/checked, later: OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+  fn replace_loops(self: Expr@compiler/check/checked, f: &Func@compiler/check/checked, later: &OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+    let at = self.at;
     match self.kind {
       KLoop(cond, body, next, reads) => {
-        let used = self.kind.names_in_loop();
-        let again = reads.used_names(&used).fold(later, |all, v| all.with_entry(v.name, true));
-        f.as_function(self.at, cond.replace_loops(f, again), body.replace_loops(f, again), next.replace_loops(f, again), &reads.used_names(&used).as_declared(&f.declared_order()), &later)
+        let used = next.fold_parts[Expr@compiler/check/checked](body.fold_parts[Expr@compiler/check/checked](cond.names_assigned(cond.names_used(empty_ordered_map@std/collections/ordered_map())), |found, e| e.names_assigned(e.names_used(found))), |found, e| e.names_assigned(e.names_used(found)));
+        let again = reads.used_names(&used).fold(later.clone(), |all, v| all.with_entry(v.name.clone(), true));
+        let declared = reads.used_names(&used).as_declared(&f.declared_order());
+        f.as_function(at, cond.replace_loops(f, &again), body.replace_loops(f, &again), next.replace_loops(f, &again), &declared, later)
       },
-      KIf(cond, then_block, else_block, made) => self.with_kind(KIf(cond: cond.replace_loops(f, else_block.block_uses(&then_block.block_uses(&later))),
-        then_block: then_block.replace_loops(f, later), else_block: else_block.replace_loops(f, later), made: made)),
-      KSwitch(scrutinee, arms, of, made) => self.with_kind(KSwitch(scrutinee: scrutinee.replace_loops(f, self.names_used(later)),
-        arms: arms.replace_loops(f, later), of: of, made: made)),
-      KBlock(body, made) => self.with_kind(KBlock(body: body.replace_loops(f, later), made: made)),
-      KRegion(body, kept) => self.with_kind(KRegion(body: body.replace_loops(f, later), kept: kept)),
-      others => self.with_kind(self.kind.replace_loops(f, self.names_used(later)))
+      KIf(cond, then_block, else_block, made) => {
+        let after_cond = else_block.block_uses(&then_block.block_uses(later));
+        Expr@compiler/check/checked(at: at, kind: box(KIf(cond: cond.replace_loops(f, &after_cond),
+          then_block: then_block.replace_loops(f, later), else_block: else_block.replace_loops(f, later), made: made)))
+      },
+      KSwitch(scrutinee, arms, of, made) => {
+        let after_scrut = arms.fold_parts[Expr@compiler/check/checked](later.clone(), |so_far, e| e.names_used(so_far));
+        Expr@compiler/check/checked(at: at, kind: box(KSwitch(scrutinee: scrutinee.replace_loops(f, &after_scrut),
+          arms: arms.replace_loops(f, later), of: of, made: made)))
+      },
+      KBlock(body, made) => Expr@compiler/check/checked(at: at, kind: box(KBlock(body: body.replace_loops(f, later), made: made))),
+      KRegion(body, kept) => Expr@compiler/check/checked(at: at, kind: box(KRegion(body: body.replace_loops(f, later), kept: kept))),
+      others => self.kind.replace_other_loops(at, f, later)
     }
   }
+}
+
+fn replace_other_loops(self: ExprKind@compiler/check/checked, at: Pos@compiler/source, f: &Func@compiler/check/checked, later: &OrderedMap@std/collections/ordered_map[string, bool]) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+  let used = self.fold_parts[Expr@compiler/check/checked](later.clone(), |so_far, e| e.names_used(so_far));
+  Expr@compiler/check/checked(at: at, kind: box(self.replace_loops(f, &used)))
 }
 
 fn holds_loop(self: &Expr@compiler/check/checked) -> bool {
@@ -421,7 +511,7 @@ fn names_handed_back(self: &Func@compiler/check/checked, params: &[string], mode
       [] => empty_ordered_map@std/collections/ordered_map(),
       [mode, ..more] => {
         let rest = self.names_handed_back(others, more);
-        if mode == ModeMut() { rest.with_entry(name, true) } else { rest }
+        if mode == ModeMut() { rest.with_entry(name.clone(), true) } else { rest }
       }
     }
   }
@@ -448,16 +538,16 @@ fn has_a_call(self: &Expr@compiler/check/checked) -> bool {
   }
 }
 
-fn counts_by_one(self: Expr@compiler/check/checked) -> bool {
+fn counts_by_one(self: &Expr@compiler/check/checked) -> bool {
   match self.kind {
-    KSet(name, _, value) => value.is_one_more_than(name),
+    KSet(name, _, value) => value.is_one_more_than(&name),
     others => self.kind.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.counts_by_one())
   }
 }
 
-fn is_one_more_than(self: &Expr@compiler/check/checked, name: string) -> bool {
+fn is_one_more_than(self: &Expr@compiler/check/checked, name: &string) -> bool {
   match self.kind {
-    KBinary(op, _, left, right) => op == ArithAdd() and left.kind == KVar(name: name) and right.kind == KInt(value: 1),
+    KBinary(op, _, left, right) => op == ArithAdd() and left.kind == KVar(name: name.clone()) and right.kind == KInt(value: 1),
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
       | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
       | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => false
@@ -465,35 +555,45 @@ fn is_one_more_than(self: &Expr@compiler/check/checked, name: string) -> bool {
 }
 test is_one_more_than_takes_only_a_step_of_one {
   let at = Pos@compiler/source(file: "", line: 0, col: 0);
-  let step: fn(i64) -> Expr@compiler/check/checked = |by| Expr@compiler/check/checked(at: at, kind: box(KBinary(op: ArithAdd(), kind: IkI64(),
-    left: Expr@compiler/check/checked(at: at, kind: box(KVar(name: "i"))), right: Expr@compiler/check/checked(at: at, kind: box(KInt(value: by))))));
+  let step: fn(i64) -> Expr@compiler/check/checked = |by| Expr@compiler/check/checked(at: at.clone(), kind: box(KBinary(op: ArithAdd(), kind: IkI64(),
+    left: Expr@compiler/check/checked(at: at.clone(), kind: box(KVar(name: "i"))), right: Expr@compiler/check/checked(at: at.clone(), kind: box(KInt(value: by))))));
   step(1).is_one_more_than("i") and not step(32).is_one_more_than("i") and not step(1).is_one_more_than("j")
 }
 
-fn unfolded(self: &Vec[Stmt@compiler/check/checked]) -> Vec[Stmt@compiler/check/checked] {
+fn unfolded(self: Vec[Stmt@compiler/check/checked]) -> Vec[Stmt@compiler/check/checked] {
   let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(self.len());
-  for s in self {
-    let inside = match s {
-      SRun(value) => value.stmts_around_a_loop(),
-      SBind(..) => empty_vec()
-    };
-    if inside.is_empty() { done = done.push(s); } else { for one in inside.unfolded() { done = done.push(one); } }
+  for s in self.into_iter() {
+    match s {
+      SRun(value) => if value.has_stmts_around_a_loop() {
+        for one in value.take_stmts_around_a_loop().unfolded().into_iter() { done = done.push(one); }
+      } else { done = done.push(SRun(value: value)); },
+      SBind(name, value) => { done = done.push(SBind(name: name, value: value)); }
+    }
   }
   done
 }
 
-fn stmts_around_a_loop(self: Expr@compiler/check/checked) -> Vec[Stmt@compiler/check/checked] {
+fn has_stmts_around_a_loop(self: &Expr@compiler/check/checked) -> bool {
   match self.kind {
-    KBlock(body, _) => if body.result.is_nothing() and body.stmts.any(|s| s.runs_a_loop()) { body.stmts } else { empty_vec() },
+    KBlock(body, _) => body.result.is_nothing() and body.stmts.any(|s| s.runs_a_loop()),
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
+      | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
+      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => false
+  }
+}
+
+fn take_stmts_around_a_loop(self: Expr@compiler/check/checked) -> Vec[Stmt@compiler/check/checked] {
+  match self.kind {
+    KBlock(body, _) => body.stmts,
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
       | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
       | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => empty_vec()
   }
 }
 
-fn runs_a_loop(self: Stmt@compiler/check/checked) -> bool {
+fn runs_a_loop(self: &Stmt@compiler/check/checked) -> bool {
   match self {
-    SRun(value) => value.is_loop() or not value.stmts_around_a_loop().is_empty(),
+    SRun(value) => value.is_loop() or value.has_stmts_around_a_loop(),
     SBind(..) => false
   }
 }
@@ -507,43 +607,89 @@ fn is_loop(self: &Expr@compiler/check/checked) -> bool {
   }
 }
 
-fn finish(self: Func@compiler/check/checked, b: Block@compiler/check/checked) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
-  let whole = Block@compiler/check/checked(stmts: b.stmts.unfolded(), result: b.result);
-  let uses = whole.uses_after_each(self.names_handed_back(&self.params, &self.modes));
-  let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(whole.stmts.len());
-  let mut ending: Option[Expr@compiler/check/checked] = None();
-  for s in whole.stmts {
-    ending = match s {
-      SRun(value) => if value.is_loop() { self.loop_that_ends(value, whole.after(done.len())) } else { None() },
-      SBind(..) => None()
-    };
-    if ending != None() { break; }
-    done = done.push(s.replace_in_stmt(self, uses.at(done.len())));
+fn can_end_loop(self: &Func@compiler/check/checked, value: &Expr@compiler/check/checked, whole: &Block@compiler/check/checked, at_idx: i64) -> bool {
+  match value.kind {
+    KLoop(_, body, next, scope) => {
+      let kept = self.names_handed_back(&self.params, &self.modes);
+      let in_loop = value.kind.names_in_loop();
+      let mut rest_used = kept;
+      for j in (at_idx + 1)..whole.stmts.len() {
+        rest_used = whole.stmts.at(j).fold_parts[Expr@compiler/check/checked](rest_used, |found, e| e.names_assigned(e.names_used(found)));
+      }
+      rest_used = whole.result.names_assigned(whole.result.names_used(rest_used));
+      let carried = scope.used_names(&in_loop.entries().fold(rest_used, |all, e| all.with_entry(e.key.clone(), true)));
+      let may_be_wide = body.fold_parts[Expr@compiler/check/checked](next.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.counts_by_one()), |seen, e| seen or e.counts_by_one());
+      let mut rest_has_call = whole.result.has_a_call();
+      if not rest_has_call {
+        for j in (at_idx + 1)..whole.stmts.len() {
+          if whole.stmts.at(j).fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_a_call()) { rest_has_call = true; break; }
+        }
+      }
+      let ends_with_work = not may_be_wide and rest_has_call;
+      (body.leaves_early() or ends_with_work) and carried.len() <= most_carried
+    },
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
+      | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
+      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLeave(_) => false
   }
-  Block@compiler/check/checked(stmts: done, result: match ending {
-    Some(last) => last,
-    None() => self.finish_result(b.result)
-  })
 }
 
-fn after(self: Block@compiler/check/checked, at: i64) -> Block@compiler/check/checked {
-  Block@compiler/check/checked(stmts: self.stmts.slice(at + 1, self.stmts.len()), result: self.result)
+fn finish(self: &Func@compiler/check/checked, b: Block@compiler/check/checked) -> Block@compiler/check/checked using (loop_funcs, loops_made) {
+  let whole = Block@compiler/check/checked(stmts: b.stmts.unfolded(), result: b.result);
+  let uses = whole.uses_after_each(&self.names_handed_back(&self.params, &self.modes));
+  let mut split_at: i64 = -1;
+  let mut idx: i64 = 0;
+  for s in whole.stmts {
+    let ends = match s {
+      SRun(value) => value.is_loop() and self.can_end_loop(&value, &whole, idx),
+      SBind(..) => false
+    };
+    if ends { split_at = idx; break; }
+    idx = idx + 1;
+  }
+  if split_at >= 0 {
+    let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(split_at);
+    let mut rest_stmts: Vec[Stmt@compiler/check/checked] = vec_with_capacity(whole.stmts.len() - split_at - 1);
+    let mut loop_expr: Option[Expr@compiler/check/checked] = None();
+    let mut i: i64 = 0;
+    for s in whole.stmts.into_iter() {
+      if i < split_at { done = done.push(s.replace_in_stmt(self, &uses.at(i))); }
+      else if i == split_at { loop_expr = match s { SRun(value) => Some(value: value), SBind(..) => None() }; }
+      else { rest_stmts = rest_stmts.push(s); }
+      i = i + 1;
+    }
+    let last = match loop_expr {
+      Some(value) => self.loop_that_ends(value, Block@compiler/check/checked(stmts: rest_stmts, result: whole.result)),
+      None() => panic("unreachable")
+    };
+    Block@compiler/check/checked(stmts: done, result: last)
+  } else {
+    let mut done: Vec[Stmt@compiler/check/checked] = vec_with_capacity(whole.stmts.len());
+    let mut i: i64 = 0;
+    for s in whole.stmts.into_iter() { done = done.push(s.replace_in_stmt(self, &uses.at(i))); i = i + 1; }
+    Block@compiler/check/checked(stmts: done, result: self.finish_result(whole.result))
+  }
 }
 
-fn finish_result(self: Func@compiler/check/checked, e: Expr@compiler/check/checked) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+fn finish_result(self: &Func@compiler/check/checked, e: Expr@compiler/check/checked) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
   let kept = self.names_handed_back(&self.params, &self.modes);
   match e.kind {
-    KBlock(body, made) => e.with_kind(KBlock(body: self.finish(body), made: made)),
-    KIf(cond, then_block, else_block, made) =>
-      e.with_kind(KIf(cond: cond.replace_loops(self, else_block.block_uses(&then_block.block_uses(&kept))), then_block: self.finish(then_block), else_block: self.finish(else_block), made: made)),
-    KSwitch(scrutinee, arms, of, made) => e.with_kind(KSwitch(scrutinee: scrutinee.replace_loops(self, e.names_used(kept)), arms: self.finish_arms(&arms), of: of, made: made)),
-    others => e.replace_loops(self, kept)
+    KBlock(body, made) => Expr@compiler/check/checked(at: e.at, kind: box(KBlock(body: self.finish(body), made: made))),
+    KIf(cond, then_block, else_block, made) => {
+      let after_cond = else_block.block_uses(&then_block.block_uses(&kept));
+      Expr@compiler/check/checked(at: e.at, kind: box(KIf(cond: cond.replace_loops(self, &after_cond), then_block: self.finish(then_block), else_block: self.finish(else_block), made: made)))
+    },
+    KSwitch(scrutinee, arms, of, made) => {
+      let after_scrut = arms.fold_parts[Expr@compiler/check/checked](kept, |so_far, x| x.names_used(so_far));
+      Expr@compiler/check/checked(at: e.at, kind: box(KSwitch(scrutinee: scrutinee.replace_loops(self, &after_scrut), arms: self.finish_arms(arms), of: of, made: made)))
+    },
+    others => e.replace_loops(self, &kept)
   }
 }
 
-fn finish_arms(self: Func@compiler/check/checked, arms: &Vec[Arm@compiler/check/checked]) -> Vec[Arm@compiler/check/checked] using (loop_funcs, loops_made) {
+fn finish_arms(self: &Func@compiler/check/checked, arms: Vec[Arm@compiler/check/checked]) -> Vec[Arm@compiler/check/checked] using (loop_funcs, loops_made) {
   let mut done: Vec[Arm@compiler/check/checked] = vec_with_capacity(arms.len());
-  for arm in arms {
+  for arm in arms.into_iter() {
     let mut updated = arm;
     updated.body = self.finish_result(updated.body);
     done = done.push(updated);
@@ -551,25 +697,22 @@ fn finish_arms(self: Func@compiler/check/checked, arms: &Vec[Arm@compiler/check/
   done
 }
 
-fn loop_that_ends(self: Func@compiler/check/checked, value: Expr@compiler/check/checked, rest: Block@compiler/check/checked) -> Option[Expr@compiler/check/checked] using (loop_funcs, loops_made) {
+fn loop_that_ends(self: &Func@compiler/check/checked, value: Expr@compiler/check/checked, rest: Block@compiler/check/checked) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
+  let at = value.at;
   match value.kind {
     KLoop(cond, body, next, scope) => {
       let kept = self.names_handed_back(&self.params, &self.modes);
-      let in_loop = value.kind.names_in_loop();
-      let carried = scope.used_names(&in_loop.entries().fold(rest.fold_parts[Expr@compiler/check/checked](kept, |found, e| e.names_assigned(e.names_used(found))),
-        |all, e| all.with_entry(e.key, true)));
-      let may_be_wide = body.fold_parts[Expr@compiler/check/checked](next.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.counts_by_one()), |seen, e| seen or e.counts_by_one());
-      let ends_with_work = not may_be_wide and rest.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.has_a_call());
-      if not (body.leaves_early() or ends_with_work) or carried.len() > most_carried { None() } else {
-        let after = self.finish(rest);
-        let again = scope.used_names(&in_loop).fold(rest.block_uses(&kept), |all, v| all.with_entry(v.name, true));
-        Some(value: self.as_ending(value.at, cond.replace_loops(self, again), body.replace_loops(self, again), next.replace_loops(self, again),
-          carried.as_declared(&self.declared_order()), after))
-      }
+      let in_loop = next.fold_parts[Expr@compiler/check/checked](body.fold_parts[Expr@compiler/check/checked](cond.names_assigned(cond.names_used(empty_ordered_map@std/collections/ordered_map())), |found, e| e.names_assigned(e.names_used(found))), |found, e| e.names_assigned(e.names_used(found)));
+      let carried = scope.used_names(&in_loop.entries().fold(rest.fold_parts[Expr@compiler/check/checked](kept.clone(), |found, e| e.names_assigned(e.names_used(found))),
+        |all, e| all.with_entry(e.key.clone(), true)));
+      let again = scope.used_names(&in_loop).fold(rest.block_uses(&kept), |all, v| all.with_entry(v.name.clone(), true));
+      let after = self.finish(rest);
+      self.as_ending(at, cond.replace_loops(self, &again), body.replace_loops(self, &again), next.replace_loops(self, &again),
+        carried.as_declared(&self.declared_order()), after)
     },
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
       | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..)
-      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLeave(_) => None()
+      | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLeave(_) => panic("unreachable")
   }
 }
 
@@ -578,63 +721,74 @@ record Part { name: string, params: Vec[NamedType@compiler/check/checked], fresh
 fn new_part(self: &Func@compiler/check/checked, params: Vec[NamedType@compiler/check/checked]) -> Part using (loops_made) {
   let mark = loop_mark ++ loops_made.to_text();
   loops_made = loops_made + 1;
-  Part(name: self.name ++ mark, params: params, fresh: params.fold(empty_ordered_map@std/collections/ordered_map[string, string](), |all, p| all.with_entry(p.name, p.name ++ mark)))
+  let fresh = params.fold(empty_ordered_map@std/collections/ordered_map[string, string](), |all, p| all.with_entry(p.name.clone(), p.name ++ mark));
+  Part(name: self.name ++ mark, params: params, fresh: fresh)
 }
 
-fn call_part(self: &Func@compiler/check/checked, part: Part, at: Pos@compiler/source, from: &OrderedMap@std/collections/ordered_map[string, string]) -> Expr@compiler/check/checked {
+fn call_part(self: &Func@compiler/check/checked, part: &Part, at: Pos@compiler/source, from: &OrderedMap@std/collections/ordered_map[string, string]) -> Expr@compiler/check/checked {
   let kept = self.names_handed_back(&self.params, &self.modes);
-  Expr@compiler/check/checked(at: at, kind: box(KCall(name: part.name, type_args: empty_vec(), args: part.params.map(|p| Expr@compiler/check/checked(at: at,
-    kind: box(if kept.contains(&p.name) { KMutArg(name: from.name_inside(p.name), is_ambient: false, type: p.type) } else { KVar(name: from.name_inside(p.name)) }))))))
+  Expr@compiler/check/checked(at: at.clone(), kind: box(KCall(name: part.name.clone(), type_args: empty_vec(), args: part.params.map(|p| Expr@compiler/check/checked(at: at.clone(),
+    kind: box(if kept.contains(&p.name) { KMutArg(name: from.name_inside(p.name.clone()), is_ambient: false, type: p.type.clone()) } else { KVar(name: from.name_inside(p.name.clone())) }))))))
 }
 
-fn add_part(self: Func@compiler/check/checked, part: Part, body: Expr@compiler/check/checked) -> () using (loop_funcs) {
+fn add_part(self: &Func@compiler/check/checked, part: &Part, body: Expr@compiler/check/checked) -> () using (loop_funcs) {
   let kept = self.names_handed_back(&self.params, &self.modes);
-  let mut made = self;
-  made.name = part.name;
-  made.params = part.params.map(|p| part.fresh.name_inside(p.name));
-  made.param_types = part.params.map(|p| p.type);
-  made.modes = if kept.is_empty() { empty_vec() } else { part.params.map(|p| if kept.contains(&p.name) { ModeMut@compiler/source() } else { ModeValue@compiler/source() }) };
-  made.assigned_types = self.types_assigned(body, &part);
-  made.body = body.only();
-  made.is_const = false;
+  let assigned_types = self.types_assigned(&body, part);
+  let made = Func@compiler/check/checked(
+    name: part.name.clone(),
+    params: part.params.map(|p| part.fresh.name_inside(p.name.clone())),
+    param_types: part.params.map(|p| p.type.clone()),
+    modes: if kept.is_empty() { empty_vec() } else { part.params.map(|p| if kept.contains(&p.name) { ModeMut@compiler/source() } else { ModeValue@compiler/source() }) },
+    ret: self.ret.clone(),
+    bindings: self.bindings.clone(),
+    assigned_types: assigned_types,
+    body: body.only(),
+    is_const: false
+  );
   loop_funcs = loop_funcs.push(made);
 }
 
-fn types_assigned(self: Func@compiler/check/checked, body: Expr@compiler/check/checked, part: &Part) -> Map[string, Ty@compiler/source] {
-  let known = part.params.fold(self.assigned_types, |all, p| all.with_entry(part.fresh.name_inside(p.name), p.type));
-  body.names_assigned(empty_ordered_map@std/collections/ordered_map()).entries().fold(known, |all, e| if e.key.starts_with(&left_mark) { all.with_entry(e.key, t_i64@compiler/source()) } else { all })
+fn types_assigned(self: &Func@compiler/check/checked, body: &Expr@compiler/check/checked, part: &Part) -> Map[string, Ty@compiler/source] {
+  let known = part.params.fold(self.assigned_types.clone(), |all, p| all.with_entry(part.fresh.name_inside(p.name.clone()), p.type.clone()));
+  body.names_assigned(empty_ordered_map@std/collections/ordered_map()).entries().fold(known, |all, e| if e.key.starts_with(&left_mark) { all.with_entry(e.key.clone(), t_i64@compiler/source()) } else { all })
 }
 
-fn as_ending(self: Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, body: Block@compiler/check/checked, next: Block@compiler/check/checked,
+fn as_ending(self: &Func@compiler/check/checked, at: Pos@compiler/source, cond: Expr@compiler/check/checked, body: Block@compiler/check/checked, next: Block@compiler/check/checked,
   carried: Vec[NamedType@compiler/check/checked], after: Block@compiler/check/checked) -> Expr@compiler/check/checked using (loop_funcs, loops_made) {
-  let part = self.new_part(carried);
-  let whole = Expr@compiler/check/checked(at: at, kind: box(KBlock(body: after, made: self.ret)));
   let ends = body.fold_parts[Expr@compiler/check/checked](0, |count, e| count + e.breaks()) + if cond.kind == KBool(value: true) { 0 } else { 1 };
-  let leave = if ends < 2 or whole.is_short() { whole.rename_outside(part.fresh) } else {
+  let part = self.new_part(carried);
+  let leave = if ends < 2 or after.result.is_short() and after.stmts.all(|s| match s { SRun(value) => value.is_nothing() or value.is_short(), SBind(..) => false }) {
+    Expr@compiler/check/checked(at: at.clone(), kind: box(KBlock(body: after, made: self.ret.clone()))).rename_outside(&part.fresh)
+  } else {
     let kept = self.names_handed_back(&self.params, &self.modes);
     let used = after.fold_parts[Expr@compiler/check/checked](kept, |found, e| e.names_assigned(e.names_used(found)));
-    let last = self.new_part(carried.used_names(&used));
-    self.add_part(last, whole.rename_outside(last.fresh));
-    self.call_part(last, at, &part.fresh)
+    let whole = Expr@compiler/check/checked(at: at.clone(), kind: box(KBlock(body: after, made: self.ret.clone())));
+    let last = self.new_part(part.params.used_names(&used));
+    self.add_part(&last, whole.rename_outside(&last.fresh));
+    self.call_part(&last, at.clone(), &part.fresh)
   };
-  let once_more = Expr@compiler/check/checked(at: at, kind: box(KBlock(body: Block@compiler/check/checked(stmts: next.rename_outside(part.fresh).as_stmts(),
-    result: self.call_part(part, at, &part.fresh)), made: self.ret)));
-  let exits = Leaving(leave: leave, again: once_more, ret: self.ret, depth: 0);
-  self.add_part(part, Expr@compiler/check/checked(at: at, kind: box(KIf(cond: cond.rename_outside(part.fresh), then_block: body.rename_outside(part.fresh).go_through(exits, once_more),
-    else_block: leave.only(), made: self.ret))));
-  self.call_part(part, at, &empty_ordered_map@std/collections/ordered_map())
+  let once_more = Expr@compiler/check/checked(at: at.clone(), kind: box(KBlock(body: Block@compiler/check/checked(stmts: next.rename_outside(&part.fresh).as_stmts(),
+    result: self.call_part(&part, at.clone(), &part.fresh)), made: self.ret.clone())));
+  let exits = Leaving(leave: leave.clone(), again: once_more.clone(), ret: self.ret.clone(), depth: 0);
+  self.add_part(&part, Expr@compiler/check/checked(at: at.clone(), kind: box(KIf(cond: cond.rename_outside(&part.fresh), then_block: body.rename_outside(&part.fresh).go_through(&exits, once_more),
+    else_block: leave.only(), made: self.ret.clone()))));
+  self.call_part(&part, at, &empty_ordered_map@std/collections/ordered_map())
 }
 
 fn with_loops_apart(self: Func@compiler/check/checked) -> Vec[Func@compiler/check/checked] {
   with mut loop_funcs = empty_vec(), mut loops_made = 0 {
-    let body = self.finish(self.body);
+    let body = self.finish(self.body.clone());
     let changed = { let mut updated = self; updated.body = body; updated };
     [changed].to_vec() ++ loop_funcs.reverse()
   }
 }
 
 pub fn without_loops(self: &Vec[Func@compiler/check/checked]) -> Vec[Func@compiler/check/checked] {
-  self.fold(vec_with_capacity(self.len()), |done, f|
-    if f.body.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.holds_loop()) { region { f.with_loops_apart() }.fold(done, |all, g| all.push(g)) }
-    else { done.push(f) })
+  let mut done: Vec[Func@compiler/check/checked] = vec_with_capacity(self.len());
+  for f in self {
+    if f.body.fold_parts[Expr@compiler/check/checked](false, |seen, e| seen or e.holds_loop()) {
+      for g in region { f.clone().with_loops_apart() }.into_iter() { done = done.push(g); }
+    } else { done = done.push(f.clone()); }
+  }
+  done
 }

@@ -9,31 +9,31 @@ fn item_params(size: i64) -> Vec[string] {
 }
 
 fn for_items(self: &ImplDecl@compiler/source, stand_in: &string, items: &[string]) -> Vec[TypeConstraint@compiler/source] {
-  items.map(|item| TypeConstraint@compiler/source(param: item, trait: self.trait,
-    args: self.trait_args.replace_all_records@compiler/check/context(&empty_map().with_entry(stand_in, TParam@compiler/source(name: item)))))
+  items.map(|item| TypeConstraint@compiler/source(param: item.clone(), trait: self.trait.clone(),
+    args: self.trait_args.replace_all_records@compiler/check/context(&empty_map().with_entry(stand_in.clone(), TParam@compiler/source(name: item.clone())))))
 }
 
 record SizedImpl { decl: ImplDecl@compiler/source, funcs: Vec[Func@compiler/source] }
 
-fn for_size(self: ImplDecl@compiler/source, stand_in: string, size: i64, funcs: &Map[string, Func@compiler/source],
+fn for_size(self: &ImplDecl@compiler/source, stand_in: &string, size: i64, funcs: &Map[string, Func@compiler/source],
   params: &Map[string, Vec[TraitParam@compiler/source]]) -> SizedImpl {
   let items = item_params(size);
-  let tuple = TTuple@compiler/source(items: items.map(|item| TParam@compiler/source(name: item)));
-  let records = empty_map().with_entry(stand_in, tuple);
-  let needs = self.for_items(&stand_in, &items);
-  let mut decl = self;
-  decl.type_params = items;
-  decl.constraints = needs;
-  decl.for_type = tuple;
+  let tuple = TTuple@compiler/source(items: items.map(|item| TParam@compiler/source(name: item.clone())));
+  let records = empty_map().with_entry(stand_in.clone(), tuple.clone());
+  let needs = self.for_items(stand_in, &items);
+  let mut decl = self.clone();
+  decl.type_params = items.clone();
+  decl.constraints = needs.clone();
+  decl.for_type = tuple.clone();
   decl.trait_args = decl.trait_args.replace_all_records@compiler/check/context(&records);
   let inputs = params.value_of(&decl.trait).unwrap_or(&empty_vec()).input_args@compiler/source(&decl.trait_args);
   let made = decl.funcs.map(|part| {
     let written = funcs.value_of(&part.name).unwrap();
     let c = Closing@compiler/check/context(types: empty_map(), names: empty_map(), params: empty_vec(),
-      module: written.at.file.module_of@compiler/source(), records: records);
-    let mut sized = written.close_func@compiler/check/context(c, part.name.member_name@compiler/check/declare/closed(tuple, &inputs));
-    sized.type_params = items ++ written.type_params;
-    sized.constraints = needs ++ written.constraints;
+      module: written.at.file.module_of@compiler/source(), records: records.clone());
+    let mut sized = written.clone_func@compiler/check/declare/closed().close_func@compiler/check/context(c, part.name.member_name@compiler/check/declare/closed(&tuple, &inputs));
+    sized.type_params = items.clone() ++ written.type_params.clone();
+    sized.constraints = needs.clone() ++ written.constraints.clone();
     sized
   });
   decl.funcs = decl.funcs.parts_for@compiler/check/declare/closed(&tuple, &inputs);
@@ -42,17 +42,30 @@ fn for_size(self: ImplDecl@compiler/source, stand_in: string, size: i64, funcs: 
 
 pub fn expand_tuple_impls(self: Program@compiler/source, program_module: &string, sizes: &Vec[i64]) -> Program@compiler/source {
   let stand_in = tuple_module@compiler/source.identity_in@compiler/source(program_module, tuple_record_name);
-  let for_tuples: fn(ImplDecl@compiler/source) -> bool = |i| i.for_type == TRecord(name: stand_in, args: empty_vec());
+  let stand_in_type = TRecord@compiler/source(name: stand_in.clone(), args: empty_vec());
+  let for_tuples: fn(&ImplDecl@compiler/source) -> bool = |i| i.for_type == stand_in_type;
   if not self.impls.any(for_tuples) { self }
   else {
     let written = self.impls.filter(for_tuples);
-    let names = written.fold(empty_map(), |set, i| i.funcs.fold(set, |s, part| s.with_entry(part.name, true)));
-    let funcs: Map[string, Func@compiler/source] = self.funcs.filter(|f| names.contains(&f.name)).fold(empty_map(), |table, f| table.with_entry(f.name, f));
-    let params = self.traits.fold(empty_map(), |found, t| found.with_entry(t.name, t.params));
-    let made = written.fold(empty_vec(), |done, i| sizes.fold(done, |sized, size| sized.push(i.for_size(stand_in, size, &funcs, &params)))).reverse();
+    let names = written.fold(empty_map(), |set, i| i.funcs.fold(set, |s, part| s.with_entry(part.name.clone(), true)));
+    let params = self.traits.fold(empty_map(), |found, t| found.with_entry(t.name.clone(), t.params.clone()));
+    let mut funcs: Map[string, Func@compiler/source] = empty_map();
+    let mut all_funcs: Vec[Func@compiler/source] = empty_vec();
+    for f in &self.funcs {
+      if names.contains(&f.name) { funcs = funcs.with_entry(f.name.clone(), f.clone_func@compiler/check/declare/closed()); }
+      else { all_funcs = all_funcs.push(f.clone_func@compiler/check/declare/closed()); }
+    }
+    let frozen_funcs = funcs;
+    let made = written.fold(empty_vec(), |done, i| sizes.fold(done, |sized, size| sized.push(i.for_size(&stand_in, size, &frozen_funcs, &params)))).reverse();
+    let kept_impls = self.impls.filter(|i| not for_tuples(i));
+    let mut made_impls = empty_vec();
+    for m in made.into_iter() {
+      made_impls = made_impls.push(m.decl);
+      all_funcs = m.funcs ++ all_funcs;
+    }
     let mut updated = self;
-    updated.impls = updated.impls.filter(|i| not for_tuples(i)) ++ made.map(|m| m.decl);
-    updated.funcs = made.fold(self.funcs.filter(|f| not names.contains(&f.name)), |all, m| m.funcs ++ all);
+    updated.impls = kept_impls ++ made_impls;
+    updated.funcs = all_funcs;
     updated
   }
 }

@@ -1,5 +1,44 @@
 pub record FreshVarGot { id: i64, state: Solver@compiler/check/context }
 
+record VarUndo { id: i64, kind: VarKind@compiler/check/context, bound: Option[Itype@compiler/check/context], bound_at: Option[Pos@compiler/source] }
+
+record AskedUndo { id: i64, prev: Vec[TraitNeed@compiler/check/context] }
+
+record UnifyTrail { vars: Vec[VarUndo], asked: Vec[AskedUndo] }
+
+fn empty_trail() -> UnifyTrail { UnifyTrail(vars: empty_vec(), asked: empty_vec()) }
+
+fn append_trail(self: UnifyTrail, other: UnifyTrail) -> UnifyTrail {
+  UnifyTrail(vars: self.vars ++ other.vars, asked: self.asked ++ other.asked)
+}
+
+fn undo_trail(self: Solver@compiler/check/context, trail: UnifyTrail) -> Solver@compiler/check/context {
+  let mut state = self;
+  let mut i = trail.vars.len() - 1;
+  while i >= 0 {
+    let u = &trail.vars.at(i);
+    let mut info = state.var_of(u.id);
+    info.kind = u.kind;
+    info.bound = u.bound.clone();
+    info.bound_at = u.bound_at.clone();
+    state.vars = state.vars.with_entry(u.id, info);
+    i = i - 1;
+  }
+  let mut j = trail.asked.len() - 1;
+  while j >= 0 {
+    let u = &trail.asked.at(j);
+    state.asked = state.asked.with_entry(u.id, u.prev.clone());
+    j = j - 1;
+  }
+  state
+}
+
+union UnifyStep {
+  SOk(state: Solver@compiler/check/context, trail: UnifyTrail),
+  SOccurs(state: Solver@compiler/check/context, trail: UnifyTrail),
+  SMismatch(decided_at: Option[Pos@compiler/source], state: Solver@compiler/check/context, trail: UnifyTrail)
+}
+
 pub fn with_error(self: Solver@compiler/check/context, at: &Pos@compiler/source, message: &string) -> Solver@compiler/check/context {
   let mut updated = self; updated.errors = updated.errors.push(format_error@compiler/report(at, message)); updated
 }
@@ -25,6 +64,10 @@ pub fn is_fixed_int(self: &Itype@compiler/check/context) -> bool {
 }
 
 pub fn is_fixed_float(self: Itype@compiler/check/context) -> bool {
+  self.is_fixed_float_ref()
+}
+
+fn is_fixed_float_ref(self: &Itype@compiler/check/context) -> bool {
   match self {
     IvFixed(t) => t.is_float_type(),
     IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => false
@@ -46,23 +89,27 @@ pub fn kind_of(self: &Solver@compiler/check/context, raw: Itype@compiler/check/c
 }
 
 pub fn is_text_itype(self: &Solver@compiler/check/context, raw: Itype@compiler/check/context) -> bool {
-  self.resolve(raw).is_fixed_text() or self.kind_of(raw) == Some(value: VkText@compiler/check/context())
+  let resolved = self.resolve(raw);
+  resolved.is_fixed_text() or match &resolved {
+    IvVar(id) => self.var_of(id).kind == VkText@compiler/check/context(),
+    IvFixed(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => false
+  }
 }
 
 pub fn is_float_itype(self: &Solver@compiler/check/context, raw: Itype@compiler/check/context) -> bool {
   let t = self.resolve(raw);
-  match t {
+  match &t {
     IvVar(id) => self.var_of(id).kind == VkFloat@compiler/check/context(),
-    IvFixed(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => t.is_fixed_float()
+    IvFixed(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => t.is_fixed_float_ref()
   }
 }
 
-fn itype_list_text(self: &Solver@compiler/check/context, args: &Vec[Itype@compiler/check/context]) -> string { args.map(|t| self.itype_name(t)).join(", ") }
+fn itype_list_text(self: &Solver@compiler/check/context, args: &Vec[Itype@compiler/check/context]) -> string { args.map(|t| self.itype_name(t.clone())).join(", ") }
 
 fn itype_params_text(self: &Solver@compiler/check/context, params: &Vec[Itype@compiler/check/context], modes: &[ParamMode@compiler/source]) -> string {
   params.fold(empty_vec(), |texts, t| {
     let mark = if modes.mode_at@compiler/source(texts.len()) == ModeMut@compiler/source() { mut_mark@compiler/source } else { "" };
-    texts.push(mark ++ self.itype_name(t))
+    texts.push(mark ++ self.itype_name(t.clone()))
   }).join(", ")
 }
 
@@ -70,10 +117,10 @@ fn itype_args_text(self: &Solver@compiler/check/context, args: &Vec[Itype@compil
 
 fn itype_needs_texts(self: &Solver@compiler/check/context, params: &[string], needs: &Vec[TraitNeed@compiler/check/context]) -> Vec[string] {
   params.map(|name| {
-    let own = IvFixed@compiler/check/context(t: TParam(name: name));
+    let own = IvFixed@compiler/check/context(t: TParam(name: name.clone()));
     let traits = needs.filter(|n| n.param == name).map(|n|
-      if n.trait.is_set_name@compiler/source() { self.itype_name(n.held_set().unwrap_or(own)) } else if n.args.all(|a| self.resolve(a) == own) { n.trait } else { n.trait ++ self.itype_args_text(&n.args) });
-    if traits.is_empty() { name.shown_param@compiler/source() } else { name.shown_param@compiler/source() ++ ": " ++ traits.join(" + ") }
+      if n.trait.is_set_name@compiler/source() { self.itype_name(n.held_set().unwrap_or(own.clone())) } else if n.args.all(|a| self.resolve(a.clone()) == own) { n.trait.clone() } else { n.trait ++ self.itype_args_text(&n.args) });
+    if traits.is_empty() { name.clone().shown_param@compiler/source() } else { name.clone().shown_param@compiler/source() ++ ": " ++ traits.join(" + ") }
   })
 }
 
@@ -88,19 +135,19 @@ pub fn itype_name(self: &Solver@compiler/check/context, raw: Itype@compiler/chec
       VkTraits() => trait_set_text@compiler/source(&self.concrete_needs(self.asked.value_of(&id).unwrap_or(&empty_vec()))),
       VkGeneral() => "_"
     },
-    IvRecord(name, args) | IvUnion(name, args) => if name.names_closure@compiler/source() { "closure " ++ self.itype_name(args.last().unwrap()) } else { match &args {
+    IvRecord(name, args) | IvUnion(name, args) => if name.names_closure@compiler/source() { "closure " ++ self.itype_name(args.last().unwrap().clone()) } else { match &args {
       [] => name,
-      [first, ..] => if name == borrow_type@compiler/source { "&" ++ self.itype_name(first) } else { (if name == slice_type@compiler/source { "&" } else { name }) ++ self.itype_args_text(&args) }
+      [first, ..] => if name == borrow_type@compiler/source { "&" ++ self.itype_name(first.clone()) } else { (if name == slice_type@compiler/source { "&" } else { name }) ++ self.itype_args_text(&args) }
     } },
-    IvFn(params, ret, modes) => "fn(" ++ self.itype_params_text(&params, &modes) ++ ") -> " ++ self.itype_name(ret),
+    IvFn(params, ret, modes) => "fn(" ++ self.itype_params_text(&params, &modes) ++ ") -> " ++ self.itype_name(ret.inside),
     IvPolyFn(tp, needs, params, ret, modes) =>
       "fn[" ++ self.itype_needs_texts(&tp, &needs).join(", ") ++ "]("
-        ++ self.itype_params_text(&params, &modes) ++ ") -> " ++ self.itype_name(ret),
-    IvVec(elem) => "Vec[" ++ self.itype_name(elem) ++ "]",
+        ++ self.itype_params_text(&params, &modes) ++ ") -> " ++ self.itype_name(ret.inside),
+    IvVec(elem) => "Vec[" ++ self.itype_name(elem.inside) ++ "]",
     IvTuple(items) => match &items {
       [] => "()",
       [only, ..rest] => match rest {
-        [] => "(" ++ self.itype_name(only) ++ ",)",
+        [] => "(" ++ self.itype_name(only.clone()) ++ ",)",
         [_, ..] => "(" ++ self.itype_list_text(&items) ++ ")"
       }
     },
@@ -113,16 +160,16 @@ fn contains_var(self: &Solver@compiler/check/context, target: i64, raw: Itype@co
   match self.resolve(raw) {
     IvVar(id) => id == target,
     IvRecord(_, args) | IvUnion(_, args) | IvTuple(args) => self.any_contains_var(target, &args),
-    IvFn(params, ret, _) => self.any_contains_var(target, &params) or self.contains_var(target, ret),
-    IvPolyFn(_, needs, params, ret, _) => self.any_contains_var(target, &(needs.need_args@compiler/check/context() ++ params)) or self.contains_var(target, ret),
-    IvVec(elem) => self.contains_var(target, elem),
+    IvFn(params, ret, _) => self.any_contains_var(target, &params) or self.contains_var(target, ret.inside),
+    IvPolyFn(_, needs, params, ret, _) => self.any_contains_var(target, &(needs.need_args@compiler/check/context() ++ params)) or self.contains_var(target, ret.inside),
+    IvVec(elem) => self.contains_var(target, elem.inside),
     IvTraits(needs) => self.any_contains_var(target, &needs.need_args@compiler/check/context()),
     IvFixed(_) => false
   }
 }
 
 fn any_contains_var(self: &Solver@compiler/check/context, target: i64, items: &Vec[Itype@compiler/check/context]) -> bool {
-  items.any(|t| self.contains_var(target, t))
+  items.any(|t| self.contains_var(target, t.clone()))
 }
 
 fn origin_priority(self: &VarOrigin@compiler/check/context) -> i64 {
@@ -175,11 +222,11 @@ test can_be_one_type_keeps_text_characters_and_floats_apart {
     and not can_be_one_type(VkFloat(), VkInt()) and not can_be_one_type(VkNumber(), VkText())
 }
 
-fn merge_bound_at(target: VarInfo@compiler/check/context, other: VarInfo@compiler/check/context, at: Pos@compiler/source) -> Option[Pos@compiler/source] {
-  match target.bound_at {
-    Some(_) => target.bound_at,
-    None() => match other.bound_at {
-      Some(_) => other.bound_at,
+fn merge_bound_at(target: &VarInfo@compiler/check/context, other: &VarInfo@compiler/check/context, at: Pos@compiler/source) -> Option[Pos@compiler/source] {
+  match &target.bound_at {
+    Some(_) => target.bound_at.clone(),
+    None() => match &other.bound_at {
+      Some(_) => other.bound_at.clone(),
       None() => match target.kind {
         VkGeneral() => match other.kind {
           VkInt() | VkFloat() | VkNumber() | VkText() | VkChar() | VkTraits() => Some(value: at),
@@ -191,60 +238,78 @@ fn merge_bound_at(target: VarInfo@compiler/check/context, other: VarInfo@compile
   }
 }
 
-fn bound_to(self: Solver@compiler/check/context, id: i64, t: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  let updated = { let mut updated = self.var_of(id); updated.bound = Some(value: t); updated.bound_at = Some(value: at); updated };
-  UOk(state: { let mut changed = self; changed.vars = changed.vars.with_entry(id, updated); changed })
+fn bound_to_step(self: Solver@compiler/check/context, trail: UnifyTrail, id: i64, t: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyStep {
+  let mut info = self.var_of(id);
+  let next_trail = UnifyTrail(
+    vars: trail.vars.push(VarUndo(id: id, kind: info.kind, bound: info.bound.clone(), bound_at: info.bound_at.clone())),
+    asked: trail.asked);
+  info.bound = Some(value: t);
+  info.bound_at = Some(value: at);
+  let mut changed = self;
+  changed.vars = changed.vars.with_entry(id, info);
+  SOk(state: changed, trail: next_trail)
 }
 
-fn bind_var_to_concrete(self: Solver@compiler/check/context, id: i64, t: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+fn bind_var_to_concrete_step(self: Solver@compiler/check/context, trail: UnifyTrail, id: i64, t: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyStep {
   let info = self.var_of(id);
   match info.kind {
-    VkInt() => if t.is_fixed_int() { self.bound_to(id, t, at) } else { UMismatch(decided_at: info.bound_at) },
-    VkFloat() => if t.is_fixed_float() { self.bound_to(id, t, at) } else { UMismatch(decided_at: info.bound_at) },
-    VkNumber() => if t.is_fixed_int() or t.is_fixed_float() { self.bound_to(id, t, at) } else { UMismatch(decided_at: info.bound_at) },
-    VkText() => if t.is_fixed_text() { self.bound_to(id, t, at) } else { UMismatch(decided_at: info.bound_at) },
-    VkChar() => if t.is_fixed_int() or t == IvFixed(t: TChar()) { self.bound_to(id, t, at) } else { UMismatch(decided_at: info.bound_at) },
-    VkTraits() => UMismatch(decided_at: info.bound_at),
-    VkGeneral() => if self.contains_var(id, t) { UOccurs() } else { self.bound_to(id, t, at) }
+    VkInt() => if t.is_fixed_int() { self.bound_to_step(trail, id, t, at) } else { SMismatch(decided_at: info.bound_at, state: self, trail: trail) },
+    VkFloat() => if t.is_fixed_float_ref() { self.bound_to_step(trail, id, t, at) } else { SMismatch(decided_at: info.bound_at, state: self, trail: trail) },
+    VkNumber() => if t.is_fixed_int() or t.is_fixed_float_ref() { self.bound_to_step(trail, id, t, at) } else { SMismatch(decided_at: info.bound_at, state: self, trail: trail) },
+    VkText() => if t.is_fixed_text() { self.bound_to_step(trail, id, t, at) } else { SMismatch(decided_at: info.bound_at, state: self, trail: trail) },
+    VkChar() => if t.is_fixed_int() or t == IvFixed(t: TChar()) { self.bound_to_step(trail, id, t, at) } else { SMismatch(decided_at: info.bound_at, state: self, trail: trail) },
+    VkTraits() => SMismatch(decided_at: info.bound_at, state: self, trail: trail),
+    VkGeneral() => if self.contains_var(id, t.clone()) { SOccurs(state: self, trail: trail) } else { self.bound_to_step(trail, id, t, at) }
   }
 }
 
-fn bind_two_vars(self: Solver@compiler/check/context, a: i64, b: i64, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  if a == b { UOk(state: self) }
-  else if not can_be_one_type(self.var_of(a).kind, self.var_of(b).kind) {
-    UMismatch(decided_at: first_decided(self.var_of(a).bound_at, self.var_of(b).bound_at))
-  }
+fn bind_two_vars_step(self: Solver@compiler/check/context, trail: UnifyTrail, a: i64, b: i64, at: Pos@compiler/source) -> UnifyStep {
+  if a == b { SOk(state: self, trail: trail) }
   else {
     let ia = self.var_of(a);
     let ib = self.var_of(b);
-    let keep_a = ia.origin.origin_priority() >= ib.origin.origin_priority();
-    let keep_id = if keep_a { a } else { b };
-    let drop_id = if keep_a { b } else { a };
-    let keep_info = if keep_a { ia } else { ib };
-    let drop_info = if keep_a { ib } else { ia };
-    let next_keep = VarInfo@compiler/check/context(
-      kind: merge_kind(keep_info.kind, drop_info.kind),
-      origin: keep_info.origin,
-      bound: None(),
-      bound_at: merge_bound_at(keep_info, drop_info, at));
-    let next_drop = { let mut updated = drop_info; updated.bound = Some(value: IvVar(id: keep_id)); updated };
-    UOk(state: {
+    if not can_be_one_type(ia.kind, ib.kind) {
+      SMismatch(decided_at: first_decided(ia.bound_at, ib.bound_at), state: self, trail: trail)
+    }
+    else {
+      let keep_a = ia.origin.origin_priority() >= ib.origin.origin_priority();
+      let keep_id = if keep_a { a } else { b };
+      let drop_id = if keep_a { b } else { a };
+      let keep_info = self.var_of(keep_id);
+      let drop_info = self.var_of(drop_id);
+      let next_trail = UnifyTrail(
+        vars: trail.vars
+          .push(VarUndo(id: keep_id, kind: keep_info.kind, bound: keep_info.bound.clone(), bound_at: keep_info.bound_at.clone()))
+          .push(VarUndo(id: drop_id, kind: drop_info.kind, bound: drop_info.bound.clone(), bound_at: drop_info.bound_at.clone())),
+        asked: trail.asked);
+      let next_bound_at = merge_bound_at(&keep_info, &drop_info, at);
+      let next_kind = merge_kind(keep_info.kind, drop_info.kind);
+      let next_keep = VarInfo@compiler/check/context(
+        kind: next_kind,
+        origin: keep_info.origin,
+        bound: None(),
+        bound_at: next_bound_at);
+      let next_drop = { let mut updated = drop_info; updated.bound = Some(value: IvVar(id: keep_id)); updated };
       let mut updated = self;
       updated.vars = updated.vars.with_entry(keep_id, next_keep).with_entry(drop_id, next_drop);
-      updated
-    })
+      SOk(state: updated, trail: next_trail)
+    }
   }
 }
 
-fn unify_lists(self: Solver@compiler/check/context, xs: &Vec[Itype@compiler/check/context], ys: &Vec[Itype@compiler/check/context], at: Pos@compiler/source) -> UnifyRes@compiler/check/context { self.unify_lists_from(xs, ys, 0, at) }
+fn unify_lists_step(self: Solver@compiler/check/context, trail: UnifyTrail, xs: &Vec[Itype@compiler/check/context], ys: &Vec[Itype@compiler/check/context], at: &Pos@compiler/source) -> UnifyStep {
+  self.unify_lists_from_step(trail, xs, ys, 0, at)
+}
 
-fn unify_lists_from(self: Solver@compiler/check/context, xs: &Vec[Itype@compiler/check/context], ys: &Vec[Itype@compiler/check/context], index: i64, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  if index == xs.len() or index == ys.len() { if xs.len() == ys.len() { UOk(state: self) } else { UMismatch(decided_at: None()) } }
+fn unify_lists_from_step(self: Solver@compiler/check/context, trail: UnifyTrail, xs: &Vec[Itype@compiler/check/context], ys: &Vec[Itype@compiler/check/context], index: i64, at: &Pos@compiler/source) -> UnifyStep {
+  if index == xs.len() or index == ys.len() {
+    if xs.len() == ys.len() { SOk(state: self, trail: trail) } else { SMismatch(decided_at: None(), state: self, trail: trail) }
+  }
   else {
-    match self.unify_types(xs.at(index), ys.at(index), at) {
-      UOk(next) => next.unify_lists_from(xs, ys, index + 1, at),
-      UOccurs() => UOccurs(),
-      UMismatch(d) => UMismatch(decided_at: d)
+    match self.unify_types_step(trail, xs.at(index).clone(), ys.at(index).clone(), at.clone()) {
+      SOk(next, next_trail) => next.unify_lists_from_step(next_trail, xs, ys, index + 1, at),
+      SOccurs(s, t) => SOccurs(state: s, trail: t),
+      SMismatch(d, s, t) => SMismatch(decided_at: d, state: s, trail: t)
     }
   }
 }
@@ -277,159 +342,177 @@ fn first_decided(a: Option[Pos@compiler/source], b: Option[Pos@compiler/source])
 
 record FunctionSides { wanted: Vec[Itype@compiler/check/context], given: Vec[Itype@compiler/check/context], written: Vec[Itype@compiler/check/context] }
 
-fn unify_opened(self: Solver@compiler/check/context, sides: &FunctionSides, own: &[string], decided: Option[Pos@compiler/source],
-  at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  match self.unify_parts(&sides.wanted, &sides.given, at) {
-    UOk(next) => if sides.written.any(|t| next.leaks_param(t, own)) { UMismatch(decided_at: decided) } else { UOk(state: next) },
-    UOccurs() => UOccurs(),
-    UMismatch(d) => UMismatch(decided_at: first_decided(d, decided))
+fn unify_opened_step(self: Solver@compiler/check/context, trail: UnifyTrail, sides: &FunctionSides, own: &[string], decided: Option[Pos@compiler/source],
+  at: &Pos@compiler/source) -> UnifyStep {
+  match self.unify_parts_step(trail, &sides.wanted, &sides.given, at) {
+    SOk(next, next_trail) => if sides.written.any(|t| next.leaks_param(t, own)) { SMismatch(decided_at: decided, state: next, trail: next_trail) } else { SOk(state: next, trail: next_trail) },
+    SOccurs(s, t) => SOccurs(state: s, trail: t),
+    SMismatch(d, s, t) => SMismatch(decided_at: first_decided(d, decided), state: s, trail: t)
   }
 }
 
-fn unify_parts(self: Solver@compiler/check/context, xs: &Vec[Itype@compiler/check/context], ys: &Vec[Itype@compiler/check/context], at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  if xs.len() != ys.len() { UMismatch(decided_at: None()) } else {
-    let mut done: UnifyRes@compiler/check/context = UOk(state: self);
+fn unify_parts_step(self: Solver@compiler/check/context, trail: UnifyTrail, xs: &Vec[Itype@compiler/check/context], ys: &Vec[Itype@compiler/check/context], at: &Pos@compiler/source) -> UnifyStep {
+  if xs.len() != ys.len() { SMismatch(decided_at: None(), state: self, trail: trail) } else {
+    let mut done: UnifyStep = SOk(state: self, trail: trail);
     for i in 0..xs.len() {
       match done {
-        UOk(next) => { done = next.unify_part(xs.at(i), ys.at(i), at); },
-        UOccurs() | UMismatch(_) => { break; }
+        SOk(next, next_trail) => { done = next.unify_part_step(next_trail, xs.at(i).clone(), ys.at(i).clone(), at.clone()); },
+        SOccurs(s, t) => { done = SOccurs(state: s, trail: t); break; },
+        SMismatch(d, s, t) => { done = SMismatch(decided_at: d, state: s, trail: t); break; }
       }
     }
     done
   }
 }
 
-fn unify_part(self: Solver@compiler/check/context, a: Itype@compiler/check/context, b: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
-  let one = self.lent_part(a);
-  let other = self.lent_part(b);
-  let opened: fn() -> UnifyRes@compiler/check/context = || self.unify_part(one.unwrap_or(a), other.unwrap_or(b), at);
-  if (one == None()) == (other == None()) { self.unify_types(a, b, at) }
-  else if self.is_unknown(a) or self.is_unknown(b) {
-    let whole = self.unify_types(a, b, at);
-    if whole.is_occurs() { opened() } else { whole }
+fn unify_part_step(self: Solver@compiler/check/context, trail: UnifyTrail, a: Itype@compiler/check/context, b: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyStep {
+  let one = self.lent_part(&a);
+  let other = self.lent_part(&b);
+  if (one == None()) == (other == None()) { self.unify_types_step(trail, a, b, at) }
+  else if self.is_unknown(&a) or self.is_unknown(&b) {
+    match self.unify_types_step(empty_trail(), a.clone(), b.clone(), at.clone()) {
+      SOccurs(s, sub) => s.undo_trail(sub).unify_part_step(trail, one.unwrap_or(a), other.unwrap_or(b), at),
+      SOk(next, sub) => SOk(state: next, trail: trail.append_trail(sub)),
+      SMismatch(d, s, sub) => SMismatch(decided_at: d, state: s, trail: trail.append_trail(sub))
+    }
   }
-  else { opened() }
+  else { self.unify_part_step(trail, one.unwrap_or(a), other.unwrap_or(b), at) }
 }
 
-fn is_unknown(self: &Solver@compiler/check/context, t: Itype@compiler/check/context) -> bool { self.kind_of(t) == Some(value: VkGeneral()) }
+fn is_unknown(self: &Solver@compiler/check/context, t: &Itype@compiler/check/context) -> bool { self.kind_of(t.clone()) == Some(value: VkGeneral()) }
 
-fn lent_part(self: &Solver@compiler/check/context, t: Itype@compiler/check/context) -> Option[Itype@compiler/check/context] {
-  match self.resolve(t) {
-    IvRecord(name, args) => if name == borrow_type@compiler/source { Some(value: args.at(0)) } else { None() },
+fn lent_part(self: &Solver@compiler/check/context, t: &Itype@compiler/check/context) -> Option[Itype@compiler/check/context] {
+  match self.resolve(t.clone()) {
+    IvRecord(name, args) => if name == borrow_type@compiler/source { Some(value: args.at(0).clone()) } else { None() },
     IvVar(_) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => None()
   }
 }
 
-pub fn unify_types(self: Solver@compiler/check/context, a_raw: Itype@compiler/check/context, b_raw: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+fn unify_types_step(self: Solver@compiler/check/context, trail: UnifyTrail, a_raw: Itype@compiler/check/context, b_raw: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyStep {
   let ra = self.resolve_origin(a_raw, None());
   let rb = self.resolve_origin(b_raw, None());
   let a = ra.value;
   let b = rb.value;
   let err_decided = first_decided(ra.decided_at, rb.decided_at);
-  if a == b { UOk(state: self) }
-  else if self.is_trait_set(&a) or self.is_trait_set(&b) { self.unify_sets(a, b, at) }
+  if a == b { SOk(state: self, trail: trail) }
+  else if self.is_trait_set(&a) or self.is_trait_set(&b) { self.unify_sets_step(trail, a, b, &at) }
   else {
     match a {
       IvVar(id_a) => match b {
-        IvVar(id_b) => self.bind_two_vars(id_a, id_b, at),
-        IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => self.bind_var_to_concrete(id_a, b, at)
+        IvVar(id_b) => self.bind_two_vars_step(trail, id_a, id_b, at),
+        IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => self.bind_var_to_concrete_step(trail, id_a, b, at)
       },
       IvRecord(na, args_a) => match b {
-        IvVar(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        IvVar(id_b) => self.bind_var_to_concrete_step(trail, id_b, IvRecord(name: na, args: args_a), at),
         IvRecord(nb, args_b) =>
-          if na != nb { UMismatch(decided_at: err_decided) }
-          else { self.unify_parts(&args_a, &args_b, at) },
-        IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => UMismatch(decided_at: err_decided)
+          if na != nb { SMismatch(decided_at: err_decided, state: self, trail: trail) }
+          else { self.unify_parts_step(trail, &args_a, &args_b, &at) },
+        IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => SMismatch(decided_at: err_decided, state: self, trail: trail)
       },
       IvUnion(na, args_a) => match b {
-        IvVar(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        IvVar(id_b) => self.bind_var_to_concrete_step(trail, id_b, IvUnion(name: na, args: args_a), at),
         IvUnion(nb, args_b) =>
-          if na != nb { UMismatch(decided_at: err_decided) }
-          else { self.unify_parts(&args_a, &args_b, at) },
-        IvRecord(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => UMismatch(decided_at: err_decided)
+          if na != nb { SMismatch(decided_at: err_decided, state: self, trail: trail) }
+          else { self.unify_parts_step(trail, &args_a, &args_b, &at) },
+        IvRecord(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => SMismatch(decided_at: err_decided, state: self, trail: trail)
       },
       IvFn(params_a, ret_a, modes_a) => match b {
-        IvVar(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        IvVar(id_b) => self.bind_var_to_concrete_step(trail, id_b, IvFn(params: params_a, ret: ret_a, modes: modes_a), at),
         IvFn(params_b, ret_b, modes_b) =>
-          if params_a.len() != params_b.len() or modes_a != modes_b { UMismatch(decided_at: err_decided) }
+          if params_a.len() != params_b.len() or modes_a != modes_b { SMismatch(decided_at: err_decided, state: self, trail: trail) }
           else {
-            match self.unify_parts(&params_a, &params_b, at) {
-              UOk(next) => next.unify_types(ret_a, ret_b, at),
-              UOccurs() => UOccurs(),
-              UMismatch(d) => UMismatch(decided_at: first_decided(d, err_decided))
+            match self.unify_parts_step(trail, &params_a, &params_b, &at) {
+              SOk(next, next_trail) => next.unify_types_step(next_trail, ret_a.inside, ret_b.inside, at),
+              SOccurs(s, t) => SOccurs(state: s, trail: t),
+              SMismatch(d, s, t) => SMismatch(decided_at: first_decided(d, err_decided), state: s, trail: t)
             }
           },
-        IvRecord(..) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => UMismatch(decided_at: err_decided)
+        IvRecord(..) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => SMismatch(decided_at: err_decided, state: self, trail: trail)
       },
       IvPolyFn(tp_a, needs_a, params_a, ret_a, modes_a) => match b {
-        IvVar(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        IvVar(id_b) => self.bind_var_to_concrete_step(trail, id_b, IvPolyFn(type_params: tp_a, needs: needs_a, params: params_a, ret: ret_a, modes: modes_a), at),
         IvPolyFn(tp_b, needs_b, params_b, ret_b, modes_b) =>
-          if tp_a.len() != tp_b.len() or params_a.len() != params_b.len() or modes_a != modes_b { UMismatch(decided_at: err_decided) }
+          if tp_a.len() != tp_b.len() or params_a.len() != params_b.len() or modes_a != modes_b { SMismatch(decided_at: err_decided, state: self, trail: trail) }
           else {
-            let own = tp_a.map(|p| p.number_param@compiler/source(self.next_hole));
+            let own = tp_a.map(|p| p.clone().number_param@compiler/source(self.next_hole));
             let in_a = poly_param_renames(&tp_a, &own);
             let in_b = poly_param_renames(&tp_b, &own);
             let opened = { let mut updated = self; updated.next_hole = updated.next_hole + 1; updated };
             let named_a = needs_a.rename_needs(&in_a);
             let named_b = needs_b.rename_needs(&in_b);
-            match opened.unify_needs(&own, &named_a, &named_b, at) {
-              UOk(agreed) => agreed.unify_opened(&FunctionSides(wanted: params_a.rename_all_itypes(&in_a).push(ret_a.rename_itype(&in_a)),
-                  given: params_b.rename_all_itypes(&in_b).push(ret_b.rename_itype(&in_b)),
-                  written: needs_a.need_args@compiler/check/context() ++ needs_b.need_args@compiler/check/context() ++ params_a ++ params_b ++ [ret_a.inside, ret_b.inside].to_vec()), &own, err_decided, at),
-              UOccurs() => UOccurs(),
-              UMismatch(_) => UMismatch(decided_at: err_decided)
+            match opened.unify_needs_step(trail, &own, &named_a, &named_b, &at) {
+              SOk(agreed, agreed_trail) => {
+                let wanted = params_a.rename_all_itypes(&in_a).push(ret_a.inside.clone().rename_itype(&in_a));
+                let given = params_b.rename_all_itypes(&in_b).push(ret_b.inside.clone().rename_itype(&in_b));
+                let written = needs_a.need_args@compiler/check/context() ++ needs_b.need_args@compiler/check/context() ++ params_a ++ params_b ++ [ret_a.inside, ret_b.inside].to_vec();
+                agreed.unify_opened_step(agreed_trail, &FunctionSides(wanted: wanted, given: given, written: written), &own, err_decided, &at)
+              },
+              SOccurs(s, t) => SOccurs(state: s, trail: t),
+              SMismatch(_, s, t) => SMismatch(decided_at: err_decided, state: s, trail: t)
             }
           },
-        IvRecord(..) | IvUnion(..) | IvFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => UMismatch(decided_at: err_decided)
+        IvRecord(..) | IvUnion(..) | IvFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => SMismatch(decided_at: err_decided, state: self, trail: trail)
       },
       IvVec(ea) => match b {
-        IvVar(id_b) => self.bind_var_to_concrete(id_b, a, at),
-        IvVec(eb) => self.unify_part(ea, eb, at),
-        IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvTraits(_) | IvFixed(_) => UMismatch(decided_at: err_decided)
+        IvVar(id_b) => self.bind_var_to_concrete_step(trail, id_b, IvVec(elem: ea), at),
+        IvVec(eb) => self.unify_part_step(trail, ea.inside, eb.inside, at),
+        IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvTraits(_) | IvFixed(_) => SMismatch(decided_at: err_decided, state: self, trail: trail)
       },
       IvTuple(xs) => match b {
-        IvVar(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        IvVar(id_b) => self.bind_var_to_concrete_step(trail, id_b, IvTuple(items: xs), at),
         IvTuple(ys) =>
-          if xs.len() != ys.len() { UMismatch(decided_at: err_decided) }
-          else { self.unify_parts(&xs, &ys, at) },
-        IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTraits(_) | IvFixed(_) => UMismatch(decided_at: err_decided)
+          if xs.len() != ys.len() { SMismatch(decided_at: err_decided, state: self, trail: trail) }
+          else { self.unify_parts_step(trail, &xs, &ys, &at) },
+        IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTraits(_) | IvFixed(_) => SMismatch(decided_at: err_decided, state: self, trail: trail)
       },
-      IvFixed(_) => match b {
-        IvVar(id_b) => self.bind_var_to_concrete(id_b, a, at),
+      IvFixed(fa) => match b {
+        IvVar(id_b) => self.bind_var_to_concrete_step(trail, id_b, IvFixed(t: fa), at),
         IvFixed(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) =>
-          UMismatch(decided_at: err_decided)
+          SMismatch(decided_at: err_decided, state: self, trail: trail)
       },
-      IvTraits(_) => UMismatch(decided_at: err_decided)
+      IvTraits(_) => SMismatch(decided_at: err_decided, state: self, trail: trail)
     }
+  }
+}
+
+pub fn unify_types(self: Solver@compiler/check/context, a_raw: Itype@compiler/check/context, b_raw: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+  match self.unify_types_step(empty_trail(), a_raw, b_raw, at) {
+    SOk(next, _) => UOk(state: next),
+    SOccurs(..) => UOccurs(),
+    SMismatch(d, _, _) => UMismatch(decided_at: d)
   }
 }
 test unify_rejects_occurs_check {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let r1 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OEmptyList(at: at));
-  let nested = IvUnion@compiler/check/context(name: "list", args: [IvVar@compiler/check/context(id: r1.id)].to_vec());
   let i64_t = IvFixed@compiler/check/context(t: t_i64@compiler/source());
-  let rec_a = IvRecord@compiler/check/context(name: "a", args: [i64_t].to_vec());
-  let rec_b = IvRecord@compiler/check/context(name: "b", args: [i64_t].to_vec());
-  let uni_a = IvUnion@compiler/check/context(name: "u1", args: [i64_t].to_vec());
-  let uni_b = IvUnion@compiler/check/context(name: "u2", args: [i64_t].to_vec());
-  let fn1 = IvFn@compiler/check/context(params: [i64_t].to_vec(), ret: box(i64_t), modes: empty_vec());
-  let fn2 = IvFn@compiler/check/context(params: [i64_t, i64_t].to_vec(), ret: box(i64_t), modes: empty_vec());
-  r1.state.unify_types(IvVar(id: r1.id), nested, at).is_occurs()
-    and not r1.state.unify_types(rec_a, IvRecord(name: "a", args: [IvVar@compiler/check/context(id: r1.id)].to_vec()), at).is_mismatch()
-    and empty_solver@compiler/check/context().unify_types(rec_a, rec_b, at).is_mismatch()
-    and not r1.state.unify_types(uni_a, IvUnion(name: "u1", args: [IvVar@compiler/check/context(id: r1.id)].to_vec()), at).is_mismatch()
-    and empty_solver@compiler/check/context().unify_types(uni_a, uni_b, at).is_mismatch()
-    and not r1.state.unify_types(fn1, IvFn(params: [IvVar@compiler/check/context(id: r1.id)].to_vec(), ret: box(i64_t), modes: empty_vec()), at).is_mismatch()
-    and empty_solver@compiler/check/context().unify_types(fn1, fn2, at).is_mismatch()
-    and empty_solver@compiler/check/context().unify_types(fn1, IvFn(params: [i64_t].to_vec(), ret: box(i64_t), modes: [ModeMut@compiler/source()].to_vec()), at).is_mismatch()
-    and r1.state.unify_types(IvFn(params: [IvVar@compiler/check/context(id: r1.id)].to_vec(), ret: box(i64_t), modes: empty_vec()),
-      IvFn(params: [nested, i64_t].to_vec(), ret: box(i64_t), modes: empty_vec()), at).is_mismatch()
+  let rec_a = IvRecord@compiler/check/context(name: "a", args: [i64_t.clone()].to_vec());
+  let rec_b = IvRecord@compiler/check/context(name: "b", args: [i64_t.clone()].to_vec());
+  let uni_a = IvUnion@compiler/check/context(name: "u1", args: [i64_t.clone()].to_vec());
+  let uni_b = IvUnion@compiler/check/context(name: "u2", args: [i64_t.clone()].to_vec());
+  let fn1 = IvFn@compiler/check/context(params: [i64_t.clone()].to_vec(), ret: box(i64_t.clone()), modes: empty_vec());
+  let fn2 = IvFn@compiler/check/context(params: [i64_t.clone(), i64_t.clone()].to_vec(), ret: box(i64_t.clone()), modes: empty_vec());
+  let r1 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OEmptyList(at: at.clone()));
+  let nested = IvUnion@compiler/check/context(name: "list", args: [IvVar@compiler/check/context(id: r1.id)].to_vec());
+  let r2 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OEmptyList(at: at.clone()));
+  let r3 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OEmptyList(at: at.clone()));
+  let r4 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OEmptyList(at: at.clone()));
+  let r5 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OEmptyList(at: at.clone()));
+  r1.state.unify_types(IvVar(id: r1.id), nested.clone(), at.clone()).is_occurs()
+    and not r2.state.unify_types(rec_a.clone(), IvRecord(name: "a", args: [IvVar@compiler/check/context(id: r2.id)].to_vec()), at.clone()).is_mismatch()
+    and empty_solver@compiler/check/context().unify_types(rec_a, rec_b, at.clone()).is_mismatch()
+    and not r3.state.unify_types(uni_a.clone(), IvUnion(name: "u1", args: [IvVar@compiler/check/context(id: r3.id)].to_vec()), at.clone()).is_mismatch()
+    and empty_solver@compiler/check/context().unify_types(uni_a, uni_b, at.clone()).is_mismatch()
+    and not r4.state.unify_types(fn1.clone(), IvFn(params: [IvVar@compiler/check/context(id: r4.id)].to_vec(), ret: box(i64_t.clone()), modes: empty_vec()), at.clone()).is_mismatch()
+    and empty_solver@compiler/check/context().unify_types(fn1.clone(), fn2, at.clone()).is_mismatch()
+    and empty_solver@compiler/check/context().unify_types(fn1, IvFn(params: [i64_t.clone()].to_vec(), ret: box(i64_t.clone()), modes: [ModeMut@compiler/source()].to_vec()), at.clone()).is_mismatch()
+    and r5.state.unify_types(IvFn(params: [IvVar@compiler/check/context(id: r5.id)].to_vec(), ret: box(i64_t.clone()), modes: empty_vec()),
+      IvFn(params: [nested, i64_t.clone()].to_vec(), ret: box(i64_t), modes: empty_vec()), at).is_mismatch()
 }
 test unify_tracks_decided_position_across_uses {
   let at1 = Pos@compiler/source(file: "a.qdx", line: 2, col: 5);
   let at2 = Pos@compiler/source(file: "a.qdx", line: 3, col: 5);
-  let r1 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OEmptyList(at: at1));
-  let after1 = r1.state.unify_assign(at1, "first", IvVar(id: r1.id), IvFixed(t: TBytes()));
+  let r1 = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OEmptyList(at: at1.clone()));
+  let after1 = r1.state.unify_assign(at1.clone(), "first", IvVar(id: r1.id), IvFixed(t: TBytes()));
   after1.unify_types(IvVar(id: r1.id), IvFixed(t: TBool()), at2).decide_mismatch() == Some(value: at1)
 }
 
@@ -443,21 +526,25 @@ pub fn mismatch_suffix(at: &Pos@compiler/source, decided: &Option[Pos@compiler/s
 }
 
 pub fn unify_assign(self: Solver@compiler/check/context, at: Pos@compiler/source, what: &string, want: Itype@compiler/check/context, got: Itype@compiler/check/context) -> Solver@compiler/check/context {
-  if self.resolve(got).is_never_itype() { self }
+  if self.resolve(got.clone()).is_never_itype() { self }
   else {
-    match self.unify_types(want, got, at) {
-      UOk(next) => next,
-      UOccurs() => self.with_error(&at, &(what ++ " has an infinite type")),
-      UMismatch(decided) => self.with_error(&at,
-        &(what ++ " must be " ++ self.itype_name(want) ++ " but is " ++ self.itype_name(got)
-          ++ conversion_hint(&self.resolve(want), &self.resolve(got), &self.box_name) ++ self.borrow_hint(&self.resolve(want), got) ++ mismatch_suffix(&at, &decided)))
+    match self.unify_types_step(empty_trail(), want.clone(), got.clone(), at.clone()) {
+      SOk(next, _) => next,
+      SOccurs(s, t) => s.undo_trail(t).with_error(&at, &(what ++ " has an infinite type")),
+      SMismatch(decided, s, t) => {
+        let restored = s.undo_trail(t);
+        let msg = what ++ " must be " ++ restored.itype_name(want.clone()) ++ " but is " ++ restored.itype_name(got.clone())
+          ++ conversion_hint(&restored.resolve(want.clone()), &restored.resolve(got.clone()), &restored.box_name)
+          ++ restored.borrow_hint(&restored.resolve(want), got) ++ mismatch_suffix(&at, &decided);
+        restored.with_error(&at, &msg)
+      }
     }
   }
 }
 
 fn borrow_hint(self: &Solver@compiler/check/context, want: &Itype@compiler/check/context, got: Itype@compiler/check/context) -> string {
   match want {
-    IvRecord(name, args) => if name == borrow_type@compiler/source and self.itype_name(args.at(0)) == self.itype_name(got) { ", so borrow it, as in f(&x)" } else { "" },
+    IvRecord(name, args) => if name == borrow_type@compiler/source and self.itype_name(args.at(0).clone()) == self.itype_name(got) { ", so borrow it, as in f(&x)" } else { "" },
     IvVar(_) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => ""
   }
 }
@@ -482,13 +569,6 @@ fn is_occurs(self: &UnifyRes@compiler/check/context) -> bool {
   }
 }
 
-fn state_or(self: UnifyRes@compiler/check/context, other: Solver@compiler/check/context) -> Solver@compiler/check/context {
-  match self {
-    UOk(state) => state,
-    UOccurs() | UMismatch(_) => other
-  }
-}
-
 fn is_mismatch(self: &UnifyRes@compiler/check/context) -> bool {
   match self {
     UMismatch(_) => true,
@@ -498,26 +578,26 @@ fn is_mismatch(self: &UnifyRes@compiler/check/context) -> bool {
 
 fn decide_mismatch(self: &UnifyRes@compiler/check/context) -> Option[Pos@compiler/source] {
   match self {
-    UMismatch(at) => at,
+    UMismatch(at) => at.clone(),
     UOk(_) | UOccurs() => None()
   }
 }
 
 
 pub fn rename_needs(self: &Vec[TraitNeed@compiler/check/context], renames: &OrderedMap@std/collections/ordered_map[string, string]) -> Vec[TraitNeed@compiler/check/context] {
-  self.map(|n| TraitNeed@compiler/check/context(param: renames.value_of(&n.param).unwrap_or(n.param), trait: n.trait, args: n.args.rename_all_itypes(renames)))
+  self.map(|n| TraitNeed@compiler/check/context(param: renames.value_of(&n.param).unwrap_or(&n.param).clone(), trait: n.trait.clone(), args: n.args.rename_all_itypes(renames)))
 }
 
 fn leaks_param(self: &Solver@compiler/check/context, t: &Itype@compiler/check/context, own: &[string]) -> bool {
   match t {
     IvVar(id) => match self.var_of(id).bound {
       None() => false,
-      Some(inner) => own.any(|p| self.needs_type(inner, p))
+      Some(inner) => own.any(|p| self.needs_type(inner.clone(), p))
     },
     IvRecord(_, args) | IvUnion(_, args) | IvTuple(args) => args.any(|a| self.leaks_param(a, own)),
     IvFn(params, ret, _) => self.leaks_param(&ret.inside, own) or params.any(|p| self.leaks_param(p, own)),
     IvPolyFn(_, needs, params, ret, _) =>
-      self.leaks_param(&ret.inside, own) or (needs.need_args@compiler/check/context() ++ params).any(|p| self.leaks_param(p, own)),
+      self.leaks_param(&ret.inside, own) or (needs.need_args@compiler/check/context() ++ params.clone()).any(|p| self.leaks_param(p, own)),
     IvVec(elem) => self.leaks_param(&elem.inside, own),
     IvTraits(needs) => needs.need_args@compiler/check/context().any(|a| self.leaks_param(a, own)),
     IvFixed(_) => false
@@ -527,12 +607,12 @@ fn leaks_param(self: &Solver@compiler/check/context, t: &Itype@compiler/check/co
 pub fn needs_type(self: &Solver@compiler/check/context, raw: Itype@compiler/check/context, param: &string) -> bool {
   match self.resolve(raw) {
     IvVar(_) => false,
-    IvRecord(_, args) | IvUnion(_, args) | IvTuple(args) => args.any(|a| self.needs_type(a, param)),
-    IvFn(params, ret, _) => self.needs_type(ret, param) or params.any(|p| self.needs_type(p, param)),
+    IvRecord(_, args) | IvUnion(_, args) | IvTuple(args) => args.any(|a| self.needs_type(a.clone(), param)),
+    IvFn(params, ret, _) => self.needs_type(ret.inside, param) or params.any(|p| self.needs_type(p.clone(), param)),
     IvPolyFn(_, needs, params, ret, _) =>
-      self.needs_type(ret, param) or (needs.need_args@compiler/check/context() ++ params).any(|p| self.needs_type(p, param)),
-    IvVec(elem) => self.needs_type(elem, param),
-    IvTraits(needs) => needs.need_args@compiler/check/context().any(|a| self.needs_type(a, param)),
+      self.needs_type(ret.inside, param) or (needs.need_args@compiler/check/context() ++ params).any(|p| self.needs_type(p.clone(), param)),
+    IvVec(elem) => self.needs_type(elem.inside, param),
+    IvTraits(needs) => needs.need_args@compiler/check/context().any(|a| self.needs_type(a.clone(), param)),
     IvFixed(t) => t.holds_param(param)
   }
 }
@@ -542,7 +622,7 @@ pub fn poly_param_renames(from: &[string], to: &[string]) -> OrderedMap@std/coll
     [] => empty_ordered_map@std/collections/ordered_map(),
     [a, ..tail_a] => match to {
       [] => empty_ordered_map@std/collections/ordered_map(),
-      [b, ..tail_b] => poly_param_renames(tail_a, tail_b).with_entry(a, b)
+      [b, ..tail_b] => poly_param_renames(tail_a, tail_b).with_entry(a.clone(), b.clone())
     }
   }
 }
@@ -550,28 +630,28 @@ pub fn poly_param_renames(from: &[string], to: &[string]) -> OrderedMap@std/coll
 pub fn rename_itype(self: Itype@compiler/check/context, renames: &OrderedMap@std/collections/ordered_map[string, string]) -> Itype@compiler/check/context {
   match self {
     IvVar(_) => self,
-    IvRecord(name, args) => IvRecord(name: name, args: args.rename_all_itypes(&renames)),
-    IvUnion(name, args) => IvUnion(name: name, args: args.rename_all_itypes(&renames)),
-    IvFn(params, ret, modes) => IvFn(params: params.rename_all_itypes(&renames), ret: box(ret.rename_itype(renames)), modes: modes),
+    IvRecord(name, args) => IvRecord(name: name, args: args.rename_all_itypes(renames)),
+    IvUnion(name, args) => IvUnion(name: name, args: args.rename_all_itypes(renames)),
+    IvFn(params, ret, modes) => IvFn(params: params.rename_all_itypes(renames), ret: box(ret.inside.rename_itype(renames)), modes: modes),
     IvPolyFn(tp, needs, params, ret, modes) => {
       let inner = renames.entries().fold(empty_ordered_map@std/collections/ordered_map(), |acc, e|
-        if tp.contains(&e.key) { acc } else { acc.with_entry(e.key, e.value) });
-      IvPolyFn(type_params: tp, needs: needs.rename_needs(&inner), params: params.rename_all_itypes(&inner), ret: box(ret.rename_itype(&inner)), modes: modes)
+        if tp.contains(&e.key) { acc } else { acc.with_entry(e.key.clone(), e.value.clone()) });
+      IvPolyFn(type_params: tp, needs: needs.rename_needs(&inner), params: params.rename_all_itypes(&inner), ret: box(ret.inside.rename_itype(&inner)), modes: modes)
     },
-    IvVec(elem) => IvVec(elem: box(elem.rename_itype(renames))),
-    IvTraits(needs) => IvTraits(needs: needs.rename_needs(&renames)),
-    IvTuple(items) => IvTuple(items: items.rename_all_itypes(&renames)),
+    IvVec(elem) => IvVec(elem: box(elem.inside.rename_itype(renames))),
+    IvTraits(needs) => IvTraits(needs: needs.rename_needs(renames)),
+    IvTuple(items) => IvTuple(items: items.rename_all_itypes(renames)),
     IvFixed(t) => match t {
       TParam(name) => match renames.value_of(&name) {
-        Some(other) => IvFixed(t: TParam(name: other)),
-        None() => self
+        Some(other) => IvFixed(t: TParam(name: other.clone())),
+        None() => IvFixed(t: TParam(name: name))
       },
       TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
-        | TUnion(..) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => self
+        | TUnion(..) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => IvFixed(t: t)
     }
   }
 }
 
 pub fn rename_all_itypes(self: &Vec[Itype@compiler/check/context], renames: &OrderedMap@std/collections/ordered_map[string, string]) -> Vec[Itype@compiler/check/context] {
-  self.map(|t| t.rename_itype(renames))
+  self.map(|t| t.clone().rename_itype(renames))
 }

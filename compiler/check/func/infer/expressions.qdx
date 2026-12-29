@@ -4,8 +4,8 @@ pub record TypedStmt { env: OrderedMap@std/collections/ordered_map[string, Itype
 
 pub record TypedStmts { env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], mut_locals: Map[string, LocalKind@compiler/check/context], value: Vec[PStmt@compiler/check/context], state: Solver@compiler/check/context }
 
-pub record TypedRun {
-  env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], ctx: Context@compiler/check/context,
+pub record TypedRun['a] {
+  env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], ctx: Context@compiler/check/context['a],
   value: Vec[PStmt@compiler/check/context], state: Solver@compiler/check/context
 }
 
@@ -207,7 +207,7 @@ fn type_operator_call(self: Context@compiler/check/context, env: OrderedMap@std/
               let bindings = trait.params.trait_param_names@compiler/source().zip_itypes(&args,
                 empty_ordered_map@std/collections/ordered_map().with_entry(self_param@compiler/source, own));
               Typed@compiler/check/context(type: next.resolve(sig.ret.substitute_to_itype(&bindings)), state: next,
-                value: e.p_rebuilt(PeCall(ctx: self, name: function, shown: function.unlabell@compiler/source(), sig: sig,
+                value: e.p_rebuilt(PeCall(ctx: self.local_ctx(), name: function, shown: function.unlabell@compiler/source(), sig: sig,
                   type_args: itype_args_for(&sig.type_params, &bindings), args: [self.lent_to(&sig.params.at(0), first).value, self.lent_to(&sig.params.at(1), r).value].to_vec())))
             }
         }
@@ -251,7 +251,7 @@ fn type_unary_op(self: Context@compiler/check/context, env: OrderedMap@std/colle
 fn type_constant(self: &Context@compiler/check/context, e: Expr@compiler/source, name: string, type: Ty@compiler/source, st: Solver@compiler/check/context)
   -> Typed@compiler/check/context {
   if not self.stage.in_compiler and self.holds_code(&type) {
-    fail@compiler/report(&e.at, &(name.shown_constant@compiler/check/context(&self.statics) ++ " has the type '" ++ type.type_name()
+    fail@compiler/report(&e.at, &(name.shown_constant@compiler/check/context(&self.tables.statics) ++ " has the type '" ++ type.type_name()
       ++ "', which exists only in the compiler, so it " ++ if self.owner.name.is_static_function@compiler/source() or self.owner.name.is_kept_function@compiler/source()
         { "cannot be in the executable" } else { "is used inside a '$'" }))
   };
@@ -263,13 +263,13 @@ fn type_constant(self: &Context@compiler/check/context, e: Expr@compiler/source,
 }
 
 fn place_read(self: &Context@compiler/check/context, name: &string) -> Option[string] {
-  let place = self.statics.value_of(&name)?;
+  let place = self.tables.statics.value_of(&name)?;
   if self.stage.in_compiler or place.is_kept_function@compiler/source() or self.owner.name == place { None() } else { Some(value: place) }
 }
 
 fn value_declared(self: &Context@compiler/check/context, e: Expr@compiler/source, name: string, st: Solver@compiler/check/context)
   -> Option[Typed@compiler/check/context] {
-  match self.constants.value_of(&name) {
+  match self.tables.constants.value_of(&name) {
     Some(type) => Some(value: self.type_constant(e, name, type, st)),
     None() => self.find_ambient(&name).map(|decl|
       Typed@compiler/check/context(type: decl.type.to_itype(), value: e.p_rebuilt(PeAmbient(name: decl.name)), state: st))
@@ -453,9 +453,9 @@ fn type_assign(self: Context@compiler/check/context, env: OrderedMap@std/collect
             ++ "'. Declare it with 'ambient mut'"))
         },
       None() =>
-        if self.constants.contains(&name) {
-          st.type_error(e.at, &("cannot assign to " ++ name.shown_constant@compiler/check/context(&self.statics) ++ ", since a "
-            ++ (if self.statics.contains(&name) { "static" } else { "constant" }) ++ " never changes"))
+        if self.tables.constants.contains(&name) {
+          st.type_error(e.at, &("cannot assign to " ++ name.shown_constant@compiler/check/context(&self.tables.statics) ++ ", since a "
+            ++ (if self.tables.statics.contains(&name) { "static" } else { "constant" }) ++ " never changes"))
         } else { st.type_error(e.at, &("unknown variable or ambient '" ++ name.bare_name@compiler/source() ++ "'")) }
     }
   }
@@ -544,7 +544,7 @@ fn finish_tuple_index(self: Context@compiler/check/context, at: Pos@compiler/sou
       let hole_got = st.reserve_hole();
       let fv = hole_got.state.fresh_var@compiler/check/func/unify(VkGeneral(), OResult(at: at));
       let res_ty = IvVar@compiler/check/context(id: fv.id);
-      let item = DfTupleIndex@compiler/check/context(at: at, ctx: self, hole: hole_got.hole, target_typed: target, index: index, res_ty: res_ty);
+      let item = DfTupleIndex@compiler/check/context(at: at, ctx: self.local_ctx(), hole: hole_got.hole, target_typed: target, index: index, res_ty: res_ty);
       Typed@compiler/check/context(type: res_ty, value: PExpr@compiler/check/context(at: at, kind: box(PeHole(hole: hole_got.hole))), state: fv.state.queue_deferred(item))
     },
     IvTuple(items) =>
@@ -991,12 +991,12 @@ fn type_trait_compare(self: Context@compiler/check/context, env: OrderedMap@std/
   let i64_t = IvFixed@compiler/check/context(t: t_i64@compiler/source());
   let zero = e.p_rebuilt(PeInt(value: 0.exact_from_int@compiler/source(), hex: false, text: "0", of: i64_t));
   let value = match call.compare_alike() {
-    Some(sides) => e.p_rebuilt(PeCompare(ctx: self, kind: kind, left_at: left.at, right_at: right.at,
+    Some(sides) => e.p_rebuilt(PeCompare(ctx: self.local_ctx(), kind: kind, left_at: left.at, right_at: right.at,
       compared: sides.compared, left: sides.left, right: sides.right)),
     None() => match kind {
       CEq() => call.value,
       CNe() => e.p_rebuilt(PeNot(operand: call.value)),
-      CLt() | CLe() | CGt() | CGe() => e.p_rebuilt(PeCompare(ctx: self, kind: kind, left_at: left.at, right_at: right.at,
+      CLt() | CLe() | CGt() | CGe() => e.p_rebuilt(PeCompare(ctx: self.local_ctx(), kind: kind, left_at: left.at, right_at: right.at,
         compared: i64_t, left: call.value, right: zero))
     }
   };
@@ -1102,7 +1102,7 @@ fn type_machine_compare(self: Context@compiler/check/context, e: Expr@compiler/s
   let next = if lt_now.is_never_itype@compiler/check/func/unify() { r.state }
     else { r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", l.type, r.type) };
   let compared = if next.resolve(l.type).is_never_itype@compiler/check/func/unify() { r.type } else { next.resolve(l.type) };
-  Typed@compiler/check/context(type: IvFixed(t: TBool()), value: e.p_rebuilt(PeCompare(ctx: self, kind: kind,
+  Typed@compiler/check/context(type: IvFixed(t: TBool()), value: e.p_rebuilt(PeCompare(ctx: self.local_ctx(), kind: kind,
     left_at: left.at, right_at: right.at, compared: compared, left: l.value, right: r.value)), state: next)
 }
 
@@ -1132,7 +1132,7 @@ fn finish_append(self: Context@compiler/check/context, env: OrderedMap@std/colle
         let hole_got = st.reserve_hole();
         let fv = hole_got.state.fresh_var@compiler/check/func/unify(VkGeneral(), OResult(at: e.at));
         let res_ty = IvVar@compiler/check/context(id: fv.id);
-        let item = DfAppend@compiler/check/context(at: e.at, ctx: self, env: env, hole: hole_got.hole, e: e,
+        let item = DfAppend@compiler/check/context(at: e.at, ctx: self.local_ctx(), env: env, hole: hole_got.hole, e: e,
           appended: appended, left_ast: left_ast, left_typed: l, right_ast: right_ast, right_typed: r, res_ty: res_ty);
         Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)), state: fv.state.queue_deferred(item))
       },
