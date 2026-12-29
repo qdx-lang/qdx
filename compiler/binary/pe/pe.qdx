@@ -65,8 +65,6 @@ pub fn pe_image(self: &bytes, links: &Vec[i64], imports: &Vec[Imported], resourc
   };
   let package_sections = if package_text.len() == 0 { empty_vec() }
     else { [relocation_section.next_section(".pkgnote", package_text.len(), read_only_data)].to_vec() };
-  let sections = [import_section, code_section, resource_section, config_section, data_section, relocation_section].to_vec()
-    ++ package_sections;
   let directories = [DataDirectory(index: import_directory, address: imports_address, size: layout.addresses_at),
     DataDirectory(index: resource_directory, address: resources_address, size: resource_table.len()),
     DataDirectory(index: base_relocation_directory, address: relocation_section.address, size: relocations.len()),
@@ -75,23 +73,33 @@ pub fn pe_image(self: &bytes, links: &Vec[i64], imports: &Vec[Imported], resourc
     DataDirectory(index: load_config_directory, address: config_section.address, size: load_config_size),
     DataDirectory(index: import_address_directory, address: imports_address + layout.addresses_at,
       size: layout.lookups_at - layout.addresses_at)].to_vec();
+  let config_address = config_section.address;
+  let config_file_at = config_section.file_at;
+  let data_address = data_section.address;
   let codeview_entry = if codeview.len() == 0 { "" }
-    else { debug_entry(codeview_type, codeview.len(), config_section.address + codeview_at, config_section.file_at + codeview_at) };
-  let guid_at = config_section.file_at + codeview_at + codeview_guid_at;
-  let image = (headers(&code_section, &sections, sections.fold(0, |end, s| s.end_address()), &directories)
+    else { debug_entry(codeview_type, codeview.len(), config_address + codeview_at, config_file_at + codeview_at) };
+  let guid_at = config_file_at + codeview_at + codeview_guid_at;
+  let sections = [import_section, code_section, resource_section, config_section, data_section, relocation_section].to_vec()
+    ++ package_sections;
+  let guid_place = match database_name { None() => None(), Some(_) => Some(value: guid_at) };
+  let image = (headers(&sections.at(1), &sections, sections.fold(0, |end, s| s.end_address()), &directories)
     ++ libraries.imports_section(&layout).pad_to(file_alignment) ++ self.pad_to(file_alignment)
     ++ resource_table.pad_to(file_alignment)
-    ++ (load_config_table(data_section.address) ++ codeview_entry
-      ++ debug_entry(repro_type, repro_data_size, config_section.address + repro_at, config_section.file_at + repro_at)
+    ++ (load_config_table(data_address) ++ codeview_entry
+      ++ debug_entry(repro_type, repro_data_size, config_address + repro_at, config_file_at + repro_at)
       ++ repro_data() ++ codeview).pad_to(file_alignment)
     ++ cookie_data().pad_to(file_alignment)
     ++ relocations.pad_to(file_alignment)
     ++ package_text.pad_to(file_alignment))
-    .seal(&SealPlaces(entries_at: config_section.file_at + debug_entry_at, entries: debug_entries,
-      hash_at: config_section.file_at + repro_at + hash_length_size, guid_at: database_name.map(|_| guid_at)));
-  PeFile(image: image, database: database_name.map(|_| DatabaseLink(guid: image.slice(guid_at, guid_at + guid_size),
-    age: database_age, stamp: i64(image.u32_le_at(timestamp_at)), section_table: sections.section_table(),
-    code_section: sections.number_of(&code_section.name))))
+    .seal(&SealPlaces(entries_at: config_file_at + debug_entry_at, entries: debug_entries,
+      hash_at: config_file_at + repro_at + hash_length_size, guid_at: guid_place));
+  let database = match database_name {
+    None() => None(),
+    Some(_) => Some(value: DatabaseLink(guid: image.slice(guid_at, guid_at + guid_size),
+      age: database_age, stamp: i64(image.u32_le_at(timestamp_at)), section_table: sections.section_table(),
+      code_section: sections.number_of(&sections.at(1).name)))
+  };
+  PeFile(image: image, database: database)
 }
 test pe_image_states_the_target_s_windows_release_where_windows_reads_it {
   let img = "\xC3".pe_image(&empty_vec(), &[exit_import()].to_vec(), empty_vec(), &None(), &None()).image;
@@ -103,7 +111,7 @@ test pe_image_states_the_target_s_windows_release_where_windows_reads_it {
 test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let one = Imported(library: "a.dll", name: "One");
   let two = Imported(library: "a.dll", name: "Two");
-  let functions = [one, two, exit_import()].to_vec();
+  let functions = [one.clone(), two.clone(), exit_import()].to_vec();
   let img = "\xC3".pe_image(&empty_vec(), &functions, empty_vec(), &None(), &None()).image;
   let code_at = i64(img.u32_le_at(entry_at));
   let directory_at = headers_size.round_up(file_alignment);
@@ -118,9 +126,13 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
 test pe_image_hands_the_database_the_guid_and_stamp_the_image_carries {
   let file = "\xC3".pe_image(&empty_vec(), &[exit_import()].to_vec(), empty_vec(), &None(), &Some(value: "app.pdb"));
   let plain = "\xC3".pe_image(&empty_vec(), &[exit_import()].to_vec(), empty_vec(), &None(), &None());
-  let link = file.database.unwrap_or(DatabaseLink(guid: "", age: 0, stamp: 0, section_table: "", code_section: 1));
+  let has_database = file.database != None();
+  let link = match &file.database {
+    None() => DatabaseLink(guid: "", age: 0, stamp: 0, section_table: "", code_section: 1),
+    Some(d) => d.clone()
+  };
   let code_header_at = (link.code_section - 1) * section_header_size;
-  file.database != None()
+  has_database
     and file.image.hex_of().contains(&(codeview_signature ++ link.guid ++ database_age.le32() ++ "app.pdb\x00").hex_of())
     and link.guid != zeros(guid_size) and link.stamp == i64(file.image.u32_le_at(timestamp_at))
     and link.section_table.slice(code_header_at, code_header_at + 5) == ".text"

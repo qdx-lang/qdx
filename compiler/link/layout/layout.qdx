@@ -1,49 +1,64 @@
 pub fn parts_by_key(self: &Vec[CodePart@compiler/destination], table: Map[string, CodePart@compiler/destination]) -> Map[string, CodePart@compiler/destination] {
-  self.fold(table, |table, item| table.with_entry(item.to.key@compiler/x86(), item))
+  self.fold(table, |table, item| table.with_entry(item.to.key@compiler/x86(), CodePart@compiler/destination(to: item.to.clone(), body: item.body.clone())))
 }
 
 pub fn reach_keys(self: &Map[string, CodePart@compiler/destination], wanted: Vec[string]) -> Map[string, bool] {
   let mut pending = wanted;
   let mut seen: Map[string, bool] = empty_map();
   while not pending.is_empty() {
-    let key = pending.at(pending.len() - 1);
+    let key = pending.at(pending.len() - 1).clone();
     pending = pending.without_last();
     if not seen.contains(&key) {
-      seen = seen.with_entry(key, true);
+      seen = seen.with_entry(key.clone(), true);
       match self.value_of(&key) {
         None() => {},
-        Some(reached) => { pending = reached.body.targets_in(pending); }
+        Some(reached) => { pending = reached.body.clone().targets_in(pending); }
       }
     }
   }
   seen
 }
 
-pub fn kept_parts(self: &Vec[CodePart@compiler/destination], seen: &Map[string, bool]) -> Vec[CodePart@compiler/destination] {
-  self.filter(|item| seen.contains(&item.to.key@compiler/x86()))
+pub fn kept_parts(self: Vec[CodePart@compiler/destination], seen: &Map[string, bool]) -> Vec[CodePart@compiler/destination] {
+  self.into_iter().filter(|item| seen.contains(&item.to.key@compiler/x86())).collect()
 }
 
-pub fn reachable_parts(self: &Vec[CodePart@compiler/destination], root: Destination@compiler/destination, kept: Code@compiler/x86[Destination@compiler/destination])
+pub fn reachable_parts(self: Vec[CodePart@compiler/destination], root: Destination@compiler/destination, kept: Code@compiler/x86[Destination@compiler/destination])
   -> Vec[CodePart@compiler/destination] {
-  self.kept_parts(&self.parts_by_key(empty_map()).reach_keys(kept.targets_in([root.key@compiler/x86()].to_vec())))
+  let mut index_by_key: Map[string, i64] = empty_map();
+  for idx in 0..self.len() { index_by_key = index_by_key.with_entry(self.at(idx).to.key@compiler/x86(), idx); }
+  let mut pending = kept.targets_in([root.key@compiler/x86()].to_vec());
+  let mut seen: Map[string, bool] = empty_map();
+  while not pending.is_empty() {
+    let key = pending.at(pending.len() - 1).clone();
+    pending = pending.without_last();
+    if not seen.contains(&key) {
+      seen = seen.with_entry(key.clone(), true);
+      match index_by_key.value_of(&key) {
+        None() => {},
+        Some(idx) => { pending = self.at(idx).body.clone().targets_in(pending); }
+      }
+    }
+  }
+  self.kept_parts(&seen)
 }
 
-pub fn padding_before(self: Code@compiler/x86[Destination@compiler/destination], addr: i64) -> i64 {
+pub fn padding_before(self: &Code@compiler/x86[Destination@compiler/destination], addr: i64) -> i64 {
   if self.has_loop() {
     let line = cache_line_size@std/arch;
     (line - (addr + self.body_entry@compiler/places()) % line) % line
   } else { 0 }
 }
 
-pub fn seed_extra_padding(self: Destination@compiler/destination, layout_seed: Option[i64]) -> i64 {
+pub fn seed_extra_padding(self: &Destination@compiler/destination, layout_seed: Option[i64]) -> i64 {
   match layout_seed {
     None() => 0,
     Some(seed) => i64(seed_part_key(&seed.to_le_bytes(), self).byte_at(0) & 63)
   }
 }
 
-pub fn part_padding_before(self: CodePart@compiler/destination, addr: i64, layout_seed: Option[i64]) -> i64 {
-  match self.to {
+pub fn part_padding_before(self: &CodePart@compiler/destination, addr: i64, layout_seed: Option[i64]) -> i64 {
+  match &self.to {
     ToFnDesc(_) | ToFnTable(..) | ToStored(_) | ToStoredEdge(_) | ToStoredLinks() =>
       (word_size@std/arch - addr % word_size@std/arch) % word_size@std/arch,
     ToConst(data) => {
@@ -97,8 +112,8 @@ pub fn add_watch_table(self: &Layout@compiler/x86, parts: Vec[CodePart@compiler/
     None() => parts,
     Some(table_at) => {
       let table = self.watch_table(&parts.watch_at(layout_seed), table_at);
-      parts.map(|part| if part.to == ToWatchedTable@compiler/destination() { let mut updated = part; updated.body = table.inline_data@compiler/x86(); updated }
-        else { part })
+      parts.into_iter().map(|part| if part.to == ToWatchedTable@compiler/destination() { let mut updated = part; updated.body = table.inline_data@compiler/x86(); updated }
+        else { part }).collect()
     }
   }
 }
@@ -114,8 +129,8 @@ pub fn link_table(links: &Vec[i64], gap: i64) -> bytes { links.map(|at| at.imm32
 
 pub fn add_link_table(self: Vec[CodePart@compiler/destination], links: &Vec[i64], gap: i64) -> Vec[CodePart@compiler/destination] {
   if links.is_empty() { self } else {
-    self.map(|part| if part.to != ToStoredLinks@compiler/destination() { part }
-      else { let mut updated = part; updated.body = link_table(links, gap).inline_data@compiler/x86(); updated })
+    self.into_iter().map(|part| if part.to != ToStoredLinks@compiler/destination() { part }
+      else { let mut updated = part; updated.body = link_table(links, gap).inline_data@compiler/x86(); updated }).collect()
   }
 }
 
@@ -130,36 +145,44 @@ fn is_stored(self: &Destination@compiler/destination) -> bool {
   }
 }
 
-pub fn split_stored(self: &Vec[CodePart@compiler/destination]) -> SplitParts {
-  let stored: Vec[CodePart@compiler/destination] = self.filter(|p| p.to.is_stored());
-  SplitParts(code: self.filter(|p| not p.to.is_stored()), whole: stored.filter(|p| p.body.addresses_in(0, empty_vec()).is_empty()),
-    linked: stored.filter(|p| not p.body.addresses_in(0, empty_vec()).is_empty()))
+pub fn split_stored(self: Vec[CodePart@compiler/destination]) -> SplitParts {
+  let mut code: Vec[CodePart@compiler/destination] = empty_vec();
+  let mut whole: Vec[CodePart@compiler/destination] = empty_vec();
+  let mut linked: Vec[CodePart@compiler/destination] = empty_vec();
+  for p in self.into_iter() {
+    if not p.to.is_stored() { code = code.push(p); }
+    else if p.body.addresses_in(0, empty_vec()).is_empty() { whole = whole.push(p); }
+    else { linked = linked.push(p); }
+  }
+  SplitParts(code: code, whole: whole, linked: linked)
 }
 
 pub fn symbols_of(self: &Vec[CodePart@compiler/destination], layout_seed: Option[i64]) -> Vec[Symbol@compiler/binary/symbol] {
   let starts = self.part_starts(layout_seed);
   let mut symbols = vec_with_capacity(self.len());
   for index in 0..self.len() {
-    let part = self.at(index);
-    symbols = symbols.push(Symbol@compiler/binary/symbol(name: part.to.key@compiler/x86(), start: starts.at(index), size: part.body.size()));
+    symbols = symbols.push(Symbol@compiler/binary/symbol(name: self.at(index).to.key@compiler/x86(), start: starts.at(index), size: self.at(index).body.size()));
   }
   symbols
 }
 
-pub fn parts_pieces(self: &Layout@compiler/x86, parts: &Vec[CodePart@compiler/destination], layout_seed: Option[i64]) -> Vec[bytes] {
+pub fn parts_pieces(self: &Layout@compiler/x86, parts: Vec[CodePart@compiler/destination], layout_seed: Option[i64]) -> Vec[bytes] {
   let starts = parts.part_starts(layout_seed);
   let mut pieces = empty_vec();
   let mut end = 0;
-  for index in 0..parts.len() {
+  let mut index = 0;
+  for part in parts.into_iter() {
     let start = starts.at(index);
-    let code = parts.at(index).body;
-    pieces = self.code_pieces(start + code.body_entry@compiler/places(), start, code, pieces.push(padding(start - end)));
-    end = start + code.size();
+    index = index + 1;
+    let entry = start + part.body.body_entry@compiler/places();
+    let size = part.body.size();
+    pieces = self.code_pieces(entry, start, part.body, pieces.push(padding(start - end)));
+    end = start + size;
   }
   pieces
 }
 
-pub fn seed_part_key(seed_bytes: &bytes, t: Destination@compiler/destination) -> bytes {
+pub fn seed_part_key(seed_bytes: &bytes, t: &Destination@compiler/destination) -> bytes {
   blake3_start@std/crypto/blake3().mix_bytes(&seed_bytes).mix_bytes(&t.key@compiler/x86().to_bytes()).finish()
 }
 
@@ -168,7 +191,7 @@ pub fn laid_out_funcs(self: Vec[CodePart@compiler/destination], layout_seed: Opt
     None() => self,
     Some(seed) => {
       let seed_bytes = seed.to_le_bytes();
-      self.sort_by(|p| seed_part_key(&seed_bytes, p.to))
+      self.sort_by(|p| seed_part_key(&seed_bytes, &p.to))
     }
   }
 }

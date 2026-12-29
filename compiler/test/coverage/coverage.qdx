@@ -57,20 +57,20 @@ fn report(self: &Marks, reached: &Vec[bool], filter: &string) -> Reached using (
   let mut found = nothing_reached();
   let mut ran = empty_map();
   for index in 0..self.written.len() {
-    let w = self.written.at(index);
+    let w = &self.written.at(index);
     if not w.is_test and is_wanted(&w.name, filter) {
       found.all_functions = found.all_functions + 1;
-      if reached.at(index) { found.functions = found.functions + 1; ran = ran.with_entry(w.name, true); }
+      if reached.at(index) { found.functions = found.functions + 1; ran = ran.with_entry(w.name.clone(), true); }
       else { print("{}{} {}", not_reached, position_text@compiler/report(&w.at), w.name.bare_name@compiler/source()); }
     }
   }
   for index in 0..self.branches.len() {
-    let b = self.branches.at(index);
+    let b = &self.branches.at(index);
     if is_wanted(&b.owner, filter) {
       found.all_branches = found.all_branches + 1;
       if reached.at(self.written.len() + index) { found.branches = found.branches + 1; }
       else if ran.contains(&b.owner) {
-        print("{}{} {}, {}", not_reached, position_text@compiler/report(&b.at), b.owner.bare_name@compiler/source(), b.kind);
+        print("{}{} {}, {}", not_reached, position_text@compiler/report(&b.at), b.owner.bare_name@compiler/source(), &b.kind);
       }
     }
   }
@@ -85,22 +85,39 @@ const coverage_image_name: string = "/.coverage.exe"
 
 pub fn run_coverage_command(program: string, filter: &string) -> i64 using (bundled_root@compiler/workspace, io) {
   let target = host_target@compiler/target();
-  let found = find_program_at@compiler/check(program, "run_tests@std/test", target.os());
+  let found = find_program_at@compiler/check(program.clone(), "run_tests@std/test", target.os());
+  let written = {
+    let externs = &found.named.program.externs;
+    let module = &found.source.module;
+    let mut out: Vec[Written] = empty_vec();
+    for f in &found.named.program.funcs {
+      if f.at.file.module_of@compiler/source() == module and not externs.contains(&f.name) {
+        out = out.push(Written(name: f.name.clone(), at: f.at.clone(), is_test: f.test != None()));
+      }
+    }
+    out
+  };
   let stage = found.check_stage_of("run_tests@std/test", "");
-  let externs = &found.named.program.externs;
-  let written = found.named.program.funcs
-    .filter(|f| f.at.file.module_of@compiler/source() == found.source.module and not externs.contains(&f.name))
-    .map(|f| Written(name: f.name, at: f.at, is_test: f.test != None()));
   let marks = marks_of(written, &stage.checked.funcs);
   let mut reached: Vec[bool] = vec_repeat(false, marks.count_of());
   let mut failed = 0;
   if stage.checked.tests.len() > 0 {
-    let marked = { let mut updated = stage.checked; updated.funcs = updated.funcs.mark_functions(&marks); updated };
+    let tests = stage.checked.tests;
+    let marked = Program@compiler/check/checked(
+      shapes: stage.checked.shapes,
+      funcs: stage.checked.funcs.mark_functions(&marks),
+      root: stage.checked.root,
+      tests: empty_vec(),
+      embeds: stage.checked.embeds,
+      package: stage.checked.package,
+      icon: stage.checked.icon,
+      hashes: stage.checked.hashes,
+      copies: stage.checked.copies);
     let base = coverage_root ++ program;
     make_directories@std/os(&base);
     let measure = WriteMarks@compiler/runtime/profile(path: ".." ++ marks_name, marks: marks.count_of());
     let image = image_from@compiler/test/run(marked, stage.hashes, target, measure, &(base ++ coverage_image_name));
-    for t in stage.checked.tests {
+    for t in tests.into_iter() {
       if not test_ran_ok@compiler/test/run(&image, &base, t) { failed = failed + 1; }
       match read_file@std/os(&(base ++ marks_name)) {
         Err(_) => {},
@@ -124,12 +141,13 @@ fn holds_source(directory: &string, names: &Vec[string]) -> bool using (io) {
 fn coverage_targets(directory: &string, names: &Vec[string]) -> Vec[string] using (io) {
   let mut found: Vec[string] = empty_vec();
   for name in names {
-    let path = if directory.len() == 0 { name } else { directory ++ "/" ++ name };
+    let path = if directory.len() == 0 { name.clone() } else { directory ++ "/" ++ name };
     if name.is_module_name@compiler/lex() and is_directory@std/os(&path)
       and not (directory.len() == 0 and name == output_directory@compiler/test/run) {
       let entries = file_names@std/os(&path).unwrap();
+      let rest = coverage_targets(&path, &entries);
       let own: Vec[string] = if holds_source(&path, &entries) { [path].to_vec() } else { empty_vec() };
-      found = found ++ own ++ coverage_targets(&path, &entries);
+      found = found ++ own ++ rest;
     }
   }
   found
@@ -164,8 +182,10 @@ pub fn run_coverage_workspace() -> i64 using (io) {
     let before = result;
     result = region {
       let started = now.take_dirs@compiler/test/run(width)
-        .map(|directory| start_directory@compiler/test/run(&runner, &coverage_root, directory, &[test_subcommand@compiler/test/run, "--coverage", directory].to_vec()));
-      started.fold(before, |so_far, one| finish_target(one, so_far))
+        .map(|directory| start_directory@compiler/test/run(&runner, &coverage_root, directory.clone(), &[test_subcommand@compiler/test/run, "--coverage", directory.clone()].to_vec()));
+      let mut acc = before;
+      for one in started.into_iter() { acc = finish_target(one, acc); }
+      acc
     };
     left = now.drop_dirs@compiler/test/run(width);
   }

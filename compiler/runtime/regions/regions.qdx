@@ -20,10 +20,10 @@ pub fn is_fn_copy(self: &Ty@compiler/source) -> bool {
   }
 }
 
-fn trim_capacity(self: &Shapes@compiler/check/checked, t: Ty@compiler/source) -> Code@compiler/x86[Destination@compiler/destination] {
+fn trim_capacity(self: &Shapes@compiler/check/checked, t: &Ty@compiler/source) -> Code@compiler/x86[Destination@compiler/destination] {
   match t {
     TVec(elem) => load@compiler/x86(register_rdx@compiler/x86, register_r11@compiler/x86, 0)
-      .seq3(room_of_whole_words@compiler/places(register_rdx@compiler/x86, vec_elem_shift@compiler/places(self.storage_type(elem))),
+      .seq3(room_of_whole_words@compiler/places(register_rdx@compiler/x86, vec_elem_shift@compiler/places(self.storage_type(elem.inside.clone()))),
         store@compiler/x86(register_r11@compiler/x86, vec_cap_disp@compiler/places, register_rdx@compiler/x86)),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
       | TParam(_) | TFn(..) | TPolyFn(..) | TSimd(_) | TTuple(_) => CEmpty()
@@ -48,10 +48,12 @@ fn copy_words(target: i64, source: i64) -> Code@compiler/x86[Destination@compile
   let step = load_from_index@compiler/x86[Destination@compiler/destination](held, source, index, W64(), false, 0)
     .seq3(store_at_index@compiler/x86(target, index, held, W64(), 0), plus_number@compiler/x86(index, 1));
   let test = compare_to@compiler/x86[Destination@compiler/destination](index, count);
+  let step_size = step.size();
+  let test_size = test.size();
   let jump = jump_over@compiler/x86[Destination@compiler/destination](if_below@compiler/x86, 0).size();
   shift_into@compiler/x86[Destination@compiler/destination](count, &shift_right_zero_kind@compiler/x86, word_shift@compiler/x86)
-    .seq7(mov_register_number@compiler/x86(index, 0), jmp_over@compiler/x86(step.size()), step, test,
-      jump_over@compiler/x86(if_below@compiler/x86, -(step.size() + test.size() + jump)),
+    .seq7(mov_register_number@compiler/x86(index, 0), jmp_over@compiler/x86(step_size), step, test,
+      jump_over@compiler/x86(if_below@compiler/x86, -(step_size + test_size + jump)),
       shift_into@compiler/x86(count, &shift_left_kind@compiler/x86, word_shift@compiler/x86))
 }
 
@@ -86,14 +88,16 @@ pub fn closure_scan_routine(self: &Shapes@compiler/check/checked, captures: &[Ty
 }
 
 pub fn copy_routine(self: &Shapes@compiler/check/checked, t: Ty@compiler/source) -> Code@compiler/x86[Destination@compiler/destination] {
-  let copy_block = copy_block(register_r11@compiler/x86, register_rax@compiler/x86);
-  let record_block = mov_rdx_r11@compiler/x86()
-    .seq7(sub_rdx_r10@compiler/x86(), lea_rsi_to@compiler/x86(ToScan@compiler/destination(type: t)),
-    mov_r9_plus_rdx_from_rsi@compiler/x86(), add_rdx_rbx@compiler/x86(), mov_at_rax_from_rdx(), mov_rsi_rax@compiler/x86())
-    .seq4(minus@compiler/x86(register_rsi@compiler/x86, register_rbx@compiler/x86), shift_into@compiler/x86(register_rsi@compiler/x86, &shift_right_zero_kind@compiler/x86, word_shift@compiler/x86),
-    bit_set_at_r8_rsi());
   let fresh = if t.is_fn_copy() { closure_fresh() } else {
-    self.block_size_in_rcx(t).seq5(copy_block, self.trim_capacity(t), record_block, add_r11_rcx@compiler/x86().seq(mov_rax_rdx@compiler/x86()))
+    let copy_block = copy_block(register_r11@compiler/x86, register_rax@compiler/x86);
+    let trim = self.trim_capacity(&t);
+    let size = self.block_size_in_rcx(t.clone());
+    let record_block = mov_rdx_r11@compiler/x86()
+      .seq7(sub_rdx_r10@compiler/x86(), lea_rsi_to@compiler/x86(ToScan@compiler/destination(type: t)),
+      mov_r9_plus_rdx_from_rsi@compiler/x86(), add_rdx_rbx@compiler/x86(), mov_at_rax_from_rdx(), mov_rsi_rax@compiler/x86())
+      .seq4(minus@compiler/x86(register_rsi@compiler/x86, register_rbx@compiler/x86), shift_into@compiler/x86(register_rsi@compiler/x86, &shift_right_zero_kind@compiler/x86, word_shift@compiler/x86),
+      bit_set_at_r8_rsi());
+    size.seq5(copy_block, trim, record_block, add_r11_rcx@compiler/x86().seq(mov_rax_rdx@compiler/x86()))
   };
   let found = mov_rax_at_rax().seq(ret@compiler/x86());
   let inside = mov_rdx_rax@compiler/x86()
@@ -125,7 +129,7 @@ pub fn block_size_in_rcx(self: &Shapes@compiler/check/checked, t: Ty@compiler/so
     TFn(..) | TPolyFn(..) => panic("a function reached a region copy"),
     TSimd(_) => panic("a simd vector reached a region copy"),
     TUnion(name, args) => {
-      let cases = self.block_cases(name, args);
+      let cases = self.block_cases(&name, &args);
       cases.load_number(register_rdx@compiler/x86, register_rax@compiler/x86).seq(self.case_sizes_in_rcx(&cases, 0))
     }
   }
@@ -138,30 +142,32 @@ fn load_number(self: &Vec[BlockCase], target: i64, base: i64) -> Code@compiler/x
 #[derive(Equal)]
 record BlockCase { number: i64, form: BlockForm@compiler/check/checked, fields: Vec[Param@compiler/source] }
 
-fn block_cases_from(self: &Shapes@compiler/check/checked, cases: &Vec[CaseDecl@compiler/source], numbered: Numbering@compiler/check/checked) -> Vec[BlockCase] {
+fn block_cases_from(self: &Shapes@compiler/check/checked, cases: Vec[CaseDecl@compiler/source], numbered: &Numbering@compiler/check/checked) -> Vec[BlockCase] {
   let mut found = empty_vec();
-  for index in 0..cases.len() {
-    let c = numbered.cases.at(index);
-    match c.kind {
-      NestedCase(inner, _) => { found = found ++ self.blocks_of(inner); },
-      BlockCase() => { found = found.push(BlockCase(number: c.first, form: numbered.form_of(index), fields: cases.at(index).fields)); },
+  let mut index = 0;
+  for case_decl in cases.into_iter() {
+    let c = &numbered.cases.at(index);
+    match &c.kind {
+      NestedCase(inner, _) => { found = found ++ self.blocks_of(&inner); },
+      BlockCase() => { found = found.push(BlockCase(number: c.first, form: numbered.tags.clone(), fields: case_decl.fields)); },
       AddressCase(held) => panic("a union that is the address of a {} was copied as a union", held.type_name()),
       NumberCase() | PackedCase(_) => {}
     }
+    index = index + 1;
   }
   found
 }
 
-fn blocks_of(self: &Shapes@compiler/check/checked, t: Ty@compiler/source) -> Vec[BlockCase] {
+fn blocks_of(self: &Shapes@compiler/check/checked, t: &Ty@compiler/source) -> Vec[BlockCase] {
   match t {
-    TUnion(name, args) => self.block_cases(name, args),
+    TUnion(name, args) => self.block_cases(&name, &args),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
       | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => panic("only a union nests in another")
   }
 }
 
-fn block_cases(self: &Shapes@compiler/check/checked, name: string, args: Vec[Ty@compiler/source]) -> Vec[BlockCase] {
-  self.block_cases_from(&self.cases_of(&name, &args), self.numbering_of(&name, &args))
+fn block_cases(self: &Shapes@compiler/check/checked, name: &string, args: &Vec[Ty@compiler/source]) -> Vec[BlockCase] {
+  self.block_cases_from(self.cases_of(name, args), &self.numbering_of(name, args))
 }
 
 fn case_sizes_in_rcx(self: &Shapes@compiler/check/checked, cases: &Vec[BlockCase], from: i64) -> Code@compiler/x86[Destination@compiler/destination] {
@@ -209,7 +215,7 @@ pub fn scan_body(self: &Shapes@compiler/check/checked, t: Ty@compiler/source) ->
         .seq(mov_eax_imm32@compiler/x86(layout.size))
     },
     TUnion(name, args) => {
-      let cases = self.block_cases(name, args);
+      let cases = self.block_cases(&name, &args);
       mov_rdx_at_rsp@compiler/x86()
         .seq3(cases.load_number(register_rax@compiler/x86, register_rdx@compiler/x86), self.case_scans(&cases, 0))
     }
@@ -233,10 +239,10 @@ fn case_scans(self: &Shapes@compiler/check/checked, cases: &Vec[BlockCase], from
 }
 
 pub fn scan_layout_fields(self: &Shapes@compiler/check/checked, fields: &Vec[FieldLayout@compiler/check/checked]) -> Code@compiler/x86[Destination@compiler/destination] {
-  fields.fold(CEmpty(), |code, f| if not self.moves_blocks@compiler/places(f.type) { code } else {
+  fields.fold(CEmpty(), |code, f| if not self.moves_blocks@compiler/places(f.type.clone()) { code } else {
     code.seq(mov_rdx_at_rsp@compiler/x86())
       .seq5(mov_rax_from_rdx_plus@compiler/x86(f.place.offset),
-      CCall(to: ToCopy@compiler/destination(type: self.copied_as@compiler/places(f.type))), mov_rdx_at_rsp@compiler/x86(),
+      CCall(to: ToCopy@compiler/destination(type: self.copied_as@compiler/places(f.type.clone()))), mov_rdx_at_rsp@compiler/x86(),
       mov_rdx_plus_from_rax@compiler/x86(f.place.offset))
   })
 }
@@ -257,8 +263,10 @@ pub fn evacuate_routine() -> Code@compiler/x86[Destination@compiler/destination]
   let step = mov_rax_rdx@compiler/x86()
     .seq7(sub_rax_r10@compiler/x86(), mov_rax_r9_plus_rax@compiler/x86(), push_rdx@compiler/x86(), call_rax@compiler/x86(),
     pop_rdx@compiler/x86(), add_rdx_rax@compiler/x86());
-  let test = cmp_rdx_r11@compiler/x86().seq(jump_over@compiler/x86(if_above_or_equal@compiler/x86, step.size() + jump_size@compiler/x86));
-  let scan = test.seq3(step, jmp_over@compiler/x86(-(test.size() + step.size() + jump_size@compiler/x86)));
+  let step_size = step.size();
+  let test = cmp_rdx_r11@compiler/x86().seq(jump_over@compiler/x86(if_above_or_equal@compiler/x86, step_size + jump_size@compiler/x86));
+  let test_size = test.size();
+  let scan = test.seq3(step, jmp_over@compiler/x86(-(test_size + step_size + jump_size@compiler/x86)));
   let move_down = mov_rcx_r11@compiler/x86()
     .seq5(sub_rcx_r10@compiler/x86(), lea_rdx_rbx_plus_rcx@compiler/x86(),
     copy_block(register_rbx@compiler/x86, register_r10@compiler/x86), mov_rcx_r11@compiler/x86());
@@ -290,12 +298,32 @@ pub fn with_type_to_copy(self: Destination@compiler/destination, acc: Vec[Ty@com
   }
 }
 
+fn types_to_copy_ref(self: &Code@compiler/x86[Destination@compiler/destination], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
+  match self {
+    CSeq(_, first, second) => second.inside.types_to_copy_ref(first.inside.types_to_copy_ref(acc)),
+    CCall(to) | CRip(_, to) | CRel64(to) | CAddress(to) => to.with_type_to_copy_ref(acc),
+    CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CWatched(..) | CBranch(..)
+      | CRelative(..) | CSite(..) | CJumpToBodyStart(_)
+      | CFrameSlot(_) => acc
+  }
+}
+
+fn with_type_to_copy_ref(self: &Destination@compiler/destination, acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
+  match self {
+    ToCopy(type) => acc.with_type(type.clone()),
+    ToEntry() | ToAlloc() | ToNewBytes() | ToRuntimeError() | ToFunction(_)
+      | ToFnDesc(_) | ToFnEntry(_) | ToClosureScan(_) | ToFnTable(..) | ToScan(_) | ToEvacuate()
+      | ToHalt() | ToWriteCounters() | ToBytesOrder() | ToStop(_) | ToConst(_) | ToImport(_) | ToWatchedTable()
+      | ToStored(_) | ToStoredEdge(_) | ToStoredLinks() => acc
+  }
+}
+
 pub fn types_to_copy_in(self: &Vec[CodePart@compiler/destination], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
-  self.fold(acc, |acc, item| item.body.types_to_copy(acc))
+  self.fold(acc, |acc, item| item.body.types_to_copy_ref(acc))
 }
 
 pub fn field_types_to_copy(self: &Shapes@compiler/check/checked, fields: &[Param@compiler/source], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
-  fields.fold(acc, |acc, p| if self.moves_blocks@compiler/places(p.type) { acc.push(self.copied_as@compiler/places(p.type)) } else { acc })
+  fields.fold(acc, |acc, p| if self.moves_blocks@compiler/places(p.type.clone()) { acc.push(self.copied_as@compiler/places(p.type.clone())) } else { acc })
 }
 
 pub fn shape_types_to_copy(self: &Shapes@compiler/check/checked, shape: &Vec[Vec[Param@compiler/source]], acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
@@ -307,11 +335,11 @@ pub fn copy_types(self: &Shapes@compiler/check/checked, wanted: Vec[Ty@compiler/
   let mut seen: Map[string, bool] = empty_map();
   let mut done: Vec[Ty@compiler/source] = empty_vec();
   while not pending.is_empty() {
-    let t = pending.at(pending.len() - 1);
+    let t = pending.at(pending.len() - 1).clone();
     let label = t.type_name();
     pending = pending.without_last();
     if not seen.contains(&label) {
-      pending = self.shape_types_to_copy(&self.shape_of(t), pending);
+      pending = self.shape_types_to_copy(&self.shape_of(t.clone()), pending);
       seen = seen.with_entry(label, true);
       done = done.push(t);
     }
@@ -322,8 +350,8 @@ pub fn copy_types(self: &Shapes@compiler/check/checked, wanted: Vec[Ty@compiler/
 pub fn routine_parts(self: &Shapes@compiler/check/checked, types: &[Ty@compiler/source]) -> Vec[CodePart@compiler/destination] {
   let mut parts = empty_vec();
   for type in types {
-    parts = parts.push(CodePart@compiler/destination(to: ToCopy(type: type), body: self.copy_routine(type)));
-    if not type.is_fn_copy() { parts = parts.push(CodePart(to: ToScan(type: type), body: self.scan_routine(type))); }
+    parts = parts.push(CodePart@compiler/destination(to: ToCopy(type: type.clone()), body: self.copy_routine(type.clone())));
+    if not type.is_fn_copy() { parts = parts.push(CodePart(to: ToScan(type: type.clone()), body: self.scan_routine(type.clone()))); }
   }
   parts
 }
@@ -334,13 +362,17 @@ pub fn region_parts(self: &Shapes@compiler/check/checked, funcs: Vec[CodePart@co
   else { [CodePart@compiler/destination(to: ToEvacuate(), body: evacuate_routine())].to_vec() ++ self.routine_parts(&copied) ++ funcs }
 }
 
-pub fn case_fields(self: &[CaseDecl@compiler/source]) -> Vec[Vec[Param@compiler/source]] { self.map(|c| c.fields) }
+pub fn case_fields(self: Vec[CaseDecl@compiler/source]) -> Vec[Vec[Param@compiler/source]] {
+  let mut out = empty_vec();
+  for c in self.into_iter() { out = out.push(c.fields); }
+  out
+}
 
 pub fn scan_vec_body(self: &Shapes@compiler/check/checked, elem: Ty@compiler/source) -> Code@compiler/x86[Destination@compiler/destination] {
-  let words = self.item_words(elem).unwrap_or([elem].to_vec());
-  let places = if words.len() == 1 { [word_place@compiler/check/checked(0)].to_vec() } else { self.storage_type(elem).words_of_item@compiler/check/checked().item_places@compiler/check/checked() };
+  let words = self.item_words(elem.clone()).unwrap_or([elem.clone()].to_vec());
+  let places = if words.len() == 1 { [word_place@compiler/check/checked(0)].to_vec() } else { self.storage_type(elem.clone()).words_of_item@compiler/check/checked().item_places@compiler/check/checked() };
   let mut found: Vec[i64] = empty_vec();
-  for at in 0..words.len() { if self.moves_blocks@compiler/places(words.at(at)) { found = found.push(at); } }
+  for at in 0..words.len() { if self.moves_blocks@compiler/places(words.at(at).clone()) { found = found.push(at); } }
   let moving = found.sort_by(|at| places.at(at).offset);
   if moving.is_empty() {
     mov_rdx_at_rsp@compiler/x86()
@@ -355,15 +387,18 @@ pub fn scan_vec_body(self: &Shapes@compiler/check/checked, elem: Ty@compiler/sou
         plus_number@compiler/x86(register_rax@compiler/x86, vec_hdr@compiler/places), push_rax@compiler/x86(),
         mov_ecx_imm32@compiler/x86(vec_hdr@compiler/places + offset_of(0)))
       .seq(push_rcx@compiler/x86().seq(push_rdx@compiler/x86()));
-    let taken = pop_rsi@compiler/x86[Destination@compiler/destination]().seq3(pop_rcx@compiler/x86(), pop_rdx@compiler/x86());
     let mut body: Code@compiler/x86[Destination@compiler/destination] = CEmpty();
     for index in 0..moving.len() {
       let is_last = index + 1 == moving.len();
       let step = if is_last { (1 << shift) - offset_of(index) + offset_of(0) } else { offset_of(index + 1) - offset_of(index) };
-      body = body.seq3(if index == 0 { CEmpty() } else { taken }, self.moved_item(words.at(moving.at(index)), step));
+      let taken = pop_rsi@compiler/x86[Destination@compiler/destination]().seq3(pop_rcx@compiler/x86(), pop_rdx@compiler/x86());
+      body = body.seq3(if index == 0 { CEmpty() } else { taken }, self.moved_item(words.at(moving.at(index)).clone(), step));
     }
-    let head = taken.seq3(cmp_rcx_rdx@compiler/x86(), jump_over@compiler/x86(if_above_or_equal@compiler/x86, body.size() + jump_size@compiler/x86));
-    setup.seq4(head, body, jmp_over@compiler/x86(-(head.size() + body.size() + jump_size@compiler/x86)))
+    let taken_head = pop_rsi@compiler/x86[Destination@compiler/destination]().seq3(pop_rcx@compiler/x86(), pop_rdx@compiler/x86());
+    let body_size = body.size();
+    let head = taken_head.seq3(cmp_rcx_rdx@compiler/x86(), jump_over@compiler/x86(if_above_or_equal@compiler/x86, body_size + jump_size@compiler/x86));
+    let head_size = head.size();
+    setup.seq4(head, body, jmp_over@compiler/x86(-(head_size + body_size + jump_size@compiler/x86)))
       .seq(move@compiler/x86(register_rax@compiler/x86, register_rdx@compiler/x86))
   }
 }
@@ -377,7 +412,7 @@ fn moved_item(self: &Shapes@compiler/check/checked, t: Ty@compiler/source, step:
     .seq(push_rsi@compiler/x86())
 }
 
-pub fn tuple_shape_params(items: &[Ty@compiler/source]) -> Vec[Param@compiler/source] { items.to_vec().map(|t| plain_param@compiler/source("", t)) }
+pub fn tuple_shape_params(items: &[Ty@compiler/source]) -> Vec[Param@compiler/source] { items.map(|t| plain_param@compiler/source("", t.clone())) }
 
 pub fn shape_of(self: &Shapes@compiler/check/checked, t: Ty@compiler/source) -> Vec[Vec[Param@compiler/source]] {
   match t {
@@ -385,7 +420,7 @@ pub fn shape_of(self: &Shapes@compiler/check/checked, t: Ty@compiler/source) -> 
     TRecord(name, args) => [self.fields_of(&name, &args)].to_vec(),
     TTuple(items) => [tuple_shape_params(&self.tuple_words(items))].to_vec(),
     TUnion(name, args) => self.cases_of(&name, &args).case_fields(),
-    TVec(elem) => [tuple_shape_params(&self.item_words(elem).unwrap_or([elem.inside].to_vec()))].to_vec(),
+    TVec(elem) => [tuple_shape_params(&self.item_words(elem.inside.clone()).unwrap_or([elem.inside].to_vec()))].to_vec(),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TSimd(_) => empty_vec()
   }
 }
