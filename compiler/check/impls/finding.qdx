@@ -64,3 +64,126 @@ fn funcs_of_trait(self: &[TraitFunc@compiler/source], t: &TraitDecl@compiler/sou
   -> Map[string, TraitDecl@compiler/source] {
   self.fold(m, |m, f| m.with_entry(f.name, t))
 }
+
+pub fn impl_params_of(self: &ImplDecl@compiler/source) -> Vec[string] {
+  let in_type = self.for_type.params_in_order();
+  if in_type.len() == self.type_params.len() { in_type } else { self.type_params }
+}
+
+fn bind_ty_list(patterns: &[Ty@compiler/source], actuals: &[Ty@compiler/source], b: Map[string, Ty@compiler/source]) -> Map[string, Ty@compiler/source] {
+  let mut out = b;
+  for i in 0..patterns.len().min(actuals.len()) { out = bind_ty_pattern(&patterns.at(i), &actuals.at(i), out); }
+  out
+}
+
+fn bind_ty_pattern(pattern: &Ty@compiler/source, actual: &Ty@compiler/source, b: Map[string, Ty@compiler/source]) -> Map[string, Ty@compiler/source] {
+  match pattern {
+    TParam(name) => if b.contains(&name) { b } else { b.with_entry(name, actual) },
+    TVec(pe) => match actual {
+      TVec(ae) => bind_ty_pattern(&pe.inside, &ae.inside, b),
+      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+        | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TSimd(_) | TTuple(_) => b
+    },
+    TRecord(pn, pa) => match actual {
+      TRecord(an, aa) => if pn == an { bind_ty_list(&pa, &aa, b) } else { b },
+      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_)
+        | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => b
+    },
+    TUnion(pn, pa) => match actual {
+      TUnion(an, aa) => if pn == an { bind_ty_list(&pa, &aa, b) } else { b },
+      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+        | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => b
+    },
+    TTuple(pa) => match actual {
+      TTuple(aa) => bind_ty_list(&pa, &aa, b),
+      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+        | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) => b
+    },
+    TFn(pp, pr, _) => match actual {
+      TFn(ap, ar, _) => bind_ty_pattern(&pr.inside, &ar.inside, bind_ty_list(&pp, &ap, b)),
+      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+        | TUnion(..) | TParam(_) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => b
+    },
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TPolyFn(..) | TSimd(_) => b
+  }
+}
+
+fn has_any_param(self: &Ty@compiler/source) -> bool {
+  match self {
+    TParam(_) => true,
+    others => self.fold_parts[Ty@compiler/source](false, |seen, part| seen or part.has_any_param())
+  }
+}
+
+fn bind_from_constraint(self: &Context@compiler/check/context, c: &TypeConstraint@compiler/source, b: Map[string, Ty@compiler/source]) -> Map[string, Ty@compiler/source] {
+  match b.value_of(&c.param) {
+    None() => b,
+    Some(known) =>
+      if c.trait.is_function_need@compiler/source() {
+        let actual = match known {
+          TParam(own) => self.constraints.function_needed@compiler/source(&own),
+          TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+            | TUnion(..) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => known.called_as()
+        };
+        match actual {
+          Some(f) => if c.args.is_empty() { b } else { bind_ty_pattern(&c.args.at(0), &f, b) },
+          None() => b
+        }
+      } else {
+        match self.find_trait_decl(&c.trait) {
+          None() => b,
+          Some(trait) => {
+            let given = c.args.substitute_all@compiler/source(&b);
+            let inputs = trait.params.input_args@compiler/source(&given);
+            if inputs.any(|t| t.has_any_param()) { b }
+            else {
+              match known {
+                TParam(own) => match self.constraints.first_where(|sc| sc.param == own and sc.trait == c.trait
+                  and trait.params.input_args@compiler/source(&sc.args) == inputs) {
+                  Some(sc) => bind_ty_list(&c.args, &sc.args, b),
+                  None() => b
+                },
+                TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+                  | TUnion(..) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) =>
+                  match self.impl_for(&c.trait, known, inputs) {
+                    Some(sub) => {
+                      let sub_b = self.impl_bindings_for(&sub, known);
+                      bind_ty_list(&c.args, &sub.trait_args.substitute_all@compiler/source(&sub_b), b)
+                    },
+                    None() => b
+                  }
+              }
+            }
+          }
+        }
+      }
+  }
+}
+
+pub fn impl_bindings_for(self: &Context@compiler/check/context, i: &ImplDecl@compiler/source, arg: Ty@compiler/source) -> Map[string, Ty@compiler/source] {
+  let initial = i.for_type.params_in_order().bindings_of@compiler/source(&arg.type_args_of@compiler/check/context());
+  if initial.len() >= i.type_params.len() { initial }
+  else {
+    let mut b = initial;
+    for _ in 0..i.type_params.len() {
+      let before = b.len();
+      for c in &i.constraints { b = self.bind_from_constraint(&c, b); }
+      if b.len() == before or b.len() >= i.type_params.len() { break; }
+    }
+    b
+  }
+}
+
+pub fn impl_args_for(self: &Context@compiler/check/context, trait: &string, own: Ty@compiler/source, inputs: Vec[Ty@compiler/source]) -> Option[Vec[Ty@compiler/source]] {
+  match self.impl_for(trait, own, inputs) {
+    None() => None(),
+    Some(i) => {
+      let params = i.impl_params_of();
+      if params.len() == i.for_type.params_in_order().len() { None() }
+      else {
+        let b = self.impl_bindings_for(&i, own);
+        Some(value: params.map(|p| b.value_of(&p).unwrap_or(TNever@compiler/source())))
+      }
+    }
+  }
+}

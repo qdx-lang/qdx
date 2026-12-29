@@ -390,7 +390,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-each type parameter of an impl appears once in its type, as in impl[K, V] Show for Map[K, V]
+each type parameter of an impl appears once in its type or is fixed by its constraints, as in impl[K, V] Show for Map[K, V]
 ```
 
 ## impl ... needs ... to have ...

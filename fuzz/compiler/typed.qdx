@@ -70,7 +70,15 @@ const typed_helpers: string = "ambient mut seen: Wrap[f64]\n\n"
   ++ "const fn put[T](to: &mut T, x: T) -> () { to = x; }\n\n"
   ++ "const fn size_of_shape(s: Shape) -> i64 { match s { Dot() => 1, Line(size) => size, Held(spot, n) => spot.a + n, Named(text) => text.len() } }\n"
 
-const outside_helpers: string = "\nfn kept_in_a_file(text: string) -> string {\n  let path = \"build/fuzz/compiler/\" ++ own_id@std/os().to_text() ++ \".txt\";\n"
+const outside_helpers: string = "\nrecord View['a, T] { held: &'a T }\n\n"
+  ++ "fn view_of['a, T](x: &'a T) -> View['a, T] { View(held: x) }\n\n"
+  ++ "fn twice_static[T, F: fn(T) -> T](x: T, f: F) -> T { f(f(x)) }\n\n"
+  ++ "record Mapped[I, F] { from: I, f: F }\n\n"
+  ++ "trait Stepper[out Out] { fn step(self: &mut self, x: i64) -> Out }\n\n"
+  ++ "impl Stepper[i64] for Spot { fn step(self: &mut Spot, x: i64) -> i64 { self.grow(x) } }\n\n"
+  ++ "impl[I: Stepper[T], T, U, F: fn(T) -> U] Stepper[U] for Mapped[I, F] { fn step(self: &mut Mapped[I, F], x: i64) -> U { (self.f)(self.from.step(x)) } }\n\n"
+  ++ "fn map_step[I: Stepper[T], T, U, F: fn(T) -> U](self: I, f: F) -> Mapped[I, F] { Mapped(from: self, f: f) }\n\n"
+  ++ "fn kept_in_a_file(text: string) -> string {\n  let path = \"build/fuzz/compiler/\" ++ own_id@std/os().to_text() ++ \".txt\";\n"
   ++ "  write_text@std/os(&path, &text, mode_plain@std/os).unwrap();\n  let back = read_text@std/os(&path).unwrap();\n  remove_tree@std/os(&path).unwrap();\n"
   ++ "  if back == text { back } else { halt(5) }\n}\n\n"
   ++ "fn said_by_a_child(text: string) -> string {\n  let program = own_image@std/os/exec().unwrap();\n"
@@ -180,7 +188,10 @@ fn value_of_any_kind(random: &mut Random@std/test/fuzz, outer: Place, kind: stri
   let place = outer.deeper();
   let form = random.number(0, 11);
   let callable = if place.calls { place.made.filter(|m| m.gives == kind) } else { empty_vec() };
-  if random.chance(1, 20) { random.one_of(&["(", "read_of(&", "clone_of(&"].to_vec()) ++ "lent_of(&(" ++ value(&mut random, place, kind) ++ "), " ++ value(&mut random, place, "i64") ++ "))" }
+  if random.chance(1, 20) {
+    if place.stops and random.chance(1, 2) { "read_of(&view_of(&(" ++ value(&mut random, place, kind) ++ ")).held)" }
+    else { random.one_of(&["(", "read_of(&", "clone_of(&"].to_vec()) ++ "lent_of(&(" ++ value(&mut random, place, kind) ++ "), " ++ value(&mut random, place, "i64") ++ "))" }
+  }
   else if copied_kinds.contains(&kind) and random.chance(1, 5) { "copy_of(&" ++ value(&mut random, place, kind) ++ ")." ++ random.one_of(&["0", "1"].to_vec()) }
   else if random.chance(1, 10) { random.one_of(&["read_of", "clone_of"].to_vec()) ++ "(&(" ++ value(&mut random, place, kind) ++ "))" }
   else if form == 0 { "(if " ++ value(&mut random, place, "bool") ++ " { " ++ value(&mut random, place, kind) ++ " } else { " ++ value(&mut random, place, kind) ++ " })" }
@@ -208,7 +219,8 @@ fn value_of_any_kind(random: &mut Random@std/test/fuzz, outer: Place, kind: stri
   }
   else if form == 6 {
     let name = new_name(&mut random, "q");
-    "twice(" ++ value(&mut random, place, kind) ++ ", |" ++ name ++ "| " ++ value(&mut random, place.in_closure().with_local(name, kind, false), kind) ++ ")"
+    let fn_name = if place.stops and random.chance(1, 2) { "twice_static" } else { "twice" };
+    fn_name ++ "(" ++ value(&mut random, place, kind) ++ ", |" ++ name ++ "| " ++ value(&mut random, place.in_closure().with_local(name, kind, false), kind) ++ ")"
   }
   else if form > 8 and place.notes { "noted(" ++ value(&mut random, place, kind) ++ ", " ++ value(&mut random, place, "i64") ++ ")" }
   else if callable.len() > 0 { let f = random.one_of(&callable); f.name ++ "(" ++ arguments_for(&mut random, place, f.takes) ++ ")" }
@@ -250,7 +262,13 @@ fn number_value(random: &mut Random@std/test/fuzz, place: Place, kind: string) -
   else if form == 13 { value(&mut random, place, "Wide") ++ random.one_of(&[".a", ".e", ".i", ".k", ".spot.a"].to_vec()) }
   else if form == 14 { "size_of_shape(" ++ value(&mut random, place, "Shape") ++ ")" }
   else if form == 15 { value(&mut random, place, "Option[i64]") ++ ".unwrap_or(" ++ value(&mut random, place, "i64") ++ ")" }
-  else if form == 18 { "weigh(" ++ value(&mut random, place, random.one_of(&["i64", "Spot", "string"].to_vec())) ++ ", " ++ value(&mut random, place, "i64") ++ ")" }
+  else if form == 18 {
+    if place.stops and random.chance(1, 2) {
+      let name = new_name(&mut random, "m");
+      let q = new_name(&mut random, "q");
+      "{ let mut " ++ name ++ " = " ++ value(&mut random, place, "Spot") ++ ".map_step(|" ++ q ++ "| " ++ value(&mut random, place.in_closure().with_local(q, "i64", false), "i64") ++ "); " ++ name ++ ".step(" ++ value(&mut random, place, "i64") ++ ") }"
+    } else { "weigh(" ++ value(&mut random, place, random.one_of(&["i64", "Spot", "string"].to_vec())) ++ ", " ++ value(&mut random, place, "i64") ++ ")" }
+  }
   else if form == 19 { "i64(" ++ value(&mut random, place, "f64") ++ ")" }
   else if form == 20 { "i64(u32(" ++ value(&mut random, place, "char") ++ "))" }
   else if form == 21 {
@@ -322,8 +340,13 @@ fn built_value(random: &mut Random@std/test/fuzz, place: Place, kind: string) ->
   }
   else if kind == "Spot" and random.chance(1, 4) {
     let name = new_name(&mut random, "w");
-    "{ let mut " ++ name ++ ": Spot = " ++ value(&mut random, place, kind) ++ "; let " ++ name ++ "n = " ++ name ++ ".grow(" ++ value(&mut random, place, "i64") ++ "); "
-      ++ name ++ ".a = " ++ name ++ ".a ^ " ++ name ++ "n; " ++ name ++ " }"
+    if random.chance(1, 2) {
+      "{ let mut " ++ name ++ ": Wide = " ++ value(&mut random, place, "Wide") ++ "; let " ++ name ++ "n = " ++ name ++ ".spot.grow(" ++ value(&mut random, place, "i64") ++ "); "
+        ++ name ++ ".spot.a = " ++ name ++ ".spot.a ^ " ++ name ++ "n; " ++ name ++ ".spot }"
+    } else {
+      "{ let mut " ++ name ++ ": Spot = " ++ value(&mut random, place, kind) ++ "; let " ++ name ++ "n = " ++ name ++ ".grow(" ++ value(&mut random, place, "i64") ++ "); "
+        ++ name ++ ".a = " ++ name ++ ".a ^ " ++ name ++ "n; " ++ name ++ " }"
+    }
   }
   else if kind == "Vec[i64]" { items_value(&mut random, place) }
   else if kind == "Option[i64]" {

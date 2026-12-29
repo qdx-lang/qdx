@@ -67,8 +67,8 @@ fn check_impl_place(self: &Context@compiler/check/context, i: ImplDecl@compiler/
     fail@compiler/report(&i.at, &("an impl for a generic type takes the type's parameters, as in impl[T] "
       ++ i.trait ++ " for List[T], but this one is for '" ++ type_text ++ "'"))
   }
-  else if not i.for_type.params_in_order().is_arrangement_of(&i.type_params) {
-    fail@compiler/report(&i.at, &("each type parameter of an impl appears once in its type, as in impl[K, V] "
+  else if not self.impl_params_determined(&i) {
+    fail@compiler/report(&i.at, &("each type parameter of an impl appears once in its type or is fixed by its constraints, as in impl[K, V] "
       ++ i.trait ++ " for Map[K, V]"))
   }
   else {
@@ -102,8 +102,48 @@ fn check_impl_place(self: &Context@compiler/check/context, i: ImplDecl@compiler/
 
 fn has_every(self: &[string], wanted: &[string]) -> bool { wanted.all(|name| self.contains(&name)) }
 
-fn is_arrangement_of(self: &[string], params: &[string]) -> bool {
-  self.len() == params.len() and self.has_every(params)
+fn ty_params_in(self: Ty@compiler/source, found: Vec[string]) -> Vec[string] {
+  match self {
+    TParam(name) => if found.contains(&name) { found } else { found.push(name) },
+    others => self.fold_parts[Ty@compiler/source](found, |names, part| part.ty_params_in(names))
+  }
+}
+
+fn impl_params_determined(self: &Context@compiler/check/context, i: &ImplDecl@compiler/source) -> bool {
+  let in_type = i.for_type.params_in_order();
+  if not i.type_params.has_every(&in_type) { false }
+  else if in_type.len() == i.type_params.len() { true }
+  else {
+    let mut known = in_type;
+    for _ in 0..i.type_params.len() {
+      let before = known.len();
+      for c in &i.constraints {
+        if known.contains(&c.param) {
+          let more = if c.trait.is_function_need@compiler/source() {
+            c.args.fold(empty_vec(), |all, a| a.ty_params_in(all))
+          } else {
+            match self.find_trait_decl@compiler/check/impls(&c.trait) {
+              None() => empty_vec(),
+              Some(trait) => {
+                let seen = known;
+                let inputs_ok = trait.params.input_args@compiler/source(&c.args).all(|a| seen.has_every(&a.ty_params_in(empty_vec())));
+                if inputs_ok {
+                  let mut found = empty_vec();
+                  for idx in 0..trait.params.len().min(c.args.len()) {
+                    if trait.params.at(idx).output { found = c.args.at(idx).ty_params_in(found); }
+                  }
+                  found
+                } else { empty_vec() }
+              }
+            }
+          };
+          for name in more { if not known.contains(&name) { known = known.push(name); } }
+        }
+      }
+      if known.len() == before or known.len() >= i.type_params.len() { break; }
+    }
+    known.has_every(&i.type_params)
+  }
 }
 
 fn written_names(self: &[ImplFunc@compiler/source]) -> Vec[string] { self.map(|part| part.written) }
@@ -197,7 +237,7 @@ fn check_impl_func(self: &Context@compiler/check/context, i: ImplDecl@compiler/s
   match trait.funcs.find_trait_func@compiler/check/context(&part.written) {
     None() => fail@compiler/report(&at, &("'" ++ i.trait ++ "' has no function '" ++ part.written ++ "'")),
     Some(wanted) => {
-      let in_type = i.for_type.params_in_order();
+      let in_type = i.impl_params_of@compiler/check/impls();
       let fits = match self.function_signature@compiler/check/impls(&part.name) {
         None() => false,
         Some(sig) => {
