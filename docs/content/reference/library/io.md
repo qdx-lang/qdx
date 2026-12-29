@@ -216,8 +216,6 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 | `current_directory@std/os()` | `Result[string, IoError@std/os]` | This program's current working directory. |
 | `set_current_directory@std/os(path: &string)` | `Result[(), IoError@std/os]` | Changes this program's current working directory to `path`. |
 | `exit@std/os(code: i64)` | `never` | Exits this program immediately with `code`. |
-| `environment_variable@std/os(name: &string)` | `Option[string]` | The value of the environment variable `name`, or `None()`. Stops the program if the value is not UTF-8; `variable@std/env` returns a `Result` instead. |
-| `environment_variables@std/os()` | `Vec[EnvVar@std/env]` | Every environment variable this program was started with. Stops the program if a name or value is not UTF-8; `current@std/env` returns a `Result` instead. |
 | `available_cpus@std/os()` | `i64` | The number of CPU cores available to this process. |
 | `pin_to_cpu@std/os(core: i64)` | `Result[(), IoError@std/os]` | Pins this process to `core`. |
 
