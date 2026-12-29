@@ -1,6 +1,29 @@
+#[derive(Clone)]
+record TryPlan {
+  ok_index: i64,
+  err_index: i64,
+  has_error: bool,
+  wrap_case: Option[i64],
+  ret_union: string,
+  operand_type: Ty@compiler/source,
+  made_type: Ty@compiler/source,
+  returned_type: Ty@compiler/source,
+  error_type: Ty@compiler/source,
+  has_kept: bool,
+  kept_types: Vec[Ty@compiler/source]
+}
+
+fn plan_of(self: &TryShape@compiler/check/checked) -> TryPlan {
+  TryPlan(ok_index: self.ok_index, err_index: self.err_index, has_error: self.has_error,
+    wrap_case: self.wrap_case, ret_union: self.ret_union.clone(),
+    operand_type: self.operand_type.clone(), made_type: self.made_type.clone(),
+    returned_type: self.returned_type.clone(), error_type: self.error_type.clone(),
+    has_kept: not self.kept.is_empty(), kept_types: self.kept_types.clone())
+}
+
 union RawStep {
   RsStep(s: Step@compiler/ir/tree),
-  RsTry(at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, ok_name: string, shape: TryShape@compiler/check/checked,
+  RsTry(at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, ok_name: string, shape: TryPlan,
     kept: Vec[Atom@compiler/ir/tree]),
   RsLeave(at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, ok_name: string, left_type: Ty@compiler/source)
 }
@@ -14,9 +37,9 @@ const left_with_answer: i64 = 1
 fn with_left_union(self: Shapes@compiler/check/checked) -> Shapes@compiler/check/checked {
   let at = Pos@compiler/source(file: "", line: 0, col: 0);
   let case_holding: fn(string, string) -> CaseDecl@compiler/source =
-    |name, held| CaseDecl@compiler/source(at: at, name: name, fields: [plain_param@compiler/source("value", TParam@compiler/source(name: held))].to_vec(), notes: empty_vec());
+    |name, held| CaseDecl@compiler/source(at: at.clone(), name: name, fields: [plain_param@compiler/source("value", TParam@compiler/source(name: held))].to_vec(), notes: empty_vec());
   let mut updated = self;
-  updated.unions = updated.unions.with_entry(left_union, UnionDecl@compiler/source(at: at, name: left_union, params: ["T", "A"].to_vec(),
+  updated.unions = updated.unions.with_entry(left_union, UnionDecl@compiler/source(at: at.clone(), name: left_union, params: ["T", "A"].to_vec(),
     cases: [case_holding("went_on", "T"), case_holding("left_with_answer", "A")].to_vec(), hidden: Hiding@compiler/source(opaque: false, view: None()), notes: empty_vec()));
   updated
 }
@@ -44,22 +67,22 @@ fn emit_raw(s: RawStep) -> () {
   lower_done = lower_done.push(s)
 }
 
-fn unwrap(self: TryShape@compiler/check/checked) -> TryShape@compiler/check/checked {
+fn unwrap(self: TryPlan) -> TryPlan {
   let mut updated = self; updated.wrap_case = None(); updated
 }
 
-fn wrap_type(self: TryShape@compiler/check/checked, inner: Ty@compiler/source) -> Ty@compiler/source {
-  if self.has_error { TUnion@compiler/source(name: self.ret_union, args: [inner, self.error_type].to_vec()) }
-  else { TUnion@compiler/source(name: self.ret_union, args: [inner].to_vec()) }
+fn wrap_type(self: &TryPlan, inner: Ty@compiler/source) -> Ty@compiler/source {
+  if self.has_error { TUnion@compiler/source(name: self.ret_union.clone(), args: [inner, self.error_type.clone()].to_vec()) }
+  else { TUnion@compiler/source(name: self.ret_union.clone(), args: [inner].to_vec()) }
 }
 
-fn whole_answer(self: TryShape@compiler/check/checked) -> Ty@compiler/source {
-  TTuple@compiler/source(items: [self.made_type].to_vec() ++ self.kept_types)
+fn whole_answer(self: &TryPlan) -> Ty@compiler/source {
+  TTuple@compiler/source(items: [self.made_type.clone()].to_vec() ++ self.kept_types.clone())
 }
 
-fn wrapping(self: TryShape@compiler/check/checked, inner: Ty@compiler/source) -> TryShape@compiler/check/checked {
-  let mut updated = self.unwrap();
-  if self.kept.is_empty() { updated.made_type = self.wrap_type(inner); } else {
+fn wrapping(self: &TryPlan, inner: Ty@compiler/source) -> TryPlan {
+  let mut updated = self.clone().unwrap();
+  if not self.has_kept { updated.made_type = self.wrap_type(inner); } else {
     updated.made_type = TUnion@compiler/source(name: left_union, args: [inner, self.whole_answer()].to_vec());
     updated.ok_index = went_on;
     updated.err_index = left_with_answer;
@@ -67,9 +90,9 @@ fn wrapping(self: TryShape@compiler/check/checked, inner: Ty@compiler/source) ->
   updated
 }
 
-fn find_try(self: Expr@compiler/check/checked) -> Option[TryShape@compiler/check/checked] {
-  match self.kind {
-    KTry(_, shape) => Some(value: shape),
+fn find_try(self: &Expr@compiler/check/checked) -> Option[TryPlan] {
+  match &self.kind {
+    KTry(_, shape) => Some(value: shape.plan_of()),
     KNeg(_, operand) | KNot(operand) | KCast(_, _, operand) | KGet(operand, _, _) => operand.find_try(),
     KBinary(_, _, left, right) | KCompare(_, _, left, right) => match left.find_try() {
       Some(sh) => Some(value: sh),
@@ -98,43 +121,43 @@ fn find_try(self: Expr@compiler/check/checked) -> Option[TryShape@compiler/check
   }
 }
 
-fn find_try_exprs(self: &Vec[Expr@compiler/check/checked]) -> Option[TryShape@compiler/check/checked] {
+fn find_try_exprs(self: &Vec[Expr@compiler/check/checked]) -> Option[TryPlan] {
   self.fold(None(), |found, e| match found {
     Some(_) => found,
     None() => e.find_try()
   })
 }
 
-fn find_try_placed(self: &Vec[Placed@compiler/check/checked]) -> Option[TryShape@compiler/check/checked] {
+fn find_try_placed(self: &Vec[Placed@compiler/check/checked]) -> Option[TryPlan] {
   self.fold(None(), |found, f| match found {
     Some(_) => found,
     None() => f.value.find_try()
   })
 }
 
-fn find_try_arms(self: &Vec[Arm@compiler/check/checked]) -> Option[TryShape@compiler/check/checked] {
+fn find_try_arms(self: &Vec[Arm@compiler/check/checked]) -> Option[TryPlan] {
   self.fold(None(), |found, arm| match found {
     Some(_) => found,
     None() => arm.body.find_try()
   })
 }
 
-fn find_try_stmts(self: &Vec[Stmt@compiler/check/checked]) -> Option[TryShape@compiler/check/checked] {
+fn find_try_stmts(self: &Vec[Stmt@compiler/check/checked]) -> Option[TryPlan] {
   self.fold(None(), |found, s| match found {
     Some(_) => found,
     None() => match s { SBind(_, value) | SRun(value) => value.find_try() }
   })
 }
 
-fn find_try_block(self: Block@compiler/check/checked) -> Option[TryShape@compiler/check/checked] {
+fn find_try_block(self: &Block@compiler/check/checked) -> Option[TryPlan] {
   match self.stmts.find_try_stmts() {
     Some(sh) => Some(value: sh),
     None() => self.result.find_try()
   }
 }
 
-fn compound_try_if(then_block: Block@compiler/check/checked, else_block: Block@compiler/check/checked)
-  -> Option[TryShape@compiler/check/checked] {
+fn compound_try_if(then_block: &Block@compiler/check/checked, else_block: &Block@compiler/check/checked)
+  -> Option[TryPlan] {
   match then_block.find_try_block() {
     Some(sh) => Some(value: sh),
     None() => else_block.find_try_block()
@@ -143,7 +166,7 @@ fn compound_try_if(then_block: Block@compiler/check/checked, else_block: Block@c
 
 fn table_entries(self: &FunctionHashes@compiler/check/hash, table: &string) -> Vec[string] {
   match self.by_type.value_of(&table) {
-    Some(t) => t.entries.map(|e| e.canonical_name),
+    Some(t) => t.entries.map(|e| e.canonical_name.clone()),
     None() => empty_vec()
   }
 }
@@ -152,17 +175,17 @@ fn canonical_fn_label(hashes: &FunctionHashes@compiler/check/hash, name: &string
   type_args: &Vec[Ty@compiler/source]) -> string {
   let label = name.call_label@compiler/ir/tree(type_args);
   match hashes.by_func.value_of(&label) {
-    Some(entry) => entry.canonical_name,
+    Some(entry) => entry.canonical_name.clone(),
     None() => panic("a function value reached lowering without a hash")
   }
 }
 
-fn plain_atom(self: Expr@compiler/check/checked, hashes: &FunctionHashes@compiler/check/hash) -> Option[AtomKind@compiler/ir/tree] {
-  match self.kind {
+fn plain_atom(self: &Expr@compiler/check/checked, hashes: &FunctionHashes@compiler/check/hash) -> Option[AtomKind@compiler/ir/tree] {
+  match &self.kind {
     KInt(value) => Some(value: AInt@compiler/ir/tree(value: value)),
     KBool(value) => Some(value: ABool@compiler/ir/tree(value: value)),
-    KBytes(text) => Some(value: ABytes@compiler/ir/tree(text: text)),
-    KVar(name) => Some(value: AVar@compiler/ir/tree(name: name)),
+    KBytes(text) => Some(value: ABytes@compiler/ir/tree(text: text.clone())),
+    KVar(name) => Some(value: AVar@compiler/ir/tree(name: name.clone())),
     KFn(name, type_args, _, captures) =>
       if captures.is_empty() { Some(value: AFn@compiler/ir/tree(name: canonical_fn_label(hashes, &name, &type_args))) } else { None() },
     KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..)
@@ -176,24 +199,25 @@ fn lower_atom(self: Expr@compiler/check/checked, env: &LowerEnv) -> Atom@compile
   match self.plain_atom(&env.hashes) {
     Some(kind) => Atom@compiler/ir/tree(at: self.at, kind: kind),
     None() => {
-      let lowered = self.lower_value(env, false, None());
+      let at = self.at.clone();
+      let lowered = self.lower_value(env, false, &None());
       let name = fresh_lower_name();
-      emit_raw(RsStep(s: StLet@compiler/ir/tree(name: name, made: true, value: lowered)));
-      Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: name))
+      emit_raw(RsStep(s: StLet@compiler/ir/tree(name: name.clone(), made: true, value: lowered)));
+      Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name))
     }
   }
 }
 
-fn lower_atoms(self: &Vec[Expr@compiler/check/checked], env: &LowerEnv) -> Vec[Atom@compiler/ir/tree] {
+fn lower_atoms(self: Vec[Expr@compiler/check/checked], env: &LowerEnv) -> Vec[Atom@compiler/ir/tree] {
   let mut atoms: Vec[Atom@compiler/ir/tree] = vec_with_capacity(self.len());
-  for e in self { atoms = atoms.push(e.lower_atom(env)); }
+  for e in self.into_iter() { atoms = atoms.push(e.lower_atom(env)); }
   atoms
 }
 
-fn lower_places(self: &Vec[Placed@compiler/check/checked], env: &LowerEnv, places: &Vec[FieldPlace@compiler/check/checked])
+fn lower_places(self: Vec[Placed@compiler/check/checked], env: &LowerEnv, places: &Vec[FieldPlace@compiler/check/checked])
   -> Vec[PlacedAtom@compiler/ir/tree] {
   let mut placed: Vec[PlacedAtom@compiler/ir/tree] = vec_with_capacity(self.len());
-  for f in self {
+  for f in self.into_iter() {
     placed = placed.push(PlacedAtom@compiler/ir/tree(slot: f.slot, place: places.at(f.slot), value: f.value.lower_atom(env)));
   }
   placed
@@ -204,7 +228,7 @@ fn record_places(self: &Shapes@compiler/check/checked, of: Ty@compiler/source) -
 }
 
 fn field_read(self: &Shapes@compiler/check/checked, of: Ty@compiler/source, index: i64) -> FieldPlace@compiler/check/checked {
-  match of {
+  match &of {
     TFn(..) | TPolyFn(..) => self.record_places(of).at(index - closure_header_words@compiler/check/checked),
     TRecord(..) | TTuple(_) | TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_)
       | TUnion(..) | TParam(_) | TVec(_) | TSimd(_) => self.record_places(of).at(index)
@@ -214,7 +238,8 @@ fn field_read(self: &Shapes@compiler/check/checked, of: Ty@compiler/source, inde
 fn case_made(self: &Shapes@compiler/check/checked, of: Ty@compiler/source, case_index: i64, held: Atom@compiler/ir/tree)
   -> Value@compiler/ir/tree {
   let block = self.made_block_of(of, case_index);
-  Value@compiler/ir/tree(at: held.at, kind: box(VMake@compiler/ir/tree(form: block.form,
+  let at = held.at.clone();
+  Value@compiler/ir/tree(at: at, kind: box(VMake@compiler/ir/tree(form: block.form,
     case_index: block.number, fields: [PlacedAtom@compiler/ir/tree(slot: 0, place: block.layout.field_at(0), value: held)].to_vec())))
 }
 
@@ -222,39 +247,44 @@ fn case_term(self: &Shapes@compiler/check/checked, of: Ty@compiler/source, case_
   match self.lone_record(&of, case_index) {
     None() => Term@compiler/ir/tree(steps: empty_vec(), result: self.case_made(of, case_index, held)),
     Some(spread) => {
+      let at = held.at.clone();
       let mut steps: Vec[Step@compiler/ir/tree] = empty_vec();
       let mut names: Vec[string] = empty_vec();
       for place in self.record_places(spread) {
         let name = fresh_lower_name();
-        steps = steps.push(StLet@compiler/ir/tree(name: name, made: true,
-          value: Value@compiler/ir/tree(at: held.at, kind: box(VGet@compiler/ir/tree(target: held, index: names.len(), place: place)))));
+        steps = steps.push(StLet@compiler/ir/tree(name: name.clone(), made: true,
+          value: Value@compiler/ir/tree(at: at.clone(), kind: box(VGet@compiler/ir/tree(target: held.clone(), index: names.len(), place: place)))));
         names = names.push(name);
       }
       let block = self.made_block_of(of, case_index);
-      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: held.at, kind: box(VMake@compiler/ir/tree(form: block.form,
-        case_index: block.number, fields: names.name_atoms@compiler/ir/tree(&held.at).place_atoms(&block.layout)))))
+      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: at.clone(), kind: box(VMake@compiler/ir/tree(form: block.form,
+        case_index: block.number, fields: names.name_atoms@compiler/ir/tree(&at).place_atoms(&block.layout)))))
     }
   }
 }
 
 fn arm_holding(self: &Shapes@compiler/check/checked, of: &Ty@compiler/source, case_index: i64, binders: &Vec[string], body: Term@compiler/ir/tree) -> IrArm@compiler/ir/tree {
-  let holding: fn(Vec[string]) -> Vec[IrCase@compiler/ir/tree] = |names|
-    [CaseMatch@compiler/check/checked(case_index: case_index, binders: names)].to_vec().lower_cases(&self, self.list_cases(of));
+  let declared = self.list_cases(of);
   match self.lone_record(of, case_index) {
-    None() => IrArm@compiler/ir/tree(cases: holding(binders), body: body),
+    None() => IrArm@compiler/ir/tree(cases: [CaseMatch@compiler/check/checked(case_index: case_index, binders: binders.clone())].to_vec().lower_cases(self, &declared), body: body),
     Some(spread) => {
-      let block = self.made_block_of(spread, 0);
+      let block = self.made_block_of(spread.clone(), 0);
       let mut names: Vec[string] = empty_vec();
       for _ in 0..self.record_places(spread).len() { names = names.push(fresh_lower_name()); }
-      let whole = Value@compiler/ir/tree(at: body.result.at, kind: box(VMake@compiler/ir/tree(form: block.form, case_index: block.number,
-        fields: names.name_atoms@compiler/ir/tree(&body.result.at).place_atoms(&block.layout))));
-      IrArm@compiler/ir/tree(cases: holding(names), body: Term@compiler/ir/tree(
-        steps: binders.map(|name| StLet@compiler/ir/tree(name: name, made: false, value: whole)) ++ body.steps, result: body.result))
+      let at = body.result.at.clone();
+      let whole = Value@compiler/ir/tree(at: at.clone(), kind: box(VMake@compiler/ir/tree(form: block.form, case_index: block.number,
+        fields: names.name_atoms@compiler/ir/tree(&at).place_atoms(&block.layout))));
+      let mut prefix: Vec[Step@compiler/ir/tree] = vec_with_capacity(binders.len());
+      for name in binders {
+        prefix = prefix.push(StLet@compiler/ir/tree(name: name.clone(), made: false, value: whole.clone()));
+      }
+      IrArm@compiler/ir/tree(cases: [CaseMatch@compiler/check/checked(case_index: case_index, binders: names)].to_vec().lower_cases(self, &declared),
+        body: Term@compiler/ir/tree(steps: prefix ++ body.steps, result: body.result))
     }
   }
 }
 
-fn with_steps_before(self: Term@compiler/ir/tree, steps: &Vec[Step@compiler/ir/tree]) -> Term@compiler/ir/tree {
+fn with_steps_before(self: Term@compiler/ir/tree, steps: Vec[Step@compiler/ir/tree]) -> Term@compiler/ir/tree {
   Term@compiler/ir/tree(steps: steps ++ self.steps, result: self.result)
 }
 
@@ -265,9 +295,27 @@ fn fieldless_made(self: &Shapes@compiler/check/checked, of: Ty@compiler/source, 
   } else { VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: case_index, fields: empty_vec()) }
 }
 
+fn clone_case_kind(self: &CaseKind@compiler/check/checked) -> CaseKind@compiler/check/checked {
+  match self {
+    NumberCase() => NumberCase@compiler/check/checked(),
+    PackedCase(places) => PackedCase@compiler/check/checked(places: places.clone()),
+    BlockCase() => BlockCase@compiler/check/checked(),
+    AddressCase(held) => AddressCase@compiler/check/checked(held: held.clone()),
+    NestedCase(inner, cases) => NestedCase@compiler/check/checked(inner: inner.clone(), cases: clone_numbered_cases(&cases))
+  }
+}
+
+fn clone_numbered_cases(cases: &Vec[NumberedCase@compiler/check/checked]) -> Vec[NumberedCase@compiler/check/checked] {
+  cases.map(|c| NumberedCase@compiler/check/checked(first: c.first, count: c.count, kind: c.kind.clone_case_kind()))
+}
+
+fn clone_numbering(self: &Numbering@compiler/check/checked) -> Numbering@compiler/check/checked {
+  Numbering@compiler/check/checked(cases: clone_numbered_cases(&self.cases), tags: self.tags.clone())
+}
+
 record UnionCases { cases: Vec[CaseDecl@compiler/source], numbered: Numbering@compiler/check/checked }
 
-fn list_cases(self: &Shapes@compiler/check/checked, of: Ty@compiler/source) -> UnionCases {
+fn list_cases(self: &Shapes@compiler/check/checked, of: &Ty@compiler/source) -> UnionCases {
   match of {
     TUnion(name, args) => UnionCases(cases: self.cases_of(&name, &args), numbered: self.numbering_of(&name, &args)),
     TRecord(..) | TTuple(_) | TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_)
@@ -276,19 +324,19 @@ fn list_cases(self: &Shapes@compiler/check/checked, of: Ty@compiler/source) -> U
 }
 
 fn lower_cases(self: &Vec[CaseMatch@compiler/check/checked], shapes: &Shapes@compiler/check/checked,
-  declared: UnionCases) -> Vec[IrCase@compiler/ir/tree] {
+  declared: &UnionCases) -> Vec[IrCase@compiler/ir/tree] {
   let mut cases: Vec[IrCase@compiler/ir/tree] = empty_vec();
   for c in self {
-    let block = shapes.case_block(&declared.cases, declared.numbered, c.case_index);
-    cases = cases.push(IrCase@compiler/ir/tree(case_index: block.number, form: block.form, binders: c.binders.to_vec(), places: block.layout.places()));
+    let block = shapes.case_block(&declared.cases, declared.numbered.clone_numbering(), c.case_index);
+    cases = cases.push(IrCase@compiler/ir/tree(case_index: block.number, form: block.form, binders: c.binders.clone(), places: block.layout.places()));
   }
   cases
 }
 
-fn lower_arms(self: &Vec[Arm@compiler/check/checked], env: &LowerEnv, declared: UnionCases,
-  wrap_ok: Option[TryShape@compiler/check/checked]) -> Vec[IrArm@compiler/ir/tree] {
+fn lower_arms(self: Vec[Arm@compiler/check/checked], env: &LowerEnv, declared: &UnionCases,
+  wrap_ok: &Option[TryPlan]) -> Vec[IrArm@compiler/ir/tree] {
   let mut arms: Vec[IrArm@compiler/ir/tree] = empty_vec();
-  for arm in self { arms = arms.push(IrArm@compiler/ir/tree(cases: arm.cases.lower_cases(&env.shapes, declared), body: arm.body.lower_expr_term(env, wrap_ok))); }
+  for arm in self.into_iter() { arms = arms.push(IrArm@compiler/ir/tree(cases: arm.cases.lower_cases(&env.shapes, declared), body: arm.body.lower_expr_term(env, wrap_ok))); }
   arms
 }
 
@@ -301,67 +349,86 @@ fn number_offset(self: &FieldPlace@compiler/check/checked) -> Option[i64] {
   }
 }
 
-fn switch_on(self: &Term@compiler/ir/tree, name: string) -> Option[Vec[IrArm@compiler/ir/tree]] {
-  if self.steps.len() > 0 { None() } else {
-    match self.result.kind {
-      VSwitch(scrutinee, arms) => if scrutinee.kind == AVar@compiler/ir/tree(name: name) { Some(value: arms) } else { None() },
+fn can_switch_on(self: &Term@compiler/ir/tree, name: &string) -> bool {
+  if self.steps.len() > 0 { false } else {
+    match &self.result.kind {
+      VSwitch(scrutinee, _) => match &scrutinee.kind {
+        AVar(v) => v == name,
+        AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
+      },
       VAtom(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..)
-        | VBlock(_) | VGet(..) | VRegion(..) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) => None()
+        | VBlock(_) | VGet(..) | VRegion(..) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) => false
     }
   }
 }
 
-fn move_into(self: IrArm@compiler/ir/tree, offset: i64, binder: &string, place: &FieldPlace@compiler/check/checked) -> IrArm@compiler/ir/tree {
-  let keeps_binder = not self.cases.any(|c| c.binders.contains(&binder)) and self.body.mentions@compiler/ir/tree(binder);
-  {
-    let mut changed = self;
-    changed.cases = changed.cases.map(|c| if keeps_binder {
-    let mut updated = c; updated.case_index = updated.case_index + offset; updated.binders = updated.binders.push(binder); updated.places = updated.places.push(place); updated
-  } else { let mut updated = c; updated.case_index = updated.case_index + offset; updated });
-    changed
+fn move_into(self: IrArm@compiler/ir/tree, offset: i64, binder: &string, place: FieldPlace@compiler/check/checked) -> IrArm@compiler/ir/tree {
+  let keeps_binder = not self.cases.any(|c| c.binders.contains(binder)) and self.body.mentions@compiler/ir/tree(binder);
+  let mut changed = self;
+  let mut next_cases: Vec[IrCase@compiler/ir/tree] = vec_with_capacity(changed.cases.len());
+  for c in changed.cases.into_iter() {
+    let mut updated = c;
+    updated.case_index = updated.case_index + offset;
+    if keeps_binder {
+      updated.binders = updated.binders.push(binder.clone());
+      updated.places = updated.places.push(place);
+    }
+    next_cases = next_cases.push(updated);
   }
+  changed.cases = next_cases;
+  changed
 }
 
-fn flatten(self: &Vec[IrArm@compiler/ir/tree]) -> Vec[IrArm@compiler/ir/tree] {
+fn flatten(self: Vec[IrArm@compiler/ir/tree]) -> Vec[IrArm@compiler/ir/tree] {
   let mut flat: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(self.len());
-  for arm in self { flat = match arm.arms_inside() { Some(inner) => flat ++ inner, None() => flat.push(arm) }; }
+  for arm in self.into_iter() {
+    let nested = if arm.cases.len() == 1 and arm.cases.at(0).binders.len() == 1 {
+      let only = &arm.cases.at(0);
+      let binder = &only.binders.at(0);
+      let place = only.places.at(0);
+      match place.number_offset() {
+        Some(offset) => if arm.body.can_switch_on(binder) { Some(value: (offset, binder.clone(), place)) } else { None() },
+        None() => None()
+      }
+    } else { None() };
+    match nested {
+      None() => { flat = flat.push(arm); },
+      Some(info) => {
+        match arm.body.result.kind {
+          VSwitch(_, inner_arms) => {
+            for inner in inner_arms.into_iter() {
+              flat = flat.push(inner.move_into(info.0, &info.1, info.2));
+            }
+          },
+          VAtom(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..)
+            | VBlock(_) | VGet(..) | VRegion(..) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) => {}
+        }
+      }
+    }
+  }
   flat
 }
 
-fn arms_inside(self: &IrArm@compiler/ir/tree) -> Option[Vec[IrArm@compiler/ir/tree]] {
-  if self.cases.len() != 1 { None() } else {
-    let only = self.cases.at(0);
-    if only.binders.len() != 1 { None() } else {
-      let binder = only.binders.at(0);
-      let place = &only.places.at(0);
-      let offset = place.number_offset()?;
-      self.body.switch_on(binder).map(|arms| arms.map(|arm| arm.move_into(offset, &binder, &place)))
-    }
-  }
-}
-
-fn to_value(self: Expr@compiler/check/checked, kind: ValueKind@compiler/ir/tree) -> Value@compiler/ir/tree {
-  Value@compiler/ir/tree(at: self.at, kind: box(kind))
-}
-
-fn ok_bool_term(self: &Shapes@compiler/check/checked, at: Pos@compiler/source, flag: bool, sh: TryShape@compiler/check/checked) -> Term@compiler/ir/tree {
+fn ok_bool_term(self: &Shapes@compiler/check/checked, at: Pos@compiler/source, flag: bool, sh: &TryPlan) -> Term@compiler/ir/tree {
   let bool_name = fresh_lower_name();
-  let val = Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: ABool@compiler/ir/tree(value: flag)))));
-  Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: bool_name, made: true, value: val)].to_vec(),
-    result: self.case_made(sh.made_type, sh.ok_index, Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: bool_name))))
+  let val = Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at.clone(), kind: ABool@compiler/ir/tree(value: flag)))));
+  Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: bool_name.clone(), made: true, value: val)].to_vec(),
+    result: self.case_made(sh.made_type.clone(), sh.ok_index, Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: bool_name))))
 }
 
-fn wrap_compound(self: Expr@compiler/check/checked, compound: Value@compiler/ir/tree, sh: TryShape@compiler/check/checked)
+fn wrap_compound(at: Pos@compiler/source, compound: Value@compiler/ir/tree, sh: TryPlan)
   -> Value@compiler/ir/tree {
   let res_name = fresh_lower_name();
   let ok_name = fresh_lower_name();
-  emit_raw(RsStep(s: StLet@compiler/ir/tree(name: res_name, made: true, value: compound)));
-  let held = Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: res_name));
-  emit_raw(if not sh.kept.is_empty() { RsLeave(at: self.at, scrutinee: held, ok_name: ok_name, left_type: sh.made_type) } else {
-    RsTry(at: self.at, scrutinee: held, ok_name: ok_name,
-      shape: { let mut updated = sh.unwrap(); updated.operand_type = sh.made_type; updated.made_type = sh.returned_type; updated }, kept: empty_vec())
+  emit_raw(RsStep(s: StLet@compiler/ir/tree(name: res_name.clone(), made: true, value: compound)));
+  let held = Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: res_name));
+  emit_raw(if sh.has_kept { RsLeave(at: at.clone(), scrutinee: held, ok_name: ok_name.clone(), left_type: sh.made_type) } else {
+    let mut updated = sh.unwrap();
+    updated.operand_type = updated.made_type.clone();
+    updated.made_type = updated.returned_type.clone();
+    RsTry(at: at.clone(), scrutinee: held, ok_name: ok_name.clone(), shape: updated, kept: empty_vec())
   });
-  self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: ok_name))))
+  Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: ok_name)))))
 }
 
 fn store_items(self: MachineOp@compiler/check/builtins, shapes: &Shapes@compiler/check/checked) -> MachineOp@compiler/check/builtins {
@@ -372,182 +439,197 @@ fn store_items(self: MachineOp@compiler/check/builtins, shapes: &Shapes@compiler
 }
 
 fn lower_value(self: Expr@compiler/check/checked, env: &LowerEnv, in_tail: bool,
-  wrap_ok: Option[TryShape@compiler/check/checked]) -> Value@compiler/ir/tree {
+  wrap_ok: &Option[TryPlan]) -> Value@compiler/ir/tree {
+  let at = self.at;
   match self.kind {
-    KInt(value) => self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AInt@compiler/ir/tree(value: value)))),
-    KBool(value) => self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: ABool@compiler/ir/tree(value: value)))),
-    KBytes(text) => self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: ABytes@compiler/ir/tree(text: text)))),
-    KVar(name) => self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: name)))),
+    KInt(value) => Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: value))))),
+    KBool(value) => Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: ABool@compiler/ir/tree(value: value))))),
+    KBytes(text) => Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: ABytes@compiler/ir/tree(text: text))))),
+    KVar(name) => Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name))))),
     KFn(name, type_args, _, captures) => {
-      if captures.is_empty() { self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AFn@compiler/ir/tree(name: canonical_fn_label(&env.hashes, &name, &type_args))))) }
-      else {
-        self.to_value(VBuiltin@compiler/ir/tree(which: MClosure(label: canonical_fn_label(&env.hashes, &name, &type_args)),
-          args: captures.capture_values@compiler/check/checked().lower_atoms(env)))
+      if captures.is_empty() {
+        Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AFn@compiler/ir/tree(name: canonical_fn_label(&env.hashes, &name, &type_args))))))
+      } else {
+        Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MClosure(label: canonical_fn_label(&env.hashes, &name, &type_args)),
+          args: captures.capture_values@compiler/check/checked().lower_atoms(env))))
       }
     },
-    KNeg(kind, operand) => self.to_value(VNeg@compiler/ir/tree(kind: kind, operand: operand.lower_atom(env))),
-    KNot(operand) => self.to_value(VNot@compiler/ir/tree(operand: operand.lower_atom(env))),
+    KNeg(kind, operand) => Value@compiler/ir/tree(at: at, kind: box(VNeg@compiler/ir/tree(kind: kind, operand: operand.lower_atom(env)))),
+    KNot(operand) => Value@compiler/ir/tree(at: at, kind: box(VNot@compiler/ir/tree(operand: operand.lower_atom(env)))),
     KCast(from, to, operand) => {
       let a = operand.lower_atom(env);
-      if from == to { self.to_value(VAtom@compiler/ir/tree(a: a)) } else { self.to_value(VCast@compiler/ir/tree(from: from, to: to, operand: a)) }
+      if from == to { Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: a))) } else { Value@compiler/ir/tree(at: at, kind: box(VCast@compiler/ir/tree(from: from, to: to, operand: a))) }
     },
     KBinary(op, kind, left, right) => {
       let l = left.lower_atom(env);
       if op == ArithAnd@compiler/check/checked() or op == ArithOr@compiler/check/checked() {
-        let target_sh: Option[TryShape@compiler/check/checked] = match wrap_ok {
-          Some(sh) => Some(value: sh),
+        let target_sh: Option[TryPlan] = match wrap_ok {
+          Some(sh) => Some(value: sh.clone()),
           None() => if in_tail { None() } else { right.find_try().map(|sh| sh.wrapping(TBool@compiler/source())) }
         };
         match target_sh {
-          None() => self.to_value(VShort@compiler/ir/tree(op: op, left: l, right: right.lower_expr_term(env, None()))),
+          None() => Value@compiler/ir/tree(at: at, kind: box(VShort@compiler/ir/tree(op: op, left: l, right: right.lower_expr_term(env, &None())))),
           Some(sh) => {
             let clean = sh.unwrap();
-            let r = right.lower_expr_term(env, Some(value: clean));
+            let clean_opt = Some(value: clean.clone());
+            let r = right.lower_expr_term(env, &clean_opt);
             let branch = if op == ArithAnd@compiler/check/checked() {
-              Value@compiler/ir/tree(at: self.at, kind: box(VIf@compiler/ir/tree(cond: l, then_term: r, else_term: env.shapes.ok_bool_term(self.at, false, clean))))
+              Value@compiler/ir/tree(at: at.clone(), kind: box(VIf@compiler/ir/tree(cond: l, then_term: r, else_term: env.shapes.ok_bool_term(at.clone(), false, &clean))))
             } else {
-              Value@compiler/ir/tree(at: self.at, kind: box(VIf@compiler/ir/tree(cond: l, then_term: env.shapes.ok_bool_term(self.at, true, clean), else_term: r)))
+              Value@compiler/ir/tree(at: at.clone(), kind: box(VIf@compiler/ir/tree(cond: l, then_term: env.shapes.ok_bool_term(at.clone(), true, &clean), else_term: r)))
             };
-            if in_tail { branch } else { self.wrap_compound(branch, clean) }
+            if in_tail { branch } else { wrap_compound(at, branch, clean) }
           }
         }
       } else {
         let r = right.lower_atom(env);
-        self.to_value(VBinary@compiler/ir/tree(op: op, kind: kind, left: l, right: r))
+        Value@compiler/ir/tree(at: at, kind: box(VBinary@compiler/ir/tree(op: op, kind: kind, left: l, right: r)))
       }
     },
     KCompare(op, compared, left, right) => {
       let l = left.lower_atom(env);
       let r = right.lower_atom(env);
-      self.to_value(match compared.float_kind_of() {
+      Value@compiler/ir/tree(at: at, kind: box(match compared.float_kind_of() {
         Some(kind) => VBuiltin@compiler/ir/tree(which: MFloat(op: FoCompare(by: op.float_comparison(), kind: kind)), args: [l, r].to_vec()),
         None() => VCompare@compiler/ir/tree(op: op, compared: compared, left: l, right: r)
-      })
+      }))
     },
     KIf(cond, then_block, else_block, made_by_all) => {
       let c = cond.lower_atom(env);
-      let branch_sh: Option[TryShape@compiler/check/checked] = match wrap_ok {
-        Some(sh) => Some(value: sh),
-        None() => if in_tail { None() } else { compound_try_if(then_block, else_block).map(|sh| sh.wrapping(made_by_all)) }
+      let branch_sh: Option[TryPlan] = match wrap_ok {
+        Some(sh) => Some(value: sh.clone()),
+        None() => if in_tail { None() } else { compound_try_if(&then_block, &else_block).map(|sh| sh.wrapping(made_by_all)) }
       };
-      let clean_sh: Option[TryShape@compiler/check/checked] = match branch_sh {
+      let clean_sh: Option[TryPlan] = match branch_sh {
         None() => None(),
         Some(sh) => Some(value: sh.unwrap())
       };
-      let t = then_block.lower_block(env, clean_sh);
-      let f = else_block.lower_block(env, clean_sh);
-      let made = match c.kind {
-        ABool(truth) => Value@compiler/ir/tree(at: self.at, kind: box(VBlock@compiler/ir/tree(body: if truth { t } else { f }))),
-        AInt(_) | ABytes(_) | AVar(_) | AFn(_) => Value@compiler/ir/tree(at: self.at, kind: box(VIf@compiler/ir/tree(cond: c, then_term: t, else_term: f)))
+      let t = then_block.lower_block(env, &clean_sh);
+      let f = else_block.lower_block(env, &clean_sh);
+      let made = match &c.kind {
+        ABool(truth) => Value@compiler/ir/tree(at: at.clone(), kind: box(VBlock@compiler/ir/tree(body: if truth { t } else { f }))),
+        AInt(_) | ABytes(_) | AVar(_) | AFn(_) => Value@compiler/ir/tree(at: at.clone(), kind: box(VIf@compiler/ir/tree(cond: c, then_term: t, else_term: f)))
       };
       if in_tail { made } else {
         match clean_sh {
           None() => made,
-          Some(sh) => self.wrap_compound(made, sh)
+          Some(sh) => wrap_compound(at, made, sh)
         }
       }
     },
     KCall(name, type_args, args) =>
-      self.to_value(VCall@compiler/ir/tree(name: name, type_args: type_args, args: args.lower_atoms(env))),
+      Value@compiler/ir/tree(at: at, kind: box(VCall@compiler/ir/tree(name: name, type_args: type_args, args: args.lower_atoms(env)))),
     KCallPoly(..) => panic("a polymorphic function call reached lowering"),
     KCallIndirect(callee, args, _, ret) => {
       let c = callee.lower_atom(env);
-      self.to_value(VCallIndirect@compiler/ir/tree(callee: c, args: args.lower_atoms(env), ret_ymm: ret.lives_in_ymm(), given: env.shapes.return_places(ret).words_given_back@compiler/ir/tree()))
+      let ret_ymm = ret.lives_in_ymm();
+      Value@compiler/ir/tree(at: at, kind: box(VCallIndirect@compiler/ir/tree(callee: c, args: args.lower_atoms(env), ret_ymm: ret_ymm, given: env.shapes.return_places(ret).words_given_back@compiler/ir/tree())))
     },
     KBuiltin(which, args) => match which {
       MFunctionCount(table) =>
-        self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AInt@compiler/ir/tree(value: env.hashes.table_entries(&table).len())))),
+        Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: env.hashes.table_entries(&table).len()))))),
       MFnCaseOf(label) => match env.hashes.by_func.value_of(&label) {
-        Some(entry) => self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AInt@compiler/ir/tree(value: entry.case_index)))),
+        Some(entry) => Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: entry.case_index))))),
         None() => panic("a closure's case number was asked for a function with no hash: {}", label)
       },
-      MFunctionAt(table, _) =>
-        self.to_value(VBuiltin@compiler/ir/tree(which: MFunctionAt(table: table, entries: env.hashes.table_entries(&table)),
-          args: args.lower_atoms(env))),
-      MFunctionHashAt(table, _) =>
-        self.to_value(VBuiltin@compiler/ir/tree(which: MFunctionHashAt(table: table, entries: env.hashes.table_entries(&table)),
-          args: args.lower_atoms(env))),
+      MFunctionAt(table, _) => {
+        let entries = env.hashes.table_entries(&table);
+        Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MFunctionAt(table: table, entries: entries),
+          args: args.lower_atoms(env))))
+      },
+      MFunctionHashAt(table, _) => {
+        let entries = env.hashes.table_entries(&table);
+        Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MFunctionHashAt(table: table, entries: entries),
+          args: args.lower_atoms(env))))
+      },
       MClosure(_) => panic("a closure reached lowering as a machine operation"),
       MRaw(family_op) => match family_op {
-        RoNumberOf() | RoPointerAt() => self.to_value(VAtom@compiler/ir/tree(a: args.lower_atoms(env).at(0))),
+        RoNumberOf() | RoPointerAt() => {
+          let given = args.lower_atoms(env);
+          Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: given.at(0).clone())))
+        },
         RoOffset() => {
           let given = args.lower_atoms(env);
-          self.to_value(VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(),
-            left: given.at(0), right: given.at(1)))
+          Value@compiler/ir/tree(at: at, kind: box(VBinary@compiler/ir/tree(op: ArithAdd@compiler/check/checked(), kind: IkI64@compiler/source(),
+            left: given.at(0).clone(), right: given.at(1).clone())))
         },
-        RoStorePointer() => self.to_value(VBuiltin@compiler/ir/tree(which: MRaw(op: RoStore()), args: args.lower_atoms(env))),
-        RoPointerWord() => self.to_value(VBuiltin@compiler/ir/tree(which: MRaw(op: RoWord()), args: args.lower_atoms(env))),
-        RoStoredVec(elem) => self.to_value(VBuiltin@compiler/ir/tree(which: MRaw(op: RoStoredVec(elem: env.shapes.storage_type(elem))), args: args.lower_atoms(env))),
+        RoStorePointer() => Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MRaw(op: RoStore()), args: args.lower_atoms(env)))),
+        RoPointerWord() => Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MRaw(op: RoWord()), args: args.lower_atoms(env)))),
+        RoStoredVec(elem) => Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MRaw(op: RoStoredVec(elem: env.shapes.storage_type(elem))), args: args.lower_atoms(env)))),
         RoAlloc() | RoAddr() | RoPeek() | RoPoke() | RoWord() | RoKernelCall() | RoPages() | RoPagesFreed() | RoCounted() | RoArgs()
           | RoStore() | RoCopy() | RoStored(_) =>
-          self.to_value(VBuiltin@compiler/ir/tree(which: which.store_items(&env.shapes), args: args.lower_atoms(env)))
+          Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MRaw@compiler/check/builtins(op: family_op), args: args.lower_atoms(env))))
       },
       MHalt() | MStop() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte() | MOpaque(_)
         | MByteAt() | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_)
         | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_) | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex()
         | MCaseNumber(_) | MVec(_) | MSimd(_) =>
-        self.to_value(VBuiltin@compiler/ir/tree(which: which.store_items(&env.shapes), args: args.lower_atoms(env)))
+        Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: which.store_items(&env.shapes), args: args.lower_atoms(env))))
     },
     KMake(of, case_index, fields) =>
-      if fields.is_empty() { self.to_value(env.shapes.fieldless_made(of, case_index)) } else {
+      if fields.is_empty() { Value@compiler/ir/tree(at: at, kind: box(env.shapes.fieldless_made(of, case_index))) } else {
         let block = env.shapes.made_block_of(of, case_index);
         let placed = fields.lower_places(env, &block.layout.places());
-        self.to_value(VMake@compiler/ir/tree(form: block.form, case_index: block.number, fields: placed.sort_by(|f| f.slot)))
+        Value@compiler/ir/tree(at: at, kind: box(VMake@compiler/ir/tree(form: block.form, case_index: block.number, fields: placed.sort_by(|f| f.slot))))
       },
     KBlock(body, made_by_all) => {
-      let body_sh: Option[TryShape@compiler/check/checked] = match wrap_ok {
-        Some(sh) => Some(value: sh.unwrap()),
+      let body_sh: Option[TryPlan] = match wrap_ok {
+        Some(sh) => Some(value: sh.clone().unwrap()),
         None() => if in_tail { None() } else { body.find_try_block().map(|sh| sh.wrapping(made_by_all)) }
       };
-      let made = Value@compiler/ir/tree(at: self.at, kind: box(VBlock@compiler/ir/tree(body: body.lower_block(env, body_sh))));
+      let made = Value@compiler/ir/tree(at: at.clone(), kind: box(VBlock@compiler/ir/tree(body: body.lower_block(env, &body_sh))));
       if in_tail { made } else {
         match body_sh {
           None() => made,
-          Some(sh) => self.wrap_compound(made, sh)
+          Some(sh) => wrap_compound(at, made, sh)
         }
       }
     },
     KGet(target, index, of) => {
       let a = target.lower_atom(env);
-      self.to_value(VGet@compiler/ir/tree(target: a, index: index, place: env.shapes.field_read(of, index)))
+      Value@compiler/ir/tree(at: at, kind: box(VGet@compiler/ir/tree(target: a, index: index, place: env.shapes.field_read(of, index))))
     },
     KRegion(body, kept) => {
-      let body_sh: Option[TryShape@compiler/check/checked] = match wrap_ok {
-        Some(sh) => Some(value: sh.unwrap()),
-        None() => if in_tail { None() } else { body.find_try_block().map(|sh| sh.wrapping(kept)) }
+      let body_sh: Option[TryPlan] = match wrap_ok {
+        Some(sh) => Some(value: sh.clone().unwrap()),
+        None() => if in_tail { None() } else { body.find_try_block().map(|sh| sh.wrapping(kept.clone())) }
       };
-      let final_kept = match body_sh {
+      let final_kept = match &body_sh {
         None() => kept,
-        Some(sh) => sh.made_type
+        Some(sh) => sh.made_type.clone()
       };
-      let made = Value@compiler/ir/tree(at: self.at, kind: box(VRegion@compiler/ir/tree(body: body.lower_block(env, body_sh), kept: final_kept,
-        loose: env.shapes.loose_places(&final_kept))));
+      let loose = env.shapes.loose_places(&final_kept);
+      let made = Value@compiler/ir/tree(at: at.clone(), kind: box(VRegion@compiler/ir/tree(body: body.lower_block(env, &body_sh), kept: final_kept,
+        loose: loose)));
       if in_tail { made } else {
         match body_sh {
           None() => made,
-          Some(sh) => self.wrap_compound(made, sh)
+          Some(sh) => wrap_compound(at, made, sh)
         }
       }
     },
     KSwitch(scrutinee, arms, of, made_by_all) => {
       let s = scrutinee.lower_atom(env);
-      let arm_sh: Option[TryShape@compiler/check/checked] = match wrap_ok {
-        Some(sh) => Some(value: sh.unwrap()),
+      let arm_sh: Option[TryPlan] = match wrap_ok {
+        Some(sh) => Some(value: sh.clone().unwrap()),
         None() => if in_tail { None() } else { arms.find_try_arms().map(|sh| sh.wrapping(made_by_all)) }
       };
-      let made = Value@compiler/ir/tree(at: self.at, kind: box(VSwitch@compiler/ir/tree(scrutinee: s, arms: arms.lower_arms(env, env.shapes.list_cases(of), arm_sh).flatten())));
+      let declared = env.shapes.list_cases(&of);
+      let made = Value@compiler/ir/tree(at: at.clone(), kind: box(VSwitch@compiler/ir/tree(scrutinee: s, arms: arms.lower_arms(env, &declared, &arm_sh).flatten())));
       if in_tail { made } else {
         match arm_sh {
           None() => made,
-          Some(sh) => self.wrap_compound(made, sh)
+          Some(sh) => wrap_compound(at, made, sh)
         }
       }
     },
     KTry(operand, shape) => {
       let a = operand.lower_atom(env);
+      let plan = shape.plan_of();
+      let kept = shape.kept.lower_atoms(env);
       let ok_name = fresh_lower_name();
-      emit_raw(RsTry(at: self.at, scrutinee: a, ok_name: ok_name, shape: shape, kept: shape.kept.lower_atoms(env)));
-      self.to_value(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: self.at, kind: AVar@compiler/ir/tree(name: ok_name))))
+      emit_raw(RsTry(at: at.clone(), scrutinee: a, ok_name: ok_name.clone(), shape: plan, kept: kept));
+      Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: ok_name)))))
     },
     KShape(..) => panic("a shape call reached lowering"),
     KByType(..) => panic("a comparison by type reached lowering"),
@@ -557,7 +639,7 @@ fn lower_value(self: Expr@compiler/check/checked, env: &LowerEnv, in_tail: bool,
 }
 
 fn is_atom(self: &Value@compiler/ir/tree) -> bool {
-  match self.kind {
+  match &self.kind {
     VAtom(_) => true,
     VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
       | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
@@ -565,7 +647,7 @@ fn is_atom(self: &Value@compiler/ir/tree) -> bool {
 }
 
 fn is_already_wrapped(self: &Value@compiler/ir/tree) -> bool {
-  match self.kind {
+  match &self.kind {
     VIf(..) | VBlock(_) | VRegion(..) | VSwitch(..) => true,
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
       | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
@@ -573,136 +655,137 @@ fn is_already_wrapped(self: &Value@compiler/ir/tree) -> bool {
   }
 }
 
-fn finish_wrap(self: &Shapes@compiler/check/checked, result: Value@compiler/ir/tree, wrap_ok: Option[TryShape@compiler/check/checked]) -> Term@compiler/ir/tree {
+fn finish_wrap(self: &Shapes@compiler/check/checked, result: Value@compiler/ir/tree, wrap_ok: &Option[TryPlan]) -> Term@compiler/ir/tree {
   match wrap_ok {
     None() => Term@compiler/ir/tree(steps: empty_vec(), result: result),
     Some(sh) =>
       if result.is_already_wrapped() { Term@compiler/ir/tree(steps: empty_vec(), result: result) }
-      else {
+      else if result.is_atom() {
         match result.kind {
           VAtom(a) => {
-            let mut updated = self.case_term(sh.made_type, sh.ok_index, a);
+            let mut updated = self.case_term(sh.made_type.clone(), sh.ok_index, a);
             updated.result = { let mut placed = updated.result; placed.at = result.at; placed };
             updated
           },
           VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..)
             | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-            | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => {
-            let val_name = fresh_lower_name();
-            self.case_term(sh.made_type, sh.ok_index, Atom@compiler/ir/tree(at: result.at, kind: AVar@compiler/ir/tree(name: val_name)))
-              .with_steps_before(&[StLet@compiler/ir/tree(name: val_name, made: self.lone_record(&sh.made_type, sh.ok_index) == None(), value: result)].to_vec())
-          }
+            | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => panic("unreachable")
         }
+      } else {
+        let val_name = fresh_lower_name();
+        let at = result.at.clone();
+        self.case_term(sh.made_type.clone(), sh.ok_index, Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: val_name.clone())))
+          .with_steps_before([StLet@compiler/ir/tree(name: val_name, made: self.lone_record(&sh.made_type, sh.ok_index) == None(), value: result)].to_vec())
       }
   }
 }
 
-fn try_err_term(self: &Shapes@compiler/check/checked, at: Pos@compiler/source, shape: TryShape@compiler/check/checked, err_name: string) -> Term@compiler/ir/tree {
+fn try_err_term(self: &Shapes@compiler/check/checked, at: Pos@compiler/source, shape: &TryPlan, err_name: string) -> Term@compiler/ir/tree {
   if not shape.has_error {
-    Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: box(self.fieldless_made(shape.made_type, shape.err_index))))
+    Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: box(self.fieldless_made(shape.made_type.clone(), shape.err_index))))
   } else {
-    let held = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: err_name));
+    let held = Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: err_name));
     match shape.wrap_case {
-      None() => self.case_term(shape.made_type, shape.err_index, held),
+      None() => self.case_term(shape.made_type.clone(), shape.err_index, held),
       Some(wrap_idx) => {
         let wrap_name = fresh_lower_name();
-        let wrapped = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: wrap_name));
-        let wrapping = self.case_term(shape.error_type, wrap_idx, held);
-        self.case_term(shape.made_type, shape.err_index, wrapped)
-          .with_steps_before(&wrapping.steps.push(StLet@compiler/ir/tree(name: wrap_name, made: self.lone_record(&shape.made_type, shape.err_index) == None(), value: wrapping.result)))
+        let wrapped = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: wrap_name.clone()));
+        let wrapping = self.case_term(shape.error_type.clone(), wrap_idx, held);
+        self.case_term(shape.made_type.clone(), shape.err_index, wrapped)
+          .with_steps_before(wrapping.steps.push(StLet@compiler/ir/tree(name: wrap_name, made: self.lone_record(&shape.made_type, shape.err_index) == None(), value: wrapping.result)))
       }
     }
   }
 }
 
-fn place_atoms(self: &Vec[Atom@compiler/ir/tree], layout: &BlockLayout@compiler/check/checked) -> Vec[PlacedAtom@compiler/ir/tree] {
+fn place_atoms(self: Vec[Atom@compiler/ir/tree], layout: &BlockLayout@compiler/check/checked) -> Vec[PlacedAtom@compiler/ir/tree] {
   let mut placed: Vec[PlacedAtom@compiler/ir/tree] = vec_with_capacity(self.len());
-  for slot in 0..self.len() {
-    placed = placed.push(PlacedAtom@compiler/ir/tree(slot: slot, place: layout.field_at(slot), value: self.at(slot)));
+  let mut slot = 0;
+  for a in self.into_iter() {
+    placed = placed.push(PlacedAtom@compiler/ir/tree(slot: slot, place: layout.field_at(slot), value: a));
+    slot = slot + 1;
   }
   placed
 }
 
-fn with_kept(self: Term@compiler/ir/tree, shapes: &Shapes@compiler/check/checked, shape: TryShape@compiler/check/checked,
-  kept: &Vec[Atom@compiler/ir/tree]) -> Term@compiler/ir/tree {
+fn with_kept(self: Term@compiler/ir/tree, shapes: &Shapes@compiler/check/checked, shape: &TryPlan,
+  kept: Vec[Atom@compiler/ir/tree]) -> Term@compiler/ir/tree {
   if kept.is_empty() { self } else {
     let err_name = fresh_lower_name();
-    let held = [err_name].to_vec().name_atoms@compiler/ir/tree(&self.result.at);
+    let at = self.result.at.clone();
+    let held = [err_name.clone()].to_vec().name_atoms@compiler/ir/tree(&at);
     let block = shapes.made_block_of(shape.whole_answer(), 0);
     Term@compiler/ir/tree(steps: self.steps.push(StLet@compiler/ir/tree(name: err_name, made: true, value: self.result)),
-      result: Value@compiler/ir/tree(at: self.result.at, kind: box(VMake@compiler/ir/tree(form: block.form, case_index: block.number,
+      result: Value@compiler/ir/tree(at: at, kind: box(VMake@compiler/ir/tree(form: block.form, case_index: block.number,
         fields: (held ++ kept).place_atoms(&block.layout)))))
   }
 }
 
-fn as_left_answer(self: Term@compiler/ir/tree, shapes: &Shapes@compiler/check/checked, outer: TryShape@compiler/check/checked) -> Term@compiler/ir/tree {
+fn as_left_answer(self: Term@compiler/ir/tree, shapes: &Shapes@compiler/check/checked, outer: &TryPlan) -> Term@compiler/ir/tree {
   let answer = fresh_lower_name();
-  let given = Atom@compiler/ir/tree(at: self.result.at, kind: AVar@compiler/ir/tree(name: answer));
-  shapes.case_term(outer.made_type, outer.err_index, given)
-    .with_steps_before(&self.steps.push(StLet@compiler/ir/tree(name: answer, made: shapes.lone_record(&outer.made_type, outer.err_index) == None(), value: self.result)))
+  let given = Atom@compiler/ir/tree(at: self.result.at.clone(), kind: AVar@compiler/ir/tree(name: answer.clone()));
+  shapes.case_term(outer.made_type.clone(), outer.err_index, given)
+    .with_steps_before(self.steps.push(StLet@compiler/ir/tree(name: answer, made: shapes.lone_record(&outer.made_type, outer.err_index) == None(), value: self.result)))
 }
 
-fn finish_term(self: &Shapes@compiler/check/checked, raw: &Vec[RawStep], from: i64, result: Value@compiler/ir/tree, wrap_ok: Option[TryShape@compiler/check/checked]) -> Term@compiler/ir/tree {
-  self.finish_after(empty_vec(), raw, from, result, wrap_ok)
-}
-
-fn finish_after(self: &Shapes@compiler/check/checked, done: Vec[Step@compiler/ir/tree], raw: &Vec[RawStep], from: i64, result: Value@compiler/ir/tree,
-  wrap_ok: Option[TryShape@compiler/check/checked]) -> Term@compiler/ir/tree {
-  if from == raw.len() {
-    let last = self.finish_wrap(result, wrap_ok);
-    if last.steps.is_empty() { Term@compiler/ir/tree(steps: done, result: last.result) } else { Term@compiler/ir/tree(steps: done ++ last.steps, result: last.result) }
-  }
-  else {
-    match raw.at(from) {
-      RsStep(s) => self.finish_after(done.push(s), raw, from + 1, result, wrap_ok),
+fn finish_term(self: &Shapes@compiler/check/checked, raw: Vec[RawStep], result: Value@compiler/ir/tree, wrap_ok: &Option[TryPlan]) -> Term@compiler/ir/tree {
+  let last = self.finish_wrap(result, wrap_ok);
+  let mut cur_steps_rev = last.steps.reverse();
+  let mut cur_result = last.result;
+  for item in raw.reverse().into_iter() {
+    match item {
+      RsStep(s) => { cur_steps_rev = cur_steps_rev.push(s); },
       RsLeave(at, scrutinee, ok_name, left_type) => {
-        let went = self.finish_term(raw, from + 1, result, wrap_ok);
+        let went = Term@compiler/ir/tree(steps: cur_steps_rev.reverse(), result: cur_result);
         let answer = fresh_lower_name();
-        let given = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: answer));
+        let given = Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: answer.clone()));
         let left = match wrap_ok {
-          None() => Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: given)))),
-          Some(outer) => self.case_term(outer.made_type, outer.err_index, given)
+          None() => Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: given)))),
+          Some(outer) => self.case_term(outer.made_type.clone(), outer.err_index, given)
         };
         let arms = [self.arm_holding(&left_type, went_on, &[ok_name].to_vec(), went), self.arm_holding(&left_type, left_with_answer, &[answer].to_vec(), left)].to_vec();
-        Term@compiler/ir/tree(steps: done, result: Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: arms))))
+        cur_steps_rev = empty_vec();
+        cur_result = Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: arms)));
       },
       RsTry(at, scrutinee, ok_name, shape, kept) => {
+        let ok_res = Term@compiler/ir/tree(steps: cur_steps_rev.reverse(), result: cur_result);
+        let has_kept = not kept.is_empty();
         let returned = match wrap_ok {
-          Some(outer) => if not kept.is_empty() { shape } else { let mut updated = shape; updated.made_type = outer.made_type; updated },
-          None() => shape
+          Some(outer) => if has_kept { shape.clone() } else { let mut updated = shape.clone(); updated.made_type = outer.made_type.clone(); updated },
+          None() => shape.clone()
         };
-        let ok_res = self.finish_term(raw, from + 1, result, wrap_ok);
         let err_name = if shape.has_error { fresh_lower_name() } else { "" };
-        let failed = self.try_err_term(at, returned, err_name).with_kept(self, returned, &kept);
+        let failed = self.try_err_term(at.clone(), &returned, err_name.clone()).with_kept(self, &returned, kept);
         let err_res = match wrap_ok {
           None() => failed,
-          Some(outer) => if kept.is_empty() { failed } else { failed.as_left_answer(self, outer) }
+          Some(outer) => if not has_kept { failed } else { failed.as_left_answer(self, &outer) }
         };
         let err_binders: Vec[string] = if shape.has_error { [err_name].to_vec() } else { empty_vec() };
         let arms = [self.arm_holding(&shape.operand_type, shape.ok_index, &[ok_name].to_vec(), ok_res),
           self.arm_holding(&shape.operand_type, shape.err_index, &err_binders, err_res)].to_vec();
-        Term@compiler/ir/tree(steps: done, result: Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee,
-          arms: arms))))
+        cur_steps_rev = empty_vec();
+        cur_result = Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: arms)));
       }
     }
   }
+  Term@compiler/ir/tree(steps: cur_steps_rev.reverse(), result: cur_result)
 }
 
 fn lower_expr_term(self: Expr@compiler/check/checked, env: &LowerEnv,
-  wrap_ok: Option[TryShape@compiler/check/checked]) -> Term@compiler/ir/tree {
+  wrap_ok: &Option[TryPlan]) -> Term@compiler/ir/tree {
   let (v, done) = with mut lower_done = empty_vec() {
     let v = self.lower_value(env, true, wrap_ok);
     (v, lower_done)
   };
-  env.shapes.finish_term(&done, 0, v, wrap_ok)
+  env.shapes.finish_term(done, v, wrap_ok)
 }
 
-fn lower_stmts(self: &Vec[Stmt@compiler/check/checked], env: &LowerEnv) -> () {
-  for s in self {
+fn lower_stmts(self: Vec[Stmt@compiler/check/checked], env: &LowerEnv) -> () {
+  for s in self.into_iter() {
     match s {
-      SBind(name, bound) => { emit_raw(RsStep(s: StLet@compiler/ir/tree(name: name, made: false, value: bound.lower_value(env, false, None())))); },
+      SBind(name, bound) => { emit_raw(RsStep(s: StLet@compiler/ir/tree(name: name, made: false, value: bound.lower_value(env, false, &None())))); },
       SRun(ran) => {
-        let v = ran.lower_value(env, false, None());
+        let v = ran.lower_value(env, false, &None());
         if not v.is_atom() { emit_raw(RsStep(s: StRun@compiler/ir/tree(value: v))); }
       }
     }
@@ -710,13 +793,13 @@ fn lower_stmts(self: &Vec[Stmt@compiler/check/checked], env: &LowerEnv) -> () {
 }
 
 fn lower_block(self: Block@compiler/check/checked, env: &LowerEnv,
-  wrap_ok: Option[TryShape@compiler/check/checked]) -> Term@compiler/ir/tree {
+  wrap_ok: &Option[TryPlan]) -> Term@compiler/ir/tree {
   let (v, done) = with mut lower_done = empty_vec() {
     self.stmts.lower_stmts(env);
     let v = self.result.lower_value(env, true, wrap_ok);
     (v, lower_done)
   };
-  env.shapes.finish_term(&done, 0, v, wrap_ok)
+  env.shapes.finish_term(done, v, wrap_ok)
 }
 
 fn types_are_ymm(self: &[Ty@compiler/source]) -> Vec[bool] {
@@ -724,28 +807,30 @@ fn types_are_ymm(self: &[Ty@compiler/source]) -> Vec[bool] {
 }
 
 fn lower_func(self: Func@compiler/check/checked, env: &LowerEnv) -> IrFunc@compiler/ir/tree {
-  let body = with mut lower_next = 0 { self.body.lower_block(env, None()) };
-  let ret = self.concrete_ret();
-  IrFunc@compiler/ir/tree(name: self.name, params: self.params.to_vec(), param_ymm: self.concrete_param_types().types_are_ymm(),
+  let param_ymm = self.concrete_param_types().types_are_ymm();
+  let ret = self.ret.substitute(self.bindings);
+  let body = with mut lower_next = 0 { self.body.lower_block(env, &None()) };
+  IrFunc@compiler/ir/tree(name: self.name, params: self.params, param_ymm: param_ymm,
     ret_ymm: ret.lives_in_ymm(), ret_places: env.shapes.return_places(ret), body: body)
 }
 
 fn return_places(self: &Shapes@compiler/check/checked, ret: Ty@compiler/source) -> Vec[FieldPlace@compiler/check/checked] {
-  match ret {
+  match &ret {
     TRecord(..) | TTuple(_) => self.record_places(ret),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..)
       | TVec(_) | TSimd(_) => empty_vec()
   }
 }
 
-fn lower_funcs(self: &Vec[Func@compiler/check/checked], env: &LowerEnv) -> Vec[IrFunc@compiler/ir/tree] {
+fn lower_funcs(self: Vec[Func@compiler/check/checked], env: &LowerEnv) -> Vec[IrFunc@compiler/ir/tree] {
   let mut funcs: Vec[IrFunc@compiler/ir/tree] = vec_with_capacity(self.len());
-  for f in self { funcs = funcs.push(region { f.lower_func(env) }); }
+  for f in self.into_iter() { funcs = funcs.push(region { f.lower_func(env) }); }
   funcs
 }
 
 pub fn lower(self: Program@compiler/check/checked, hashes: FunctionHashes@compiler/check/hash) -> IrProgram@compiler/ir/tree {
   let shapes = self.shapes.with_left_union();
   let env = LowerEnv(hashes: hashes, shapes: shapes);
-  ir_program_of@compiler/ir/tree(shapes, self.funcs.lower_funcs(&env), self.root, empty_ordered_map@std/collections/ordered_map(), hashes)
+  let funcs = self.funcs.lower_funcs(&env);
+  ir_program_of@compiler/ir/tree(env.shapes, funcs, self.root, empty_ordered_map@std/collections/ordered_map(), env.hashes)
 }

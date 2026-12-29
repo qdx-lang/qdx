@@ -1,5 +1,6 @@
 const result_field_mark: string = "%r"
 
+#[derive(Clone)]
 pub record CaseShape { form: BlockForm@compiler/check/checked, case_index: i64,
   places: Vec[FieldPlace@compiler/check/checked] }
 
@@ -33,11 +34,13 @@ fn complete_make(self: &Value@compiler/ir/tree) -> Option[i64] {
   }
 }
 
-fn case_make(self: Value@compiler/ir/tree) -> Option[CaseShape] {
+record SlotPlace { slot: i64, place: FieldPlace@compiler/check/checked }
+
+fn case_make(self: &Value@compiler/ir/tree) -> Option[CaseShape] {
   match self.kind {
     VMake(form, case_index, fields) =>
       if (form.has_block() or form == NumberForm@compiler/check/checked()) and form.is_case() and fields.every_slot(0) {
-        Some(value: CaseShape(form: form, case_index: case_index, places: fields.sort_by(|f| f.slot).map(|f| f.place)))
+        Some(value: CaseShape(form: form.clone(), case_index: case_index, places: fields.map(|f| SlotPlace(slot: f.slot, place: f.place)).sort_by(|p| p.slot).map(|p| p.place)))
       } else { None() },
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
       | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
@@ -46,7 +49,7 @@ fn case_make(self: Value@compiler/ir/tree) -> Option[CaseShape] {
   }
 }
 
-fn make_leaf(self: Value@compiler/ir/tree) -> LeafKind {
+fn make_leaf(self: &Value@compiler/ir/tree) -> LeafKind {
   match self.complete_make() {
     Some(count) => LMake(count: count),
     None() => match self.case_make() {
@@ -56,32 +59,44 @@ fn make_leaf(self: Value@compiler/ir/tree) -> LeafKind {
   }
 }
 
-fn shift(self: &Vec[PlacedAtom@compiler/ir/tree], by: i64) -> Vec[PlacedAtom@compiler/ir/tree] {
-  self.map(|f| PlacedAtom@compiler/ir/tree(slot: f.slot + by,
-    place: if f.place.stored.is_vector() { f.place } else { word_place@compiler/check/checked(f.slot + by) }, value: f.value))
+fn shift(self: Vec[PlacedAtom@compiler/ir/tree], by: i64) -> Vec[PlacedAtom@compiler/ir/tree] {
+  let mut out: Vec[PlacedAtom@compiler/ir/tree] = vec_with_capacity(self.len());
+  for f in self.into_iter() {
+    let slot = f.slot + by;
+    let place = if f.place.stored.is_vector() { f.place } else { word_place@compiler/check/checked(slot) };
+    out = out.push(PlacedAtom@compiler/ir/tree(slot: slot, place: place, value: f.value));
+  }
+  out
 }
 
 fn return_as(self: Value@compiler/ir/tree) -> Value@compiler/ir/tree {
-  match self.kind {
-    VMake(form, case_index, fields) => if not form.is_case() { self } else {
-      Value@compiler/ir/tree(at: self.at, kind: box(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0,
-        fields: [PlacedAtom@compiler/ir/tree(slot: 0, place: word_place@compiler/check/checked(0), value: Atom@compiler/ir/tree(at: self.at, kind: AInt@compiler/ir/tree(value: case_index)))].to_vec()
-          ++ fields.shift(union_tag_words@compiler/check/checked))))
-    },
+  let is_case = match &self.kind {
+    VMake(form, _, _) => form.is_case(),
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
       | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
       | VBlock(_) | VGet(..) | VRegion(..)
-      | VSwitch(..) => self
+      | VSwitch(..) => false
+  };
+  if not is_case { self } else {
+    match self.kind {
+      VMake(_, case_index, fields) =>
+        Value@compiler/ir/tree(at: self.at.clone(), kind: box(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0,
+          fields: [PlacedAtom@compiler/ir/tree(slot: 0, place: word_place@compiler/check/checked(0), value: Atom@compiler/ir/tree(at: self.at, kind: AInt@compiler/ir/tree(value: case_index)))].to_vec()
+            ++ fields.shift(union_tag_words@compiler/check/checked)))),
+      VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+        | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+        | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => self
+    }
   }
 }
 
-fn make_bound_last(self: &Vec[Step@compiler/ir/tree], name: &string, found_make: Option[Value@compiler/ir/tree]) -> Option[Value@compiler/ir/tree] {
+fn make_bound_last['a](self: &'a Vec[Step@compiler/ir/tree], name: &string, found_make: Option[&'a Value@compiler/ir/tree]) -> Option[&'a Value@compiler/ir/tree] {
   let mut found = found_make;
   for step in self {
     match step {
       StLet(bound_name, _, bound) => if bound_name == name {
         found = match bound.make_leaf() {
-          LMake(_) | LCase(_) => Some(value: bound),
+          LMake(_) | LCase(_) => Some(value: &bound),
           LParam(_) | LCall(_) | LStop() | LOther() => None()
         };
       },
@@ -100,66 +115,82 @@ fn binds(self: &Step@compiler/ir/tree, name: &string) -> bool {
   }
 }
 
-fn field_reads(self: string, at: Pos@compiler/source, from: i64, places: &Vec[FieldPlace@compiler/check/checked]) -> Vec[Step@compiler/ir/tree] {
+fn field_reads(self: &string, at: &Pos@compiler/source, from: i64, places: &Vec[FieldPlace@compiler/check/checked]) -> Vec[Step@compiler/ir/tree] {
   let mut steps: Vec[Step@compiler/ir/tree] = empty_vec();
   let mut slot = from;
   for place in places {
     steps = steps.push(StLet@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text(), made: true,
-      value: Value@compiler/ir/tree(at: at, kind: box(VGet@compiler/ir/tree(target: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: self)), index: slot, place: place)))));
+      value: Value@compiler/ir/tree(at: at.clone(), kind: box(VGet@compiler/ir/tree(target: Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: self.clone())), index: slot, place: place)))));
     slot = slot + 1;
   }
   steps
 }
 
-fn read_fields(self: &string, at: Pos@compiler/source, from: i64, places: &Vec[FieldPlace@compiler/check/checked]) -> Vec[PlacedAtom@compiler/ir/tree] {
+fn read_fields(self: &string, at: &Pos@compiler/source, from: i64, places: &Vec[FieldPlace@compiler/check/checked]) -> Vec[PlacedAtom@compiler/ir/tree] {
   let mut fields: Vec[PlacedAtom@compiler/ir/tree] = empty_vec();
   let mut slot = from;
   for place in places {
     fields = fields.push(PlacedAtom@compiler/ir/tree(slot: slot, place: place,
-      value: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text()))));
+      value: Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text()))));
     slot = slot + 1;
   }
   fields
 }
 
 fn return_as_fields(self: Term@compiler/ir/tree, params: &[string], places: &Vec[FieldPlace@compiler/check/checked]) -> Term@compiler/ir/tree {
-  match self.result.kind {
-    VIf(cond, then_term, else_term) => Term@compiler/ir/tree(steps: self.steps, result: Value@compiler/ir/tree(at: self.result.at,
+  let steps = self.steps;
+  let result = self.result;
+  match result.kind {
+    VIf(cond, then_term, else_term) => Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at,
       kind: box(VIf@compiler/ir/tree(cond: cond, then_term: then_term.return_as_fields(params, places),
         else_term: else_term.return_as_fields(params, places))))),
-    VSwitch(scrutinee, arms) => Term@compiler/ir/tree(steps: self.steps, result: Value@compiler/ir/tree(at: self.result.at,
+    VSwitch(scrutinee, arms) => Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at,
       kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: arms.return_arms_as_fields(params, places))))),
-    VBlock(body) => Term@compiler/ir/tree(steps: self.steps, result: Value@compiler/ir/tree(at: self.result.at,
+    VBlock(body) => Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at,
       kind: box(VBlock@compiler/ir/tree(body: body.return_as_fields(params, places))))),
     VAtom(a) => match a.kind {
-      AVar(name) => match self.steps.make_bound_last(&name, None()) {
-        Some(made) => Term@compiler/ir/tree(steps: self.steps, result: made.return_as()),
-        None() => if params.contains(&name) and not self.steps.any(|step| step.binds(&name)) {
-          Term@compiler/ir/tree(steps: self.steps, result: Value@compiler/ir/tree(at: self.result.at, kind: box(VBlock@compiler/ir/tree(body: Term@compiler/ir/tree(
-            steps: name.field_reads(a.at, 0, places),
-            result: Value@compiler/ir/tree(at: self.result.at, kind: box(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0,
-              fields: name.read_fields(a.at, 0, places)))))))))
-        } else { self }
+      AVar(name) => {
+        let found_made = match steps.make_bound_last(&name, None()) {
+          Some(made) => Some(value: made.clone().return_as()),
+          None() => None()
+        };
+        match found_made {
+          Some(made) => Term@compiler/ir/tree(steps: steps, result: made),
+          None() => if params.contains(&name) and not steps.any(|step| step.binds(&name)) {
+            Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at.clone(), kind: box(VBlock@compiler/ir/tree(body: Term@compiler/ir/tree(
+              steps: name.field_reads(&a.at, 0, places),
+              result: Value@compiler/ir/tree(at: result.at, kind: box(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0,
+                fields: name.read_fields(&a.at, 0, places)))))))))
+          } else {
+            Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at, kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: a.at, kind: AVar@compiler/ir/tree(name: name))))))
+          }
+        }
       },
-      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at, kind: box(VAtom@compiler/ir/tree(a: a))))
     },
-    VMake(..) => Term@compiler/ir/tree(steps: self.steps, result: self.result.return_as()),
+    VMake(form, case_index, fields) => Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at, kind: box(VMake@compiler/ir/tree(form: form, case_index: case_index, fields: fields))).return_as()),
     VRegion(body, kept, loose) => if not loose.is_empty() {
-      Term@compiler/ir/tree(steps: self.steps, result: Value@compiler/ir/tree(at: self.result.at,
+      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at,
         kind: box(VRegion@compiler/ir/tree(body: body.return_as_fields(params, places), kept: kept, loose: loose))))
-    } else { self },
+    } else {
+      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at, kind: box(VRegion@compiler/ir/tree(body: body, kept: kept, loose: loose))))
+    },
     VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
       | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
-      | VGet(..) => self
+      | VGet(..) => Term@compiler/ir/tree(steps: steps, result: result)
   }
 }
 
-fn return_arms_as_fields(self: &Vec[IrArm@compiler/ir/tree], params: &[string], places: &Vec[FieldPlace@compiler/check/checked]) -> Vec[IrArm@compiler/ir/tree] {
-  self.map(|arm| IrArm@compiler/ir/tree(cases: arm.cases, body: arm.body.return_as_fields(params, places)))
+fn return_arms_as_fields(self: Vec[IrArm@compiler/ir/tree], params: &[string], places: &Vec[FieldPlace@compiler/check/checked]) -> Vec[IrArm@compiler/ir/tree] {
+  let mut out: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(self.len());
+  for arm in self.into_iter() {
+    out = out.push(IrArm@compiler/ir/tree(cases: arm.cases, body: arm.body.return_as_fields(params, places)));
+  }
+  out
 }
 
 trait WholeUse {
-  fn whole_use(self, names: &[string]) -> bool {
+  fn whole_use(&self, names: &[string]) -> bool {
     $(fold_fields[Atom@compiler/ir/tree](code { self }, code { false }, fn[F: WholeUse]|seen, part| code { $seen or $part.whole_use(names) }))
   }
 }
@@ -171,7 +202,7 @@ impl WholeUse for PlacedAtom@compiler/ir/tree {}
 impl[T: WholeUse] WholeUse for Vec[T] {}
 
 impl WholeUse for Atom@compiler/ir/tree {
-  fn whole_use(self: Atom@compiler/ir/tree, names: &[string]) -> bool {
+  fn whole_use(self: &Atom@compiler/ir/tree, names: &[string]) -> bool {
     match self.kind {
       AVar(name) => names.contains(&name),
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
@@ -180,7 +211,7 @@ impl WholeUse for Atom@compiler/ir/tree {
 }
 
 impl WholeUse for Value@compiler/ir/tree {
-  fn whole_use(self: Value@compiler/ir/tree, names: &[string]) -> bool {
+  fn whole_use(self: &Value@compiler/ir/tree, names: &[string]) -> bool {
     match self.kind {
       VGet(..) => false,
       VSwitch(_, arms) => arms.whole_use(names),
@@ -190,14 +221,20 @@ impl WholeUse for Value@compiler/ir/tree {
 }
 
 impl WholeUse for IrArm@compiler/ir/tree {
-  fn whole_use(self: IrArm@compiler/ir/tree, names: &[string]) -> bool { self.body.whole_use(&names.without_names(&self.bound_names())) }
+  fn whole_use(self: &IrArm@compiler/ir/tree, names: &[string]) -> bool { self.body.whole_use(&names.without_names(&self.bound_names())) }
 }
 
 impl WholeUse for Term@compiler/ir/tree {
-  fn whole_use(self: Term@compiler/ir/tree, names: &[string]) -> bool { self.whole_use_from(0, names.to_vec()) }
+  fn whole_use(self: &Term@compiler/ir/tree, names: &[string]) -> bool { self.whole_use_from(0, names.map(|s| s.clone())) }
 }
 
-fn without_names(self: &[string], gone: &Vec[string]) -> Vec[string] { self.filter(|name| not gone.contains(&name)) }
+fn without_names(self: &[string], gone: &Vec[string]) -> Vec[string] {
+  let mut out: Vec[string] = empty_vec();
+  for name in self {
+    if not gone.contains(&name) { out = out.push(name.clone()); }
+  }
+  out
+}
 
 fn alias_source(self: &Value@compiler/ir/tree, names: &[string]) -> bool {
   match self.kind {
@@ -214,7 +251,7 @@ fn whole_use_from(self: &Term@compiler/ir/tree, start: i64, given: Vec[string]) 
   let mut is_whole = false;
   for i in start..self.steps.len() {
     match self.steps.at(i) {
-      StLet(name, _, bound) => if bound.alias_source(&names) { names = names.push(name); }
+      StLet(name, _, bound) => if bound.alias_source(&names) { names = names.push(name.clone()); }
         else { if names.contains(&name) or bound.whole_use(&names) { is_whole = true; break; } },
       StRun(ran) => { if ran.whole_use(&names) { is_whole = true; break; } },
       StFields(bound_names, _, bound) => {
@@ -228,13 +265,13 @@ fn whole_use_from(self: &Term@compiler/ir/tree, start: i64, given: Vec[string]) 
 
 fn shapes_of(self: &OrderedMap@std/collections/ordered_map[string, Vec[CaseShape]], label: &string) -> Vec[CaseShape] {
   match self.value_of(&label) {
-    Some(shapes) => shapes,
+    Some(shapes) => shapes.clone(),
     None() => empty_vec()
   }
 }
 
-fn without_bound(self: OrderedMap@std/collections/ordered_map[string, i64], name: string) -> OrderedMap@std/collections/ordered_map[string, i64] {
-  if self.contains(&name) { self.with_entry(name, 0) } else { self }
+fn without_bound(self: OrderedMap@std/collections/ordered_map[string, i64], name: &string) -> OrderedMap@std/collections/ordered_map[string, i64] {
+  if self.contains(name) { self.with_entry(name.clone(), 0) } else { self }
 }
 
 fn without_keys(self: OrderedMap@std/collections/ordered_map[string, i64], names: &Vec[string]) -> OrderedMap@std/collections/ordered_map[string, i64] { names.fold(self, |left, name| left.without_bound(name)) }

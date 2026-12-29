@@ -12,20 +12,20 @@ fn is_fresh_vec_builtin(self: &MachineOp@compiler/check/builtins) -> bool {
   }
 }
 
-fn given_args(self: &MachineOp@compiler/check/builtins, args: Vec[Atom@compiler/ir/tree]) -> Vec[Atom@compiler/ir/tree] {
+fn given_args(self: &MachineOp@compiler/check/builtins, args: &Vec[Atom@compiler/ir/tree]) -> Vec[Atom@compiler/ir/tree] {
   match self.vec_item() {
-    None() => args,
-    Some(elem) => if self != MVec@compiler/check/builtins(op: VoPutRange@compiler/check/builtins(elem: elem)) { args } else { args.slice(0, 1) }
+    None() => args.clone(),
+    Some(elem) => if self != MVec@compiler/check/builtins(op: VoPutRange@compiler/check/builtins(elem: elem)) { args.clone() } else { args.slice(0, 1) }
   }
 }
 test copying_from_a_vec_gives_only_the_vec_written_to_away {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let to = Atom@compiler/ir/tree(at: at, kind: AVar(name: "to"));
+  let to = Atom@compiler/ir/tree(at: at.clone(), kind: AVar(name: "to"));
   let from = Atom@compiler/ir/tree(at: at, kind: AVar(name: "from"));
   let number = t_i64@compiler/source();
-  let args = [to, from].to_vec();
-  MVec@compiler/check/builtins(op: VoPutRange@compiler/check/builtins(elem: number)).given_args(args) == [to].to_vec()
-    and MVec@compiler/check/builtins(op: VoPushed@compiler/check/builtins(elem: number)).given_args(args) == args
+  let args = [to.clone(), from].to_vec();
+  MVec@compiler/check/builtins(op: VoPutRange@compiler/check/builtins(elem: number.clone())).given_args(&args) == [to].to_vec()
+    and MVec@compiler/check/builtins(op: VoPushed@compiler/check/builtins(elem: number)).given_args(&args) == args
 }
 
 fn is_pure_vec_read(self: &MachineOp@compiler/check/builtins) -> bool {
@@ -43,7 +43,7 @@ fn is_pure_vec_read(self: &MachineOp@compiler/check/builtins) -> bool {
   }
 }
 
-#[derive(Equal, Show, Report)]
+#[derive(Clone, Equal, Show, Report)]
 pub union FieldOwner {
   FoAll(excluded: Vec[i64]),
   FoSlots(flags: Vec[bool], inner: Vec[FieldOwner])
@@ -53,9 +53,12 @@ const most_nested_owners: i64 = 4
 
 fn fo_none() -> FieldOwner { FoSlots(flags: empty_vec(), inner: empty_vec()) }
 
-fn flat_slots(flags: Vec[bool]) -> FieldOwner { FoSlots(flags: flags, inner: flags.map(|_| fo_none())) }
+fn flat_slots(flags: Vec[bool]) -> FieldOwner {
+  let inner = flags.map(|_| fo_none());
+  FoSlots(flags: flags, inner: inner)
+}
 
-fn slot_fields(self: FieldOwner, slot: i64) -> FieldOwner {
+fn slot_fields(self: &FieldOwner, slot: i64) -> FieldOwner {
   match self {
     FoAll(ex) => if ex.contains(&slot) { fo_none() } else { FoAll(excluded: empty_vec()) },
     FoSlots(_, inner) => inner.fo_at(slot)
@@ -70,14 +73,18 @@ test slot_fields_gives_the_owned_fields_of_what_a_slot_holds {
 fn truncate(self: FieldOwner, depth: i64) -> FieldOwner {
   if depth <= 0 { fo_none() } else {
     match self {
-      FoAll(_) => self,
-      FoSlots(fl, inner) => FoSlots(flags: fl, inner: inner.map(|i| i.truncate(depth - 1)))
+      FoAll(ex) => FoAll(excluded: ex),
+      FoSlots(fl, inner) => {
+        let mut next = vec_with_capacity(inner.len());
+        for i in inner.into_iter() { next = next.push(i.truncate(depth - 1)); }
+        FoSlots(flags: fl, inner: next)
+      }
     }
   }
 }
 test truncate_forgets_owners_past_the_depth {
   let deep = FoSlots(flags: [true].to_vec(), inner: [flat_slots([true].to_vec())].to_vec());
-  deep.truncate(2) == deep and deep.truncate(1) == FoSlots(flags: [true].to_vec(), inner: [fo_none()].to_vec())
+  deep.clone().truncate(2) == deep and deep.clone().truncate(1) == FoSlots(flags: [true].to_vec(), inner: [fo_none()].to_vec())
     and deep.truncate(0) == fo_none()
 }
 
@@ -97,7 +104,7 @@ fn slot_is_owned(self: &FieldOwner, slot: i64) -> bool {
 
 fn consume_slot(self: FieldOwner, slot: i64) -> FieldOwner {
   match self {
-    FoAll(ex) => if ex.contains(&slot) { self } else { FoAll(excluded: ex.push(slot)) },
+    FoAll(ex) => if ex.contains(&slot) { FoAll(excluded: ex) } else { FoAll(excluded: ex.push(slot)) },
     FoSlots(fl, inner) => FoSlots(flags: fl.with_bool_at(slot, false), inner: inner.with_fo_at(slot, fo_none()))
   }
 }
@@ -108,10 +115,10 @@ fn meet_fo(a: FieldOwner, b: FieldOwner) -> FieldOwner {
   match a {
     FoAll(ea) => match b {
       FoAll(eb) => FoAll(excluded: union_ints(ea, &eb)),
-      FoSlots(..) => b.mask(&ea)
+      FoSlots(fb, ib) => FoSlots(flags: fb, inner: ib).mask(&ea)
     },
     FoSlots(fa, ia) => match b {
-      FoAll(eb) => a.mask(&eb),
+      FoAll(eb) => FoSlots(flags: fa, inner: ia).mask(&eb),
       FoSlots(fb, ib) => FoSlots(flags: fa.both_true@compiler/ir/tree(&fb), inner: met_inner(&ia, &ib))
     }
   }
@@ -119,14 +126,14 @@ fn meet_fo(a: FieldOwner, b: FieldOwner) -> FieldOwner {
 test meet_fo_keeps_inner_owners_both_sides_have {
   let a = FoSlots(flags: [true, true].to_vec(), inner: [flat_slots([true, true].to_vec()), flat_slots([true].to_vec())].to_vec());
   let b = FoSlots(flags: [true, false].to_vec(), inner: [flat_slots([true, false].to_vec()), fo_none()].to_vec());
-  meet_fo(a, b) == FoSlots(flags: [true, false].to_vec(), inner: [flat_slots([true, false].to_vec()), fo_none()].to_vec())
+  meet_fo(a.clone(), b) == FoSlots(flags: [true, false].to_vec(), inner: [flat_slots([true, false].to_vec()), fo_none()].to_vec())
     and meet_fo(FoAll(excluded: [0].to_vec()), a) == FoSlots(flags: [false, true].to_vec(), inner: [fo_none(), flat_slots([true].to_vec())].to_vec())
 }
 
 fn met_inner(a: &Vec[FieldOwner], b: &Vec[FieldOwner]) -> Vec[FieldOwner] {
   let count = a.len().min(b.len());
   let mut met = vec_with_capacity(count);
-  for slot in 0..count { met = met.push(meet_fo(a.at(slot), b.at(slot))); }
+  for slot in 0..count { met = met.push(meet_fo(a.at(slot).clone(), b.at(slot).clone())); }
   met
 }
 
@@ -139,7 +146,7 @@ fn mask(self: FieldOwner, excluded: &Vec[i64]) -> FieldOwner {
 
 fn mask_inner(self: &Vec[FieldOwner], excluded: &Vec[i64]) -> Vec[FieldOwner] {
   let mut masked = vec_with_capacity(self.len());
-  for slot in 0..self.len() { masked = masked.push(if excluded.contains(&slot) { fo_none() } else { self.at(slot) }); }
+  for slot in 0..self.len() { masked = masked.push(if excluded.contains(&slot) { fo_none() } else { self.at(slot).clone() }); }
   masked
 }
 
@@ -172,20 +179,20 @@ fn inner_equal(a: &Vec[FieldOwner], b: &Vec[FieldOwner]) -> bool {
   same
 }
 
-fn fo_at(self: Vec[FieldOwner], i: i64) -> FieldOwner { if i < self.len() { self.at(i) } else { fo_none() } }
+fn fo_at(self: &Vec[FieldOwner], i: i64) -> FieldOwner { if i < self.len() { self.at(i).clone() } else { fo_none() } }
 
 fn with_fo_at(self: Vec[FieldOwner], i: i64, v: FieldOwner) -> Vec[FieldOwner] { if i < self.len() { self.with_at(i, v) } else { self } }
 
 fn field_owner_of(self: &OrderedMap@std/collections/ordered_map[string, FieldOwner], name: &string) -> FieldOwner {
-  match self.value_of(&name) {
-    Some(fo) => fo,
+  match self.value_of(name) {
+    Some(fo) => fo.clone(),
     None() => fo_none()
   }
 }
 
-fn drop_atom_fields(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], a: Atom@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
+fn drop_atom_fields(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], a: &Atom@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
   match a.kind {
-    AVar(name) => if self.contains(&name) { self.with_entry(name, fo_none()) } else { self },
+    AVar(name) => if self.contains(&name) { self.with_entry(name.clone(), fo_none()) } else { self },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
   }
 }
@@ -195,17 +202,20 @@ fn drop_atoms_fields(self: OrderedMap@std/collections/ordered_map[string, FieldO
 }
 
 fn drop_placed_fields(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], fields: &Vec[PlacedAtom@compiler/ir/tree]) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
-  fields.fold(self, |owned, f| owned.drop_atom_fields(f.value))
+  fields.fold(self, |owned, f| owned.drop_atom_fields(&f.value))
 }
 
 fn drop_names_fields(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], names: &Vec[string]) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
-  names.fold(self, |owned, name| owned.with_field_owner(name, fo_none()))
+  names.fold(self, |owned, name| owned.with_field_owner(name.clone(), fo_none()))
 }
 
-fn consume_field_slot(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], a: Atom@compiler/ir/tree, slot: i64) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
+fn consume_field_slot(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], a: &Atom@compiler/ir/tree, slot: i64) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
   match a.kind {
     AVar(name) => match self.value_of(&name) {
-      Some(fo) => self.with_entry(name, fo.consume_slot(slot)),
+      Some(fo) => {
+        let next = fo.clone().consume_slot(slot);
+        self.with_entry(name.clone(), next)
+      },
       None() => self
     },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
@@ -213,13 +223,9 @@ fn consume_field_slot(self: OrderedMap@std/collections/ordered_map[string, Field
 }
 
 fn intersect_owned_fields(a: &OrderedMap@std/collections/ordered_map[string, FieldOwner], b: &OrderedMap@std/collections/ordered_map[string, FieldOwner]) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
-  a.entries().intersect_field_entries(b)
-}
-
-fn intersect_field_entries(self: &Vec[MapEntry[string, FieldOwner]], other: &OrderedMap@std/collections/ordered_map[string, FieldOwner]) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
-  self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| {
-    let met = meet_fo(e.value, other.field_owner_of(&e.key));
-    if met.fo_is_none() { kept } else { kept.with_entry(e.key, met) }
+  a.entries().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| {
+    let met = meet_fo(e.value.clone(), b.field_owner_of(e.key));
+    if met.fo_is_none() { kept } else { kept.with_entry(e.key.clone(), met) }
   })
 }
 
@@ -229,10 +235,10 @@ fn params_owned_fields(params: &Vec[string], states: &Vec[FieldOwner], allow_all
   let mut at = 0;
   for state in states {
     let kept = match state {
-      FoAll(_) => if allow_all { state } else { fo_none() },
-      FoSlots(..) => state
+      FoAll(_) => if allow_all { state.clone() } else { fo_none() },
+      FoSlots(..) => state.clone()
     };
-    if not kept.fo_is_none() { owned = owned.with_entry(params.at(at), kept); }
+    if not kept.fo_is_none() { owned = owned.with_entry(params.at(at).clone(), kept); }
     at = at + 1;
   }
   owned
@@ -240,12 +246,12 @@ fn params_owned_fields(params: &Vec[string], states: &Vec[FieldOwner], allow_all
 
 fn bind_field_owner(self: OrderedMap@std/collections/ordered_map[string, bool], names: &Vec[string], fo: &FieldOwner) -> OrderedMap@std/collections/ordered_map[string, bool] {
   let mut owned = self;
-  for index in 0..names.len() { owned = owned.with_ownership(names.at(index), fo.slot_is_owned(index)); }
+  for index in 0..names.len() { owned = owned.with_ownership(names.at(index).clone(), fo.slot_is_owned(index)); }
   owned
 }
 
 fn atom_fields_for(a: &Atom@compiler/ir/tree, owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after: &After, outer_read: &List[After]) -> FieldOwner {
+  after: &After, outer_read: &OuterReads) -> FieldOwner {
   match a.kind {
     AVar(name) => {
       let fields = owned_fields.field_owner_of(&name);
@@ -256,7 +262,7 @@ fn atom_fields_for(a: &Atom@compiler/ir/tree, owned_fields: &OrderedMap@std/coll
 }
 
 fn get_field_is_fresh(a: &Atom@compiler/ir/tree, slot: i64, owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after: &After, outer_read: &List[After]) -> bool {
+  after: &After, outer_read: &OuterReads) -> bool {
   match a.kind {
     AVar(name) =>
       owned_fields.field_owner_of(&name).slot_is_owned(slot)
@@ -299,17 +305,33 @@ fn mentions_whole_or_slot(self: &Term@compiler/ir/tree, start: i64, name: &strin
   found or mentions_whole_or_slot_value(&self.result, name, slot)
 }
 
-record After { block: Term@compiler/ir/tree, last_reads: Map[string, i64], next: i64 }
+record After['a] { block: &'a Term@compiler/ir/tree, last_reads: &'a Map[string, i64], next: i64 }
 
-fn after(self: Term@compiler/ir/tree, last_reads: Map[string, i64], next: i64) -> After { After(block: self, last_reads: last_reads, next: next) }
+fn after['a](self: &'a Term@compiler/ir/tree, last_reads: &'a Map[string, i64], next: i64) -> After['a] {
+  After(block: self, last_reads: last_reads, next: next)
+}
 
-fn after_all(self: Term@compiler/ir/tree) -> After { self.after(empty_map(), self.steps.len() + 1) }
+fn after_all['a](self: &'a Term@compiler/ir/tree, last_reads: &'a Map[string, i64]) -> After['a] {
+  self.after(last_reads, self.steps.len() + 1)
+}
 
 fn is_nothing(self: &After) -> bool { self.next > self.block.steps.len() }
 
-fn note_read(self: Map[string, i64], a: Atom@compiler/ir/tree, place: i64) -> Map[string, i64] {
+record OuterReads['a] { head: Option[After['a]], tail: Option[&'a OuterReads['a]] }
+
+fn read_later(self: &OuterReads, name: &string) -> bool {
+  match self.head {
+    None() => false,
+    Some(head) => head.reads(name) or match self.tail {
+      None() => false,
+      Some(tail) => tail.read_later(name)
+    }
+  }
+}
+
+fn note_read(self: Map[string, i64], a: &Atom@compiler/ir/tree, place: i64) -> Map[string, i64] {
   match a.kind {
-    AVar(name) => self.with_entry(name, place),
+    AVar(name) => self.with_entry(name.clone(), place),
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
   }
 }
@@ -323,7 +345,7 @@ fn last_reads(self: &Term@compiler/ir/tree, from: i64) -> Map[string, i64] {
 }
 
 fn reads(self: &After, name: &string) -> bool {
-  match self.last_reads.value_of(&name) {
+  match self.last_reads.value_of(name) {
     Some(last) => last >= self.next,
     None() => false
   }
@@ -332,11 +354,11 @@ fn reads(self: &After, name: &string) -> bool {
 fn reads_slot(self: &After, name: &string, slot: i64) -> bool { self.reads(name) and self.block.mentions_whole_or_slot(self.next, name, slot) }
 test reads_slot_looks_only_at_what_follows {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let r = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "r"));
-  let field: fn(i64) -> Value@compiler/ir/tree = |slot| Value@compiler/ir/tree(at: at, kind: box(VGet@compiler/ir/tree(target: r, index: slot, place: word_place@compiler/check/checked(slot))));
+  let r = Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: "r"));
+  let field: fn(i64) -> Value@compiler/ir/tree = |slot| Value@compiler/ir/tree(at: at.clone(), kind: box(VGet@compiler/ir/tree(target: r.clone(), index: slot, place: word_place@compiler/check/checked(slot))));
   let block = Term@compiler/ir/tree(steps: [StLet@compiler/ir/tree(name: "x", made: false, value: field(0))].to_vec(), result: field(1));
-  let from: fn(i64) -> After = |next| block.after(block.last_reads(0), next);
-  from(0).reads_slot("r", 0) and not from(1).reads_slot("r", 0) and from(1).reads_slot("r", 1) and not block.after_all().reads_slot("r", 1)
+  let reads = block.last_reads(0);
+  block.after(&reads, 0).reads_slot("r", 0) and not block.after(&reads, 1).reads_slot("r", 0) and block.after(&reads, 1).reads_slot("r", 1) and not block.after_all(&reads).reads_slot("r", 1)
 }
 
 record UniqueFacts {
@@ -358,22 +380,24 @@ record UniqueFacts {
 
 fn start_of(self: &UniqueFacts, f: &IrFunc@compiler/ir/tree, allow_all: bool)
   -> (OrderedMap@std/collections/ordered_map[string, bool], OrderedMap@std/collections/ordered_map[string, FieldOwner]) {
-  let flags = self.unique_params.value_of(&f.name).unwrap_or(&empty_vec());
-  let field_states = self.unique_param_fields.value_of(&f.name).unwrap_or(&empty_vec());
+  let no_flags: Vec[bool] = empty_vec();
+  let no_fields: Vec[FieldOwner] = empty_vec();
+  let flags = self.unique_params.value_of(&f.name).unwrap_or(&no_flags);
+  let field_states = self.unique_param_fields.value_of(&f.name).unwrap_or(&no_fields);
   (params_owned(&f.params, flags, empty_ordered_map@std/collections/ordered_map()),
     params_owned_fields(&f.params, field_states, allow_all, empty_ordered_map@std/collections/ordered_map()))
 }
 
 fn is_owned(self: &OrderedMap@std/collections/ordered_map[string, bool], name: &string) -> bool {
-  match self.value_of(&name) {
+  match self.value_of(name) {
     Some(v) => v,
     None() => false
   }
 }
 
-fn drop_atom_owned(self: OrderedMap@std/collections/ordered_map[string, bool], a: Atom@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, bool] {
+fn drop_atom_owned(self: OrderedMap@std/collections/ordered_map[string, bool], a: &Atom@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, bool] {
   match a.kind {
-    AVar(name) => if self.is_owned(&name) { self.with_entry(name, false) } else { self },
+    AVar(name) => if self.is_owned(&name) { self.with_entry(name.clone(), false) } else { self },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
   }
 }
@@ -383,7 +407,7 @@ fn drop_atoms_owned(self: OrderedMap@std/collections/ordered_map[string, bool], 
 }
 
 fn drop_placed_owned(self: OrderedMap@std/collections/ordered_map[string, bool], fields: &Vec[PlacedAtom@compiler/ir/tree]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  fields.fold(self, |owned, f| owned.drop_atom_owned(f.value))
+  fields.fold(self, |owned, f| owned.drop_atom_owned(&f.value))
 }
 
 fn with_ownership(self: OrderedMap@std/collections/ordered_map[string, bool], name: string, owned: bool)
@@ -397,7 +421,7 @@ fn with_field_owner(self: OrderedMap@std/collections/ordered_map[string, FieldOw
 }
 
 fn drop_names_owned(self: OrderedMap@std/collections/ordered_map[string, bool], names: &Vec[string]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  names.fold(self, |owned, name| owned.with_ownership(name, false))
+  names.fold(self, |owned, name| owned.with_ownership(name.clone(), false))
 }
 
 fn count_var_in_placed(self: &Vec[PlacedAtom@compiler/ir/tree], name: &string) -> i64 {
@@ -405,7 +429,7 @@ fn count_var_in_placed(self: &Vec[PlacedAtom@compiler/ir/tree], name: &string) -
 }
 
 fn place_slot_fresh(all_fields: &Vec[PlacedAtom@compiler/ir/tree], slot: i64, owned: &OrderedMap@std/collections/ordered_map[string, bool],
-  after: &After, outer_read: &List[After]) -> bool {
+  after: &After, outer_read: &OuterReads) -> bool {
   match all_fields.value_at@compiler/ir/tree(slot) {
     None() => false,
     Some(held) => match held.kind {
@@ -420,25 +444,25 @@ fn place_slot_fresh(all_fields: &Vec[PlacedAtom@compiler/ir/tree], slot: i64, ow
 }
 
 fn place_fresh_list(all_fields: &Vec[PlacedAtom@compiler/ir/tree], owned: &OrderedMap@std/collections/ordered_map[string, bool],
-  after: &After, outer_read: &List[After]) -> Vec[bool] {
+  after: &After, outer_read: &OuterReads) -> Vec[bool] {
   let mut fresh: Vec[bool] = vec_with_capacity(all_fields.len());
   for slot in 0..all_fields.len() { fresh = fresh.push(place_slot_fresh(all_fields, slot, owned, after, outer_read)); }
   fresh
 }
 
 fn place_slot_fields(all_fields: &Vec[PlacedAtom@compiler/ir/tree], slot: i64,
-  owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner], after: &After, outer_read: &List[After]) -> FieldOwner {
+  owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner], after: &After, outer_read: &OuterReads) -> FieldOwner {
   match all_fields.value_at@compiler/ir/tree(slot) {
     None() => fo_none(),
     Some(held) => match held.kind {
-      AVar(v) => if all_fields.count_var_in_placed(&v) == 1 { atom_fields_for(&held, owned_fields, after, outer_read) } else { fo_none() },
+      AVar(v) => if all_fields.count_var_in_placed(&v) == 1 { atom_fields_for(held, owned_fields, after, outer_read) } else { fo_none() },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => fo_none()
     }
   }
 }
 
 fn place_inner_list(all_fields: &Vec[PlacedAtom@compiler/ir/tree], slot: i64, count: i64,
-  owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner], after: &After, outer_read: &List[After]) -> Vec[FieldOwner] {
+  owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner], after: &After, outer_read: &OuterReads) -> Vec[FieldOwner] {
   let mut inner = vec_with_capacity(count - slot);
   for each in slot..count {
     inner = inner.push(place_slot_fields(all_fields, each, owned_fields, after, outer_read).truncate(most_nested_owners - 1));
@@ -447,13 +471,14 @@ fn place_inner_list(all_fields: &Vec[PlacedAtom@compiler/ir/tree], slot: i64, co
 }
 
 fn made_fields(all_fields: &Vec[PlacedAtom@compiler/ir/tree], flags: Vec[bool],
-  owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner], after: &After, outer_read: &List[After]) -> FieldOwner {
+  owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner], after: &After, outer_read: &OuterReads) -> FieldOwner {
+  let count = flags.len();
   FoSlots(flags: flags,
-    inner: place_inner_list(all_fields, 0, flags.len(), owned_fields, after, outer_read))
+    inner: place_inner_list(all_fields, 0, count, owned_fields, after, outer_read))
 }
 
 fn read_fields(a: &Atom@compiler/ir/tree, slot: i64, owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after: &After, outer_read: &List[After]) -> FieldOwner {
+  after: &After, outer_read: &OuterReads) -> FieldOwner {
   match a.kind {
     AVar(name) =>
       if outer_read.read_later(&name) or after.reads_slot(&name, slot) { fo_none() }
@@ -462,34 +487,39 @@ fn read_fields(a: &Atom@compiler/ir/tree, slot: i64, owned_fields: &OrderedMap@s
   }
 }
 
-fn bind_slot_fields(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], names: &Vec[string], fo: FieldOwner)
+fn bind_slot_fields(self: OrderedMap@std/collections/ordered_map[string, FieldOwner], names: &Vec[string], fo: &FieldOwner)
   -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
   let mut owned = self;
-  for index in 0..names.len() { owned = owned.with_field_owner(names.at(index), fo.slot_fields(index)); }
+  for index in 0..names.len() { owned = owned.with_field_owner(names.at(index).clone(), fo.slot_fields(index)); }
   owned
 }
 
+fn compact_owned(self: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  self.entries().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e|
+    if e.value { kept.with_entry(e.key.clone(), true) } else { kept })
+}
+
+fn compact_fields(self: &OrderedMap@std/collections/ordered_map[string, FieldOwner]) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
+  self.entries().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e|
+    if not e.value.fo_is_none() { kept.with_entry(e.key.clone(), e.value.clone()) } else { kept })
+}
+
 fn intersect_owned(a: &OrderedMap@std/collections/ordered_map[string, bool], b: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  a.entries().intersect_entries(b)
+  a.entries().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e|
+    if e.value and b.is_owned(e.key) { kept.with_entry(e.key.clone(), true) } else { kept })
 }
 
-fn intersect_entries(self: &Vec[MapEntry[string, bool]], other: &OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
-self.fold(empty_ordered_map@std/collections/ordered_map(), |kept, e| if e.value and other.is_owned(&e.key) { kept.with_entry(e.key, true) } else { kept })
-}
-
-fn collect_after_reads(outer: List[After], owned: &OrderedMap@std/collections/ordered_map[string, bool],
+fn needs_after_read(owned: &OrderedMap@std/collections/ordered_map[string, bool],
   owned_cases: &OrderedMap@std/collections/ordered_map[string, KnownCases], owned_fields: &OrderedMap@std/collections/ordered_map[string, FieldOwner],
-  after: After) -> List[After] {
-  if not after.is_nothing() and (not owned.is_empty() or not owned_cases.is_empty() or not owned_fields.is_empty()) { Cons(head: after, tail: outer) } else { outer }
+  after: &After) -> bool {
+  not after.is_nothing() and (not owned.is_empty() or not owned_cases.is_empty() or not owned_fields.is_empty())
 }
-
-fn read_later(self: &List[After], name: &string) -> bool { self.any(|after| after.reads(name)) }
 
 fn params_owned(params: &Vec[string], flags: &Vec[bool], acc: OrderedMap@std/collections/ordered_map[string, bool]) -> OrderedMap@std/collections/ordered_map[string, bool] {
   let mut owned = acc;
   let mut at = 0;
   for param in params {
-    if flags.flag_at@compiler/ir/tree(at) { owned = owned.with_entry(param, true); }
+    if flags.flag_at@compiler/ir/tree(at) { owned = owned.with_entry(param.clone(), true); }
     at = at + 1;
   }
   owned

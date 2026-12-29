@@ -1,6 +1,7 @@
-#[derive(Equal, Show, Report)]
+#[derive(Clone, Equal, Show, Report)]
 record CaseSlots { form: BlockForm@compiler/check/checked, case_index: i64, held: FieldOwner }
 
+#[derive(Clone)]
 union KnownCases {
   Forgotten(),
   Whole(cases: Vec[CaseSlots]),
@@ -20,9 +21,9 @@ fn with_cases(self: OrderedMap@std/collections/ordered_map[string, KnownCases], 
   if not known.is_forgotten() or self.knows_cases_of(&name) { self.with_entry(name, known) } else { self }
 }
 
-fn drop_atom_cases(self: OrderedMap@std/collections/ordered_map[string, KnownCases], a: Atom@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, KnownCases] {
+fn drop_atom_cases(self: OrderedMap@std/collections/ordered_map[string, KnownCases], a: &Atom@compiler/ir/tree) -> OrderedMap@std/collections/ordered_map[string, KnownCases] {
   match a.kind {
-    AVar(name) => self.with_cases(name, Forgotten()),
+    AVar(name) => self.with_cases(name.clone(), Forgotten()),
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
   }
 }
@@ -32,20 +33,44 @@ fn drop_atoms_cases(self: OrderedMap@std/collections/ordered_map[string, KnownCa
 }
 
 fn drop_placed_cases(self: OrderedMap@std/collections/ordered_map[string, KnownCases], fields: &Vec[PlacedAtom@compiler/ir/tree]) -> OrderedMap@std/collections/ordered_map[string, KnownCases] {
-  fields.fold(self, |known, f| known.drop_atom_cases(f.value))
+  fields.fold(self, |known, f| known.drop_atom_cases(&f.value))
+}
+
+fn compact_cases(self: &OrderedMap@std/collections/ordered_map[string, KnownCases]) -> OrderedMap@std/collections/ordered_map[string, KnownCases] {
+  self.entries().fold(empty_ordered_map@std/collections/ordered_map(), |kept, e|
+    if not e.value.is_forgotten() { kept.with_entry(e.key.clone(), e.value.clone()) } else { kept })
 }
 
 fn drop_names_cases(self: OrderedMap@std/collections/ordered_map[string, KnownCases], names: &Vec[string]) -> OrderedMap@std/collections/ordered_map[string, KnownCases] {
-  names.fold(self, |known, name| known.with_cases(name, Forgotten()))
+  names.fold(self, |known, name| known.with_cases(name.clone(), Forgotten()))
 }
 
 fn still_known(self: OrderedMap@std/collections/ordered_map[string, KnownCases], one: &OrderedMap@std/collections/ordered_map[string, KnownCases], other: &OrderedMap@std/collections/ordered_map[string, KnownCases]) -> OrderedMap@std/collections/ordered_map[string, KnownCases] {
-  self.entries().fold(self, |known, e|
-    if e.value.is_forgotten() or (one.knows_cases_of(e.key) and other.knows_cases_of(e.key)) { known } else { known.with_entry(e.key, Forgotten()) })
+  let mut drop_keys: Vec[string] = empty_vec();
+  for e in &self.entries() {
+    if not e.value.is_forgotten() and not (one.knows_cases_of(e.key) and other.knows_cases_of(e.key)) {
+      drop_keys = drop_keys.push(e.key.clone());
+    }
+  }
+  let mut known = self;
+  for k in drop_keys.into_iter() { known = known.with_entry(k, Forgotten()); }
+  known
+}
+
+fn still_known_with(self: OrderedMap@std/collections/ordered_map[string, KnownCases], other: &OrderedMap@std/collections/ordered_map[string, KnownCases]) -> OrderedMap@std/collections/ordered_map[string, KnownCases] {
+  let mut drop_keys: Vec[string] = empty_vec();
+  for e in &self.entries() {
+    if not e.value.is_forgotten() and not other.knows_cases_of(e.key) {
+      drop_keys = drop_keys.push(e.key.clone());
+    }
+  }
+  let mut known = self;
+  for k in drop_keys.into_iter() { known = known.with_entry(k, Forgotten()); }
+  known
 }
 
 fn knows_cases_of(self: &OrderedMap@std/collections/ordered_map[string, KnownCases], name: &string) -> bool {
-  match self.value_of(&name) {
+  match self.value_of(name) {
     Some(known) => not known.is_forgotten(),
     None() => false
   }
@@ -56,7 +81,7 @@ fn merge_one_case(self: Vec[CaseSlots], item: CaseSlots) -> Vec[CaseSlots] {
   while at < self.len() and not (self.at(at).case_index == item.case_index and self.at(at).form == item.form) { at = at + 1; }
   if at == self.len() { self.push(item) }
   else {
-    let mut merged = self.at(at);
+    let mut merged = self.at(at).clone();
     merged.held = meet_fo(merged.held, item.held);
     self.with_at(at, merged)
   }
@@ -65,7 +90,10 @@ fn merge_one_case(self: Vec[CaseSlots], item: CaseSlots) -> Vec[CaseSlots] {
 fn merge_cases(a: &Option[Vec[CaseSlots]], b: &Option[Vec[CaseSlots]]) -> Option[Vec[CaseSlots]] {
   match a {
     None() => None(),
-    Some(known) => b.map(|others| others.fold(known, |all, item| all.merge_one_case(item)))
+    Some(known) => match b {
+      None() => None(),
+      Some(others) => Some(value: others.fold(known.clone(), |all, item| all.merge_one_case(item.clone())))
+    }
   }
 }
 test merge_cases_knows_nothing_when_one_side_may_be_any_case {
@@ -91,8 +119,8 @@ fn held_when(self: &Vec[CaseSlots], wanted: fn(i64) -> bool) -> FieldOwner {
   for each in self {
     if wanted(each.case_index) {
       met = Some(value: match met {
-        None() => each.held,
-        Some(held) => meet_fo(held, each.held)
+        None() => each.held.clone(),
+        Some(held) => meet_fo(held, each.held.clone())
       });
     }
   }
@@ -120,19 +148,22 @@ fn arm_held(self: &IrArm@compiler/ir/tree, scrutinee: &Atom@compiler/ir/tree, ca
       if self.cases.len() != 1 or self.reads_again(scrutinee) { fo_none() }
       else {
         let only = &self.cases.at(0);
-        known.first_where(|c| c.case_index == only.case_index and c.form == only.form).map(|c| c.held).unwrap_or(FoAll(excluded: empty_vec()))
+        match known.first_where(|c| c.case_index == only.case_index and c.form == only.form) {
+          Some(c) => c.held.clone(),
+          None() => FoAll(excluded: empty_vec())
+        }
       }
   }
 }
 test arm_held_owns_nothing_when_the_arm_reads_the_whole_value_again {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at, kind: AVar(name: name));
+  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at.clone(), kind: AVar(name: name));
   let form = LoneCaseForm@compiler/check/checked();
   let held = flat_slots([true].to_vec());
   let arm_giving: fn(string) -> IrArm@compiler/ir/tree = |name| IrArm@compiler/ir/tree(
-    cases: [IrCase@compiler/ir/tree(case_index: 1, form: form, binders: ["items"].to_vec(), places: [word_place@compiler/check/checked(0)].to_vec())].to_vec(),
-    body: Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: box(VAtom(a: named(name))))));
-  let known = Some(value: [CaseSlots(form: form, case_index: 1, held: held)].to_vec());
+    cases: [IrCase@compiler/ir/tree(case_index: 1, form: form.clone(), binders: ["items"].to_vec(), places: [word_place@compiler/check/checked(0)].to_vec())].to_vec(),
+    body: Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom(a: named(name))))));
+  let known = Some(value: [CaseSlots(form: form.clone(), case_index: 1, held: held.clone())].to_vec());
   arm_giving("items").arm_held(&named("whole"), &known) == held and arm_giving("whole").arm_held(&named("whole"), &known) == fo_none()
     and arm_giving("items").arm_held(&named("whole"), &None()) == fo_none()
 }
@@ -142,7 +173,7 @@ fn arm_owned(base: OrderedMap@std/collections/ordered_map[string, bool], arm: &I
   if held.fo_is_none() { fresh } else { fresh.bind_field_owner(&arm.cases.at(0).binders, held) }
 }
 
-fn arm_fields(base: OrderedMap@std/collections/ordered_map[string, FieldOwner], arm: &IrArm@compiler/ir/tree, held: FieldOwner) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
+fn arm_fields(base: OrderedMap@std/collections/ordered_map[string, FieldOwner], arm: &IrArm@compiler/ir/tree, held: &FieldOwner) -> OrderedMap@std/collections/ordered_map[string, FieldOwner] {
   let fresh = base.drop_names_fields(&arm.bound_names());
   if held.fo_is_none() { fresh } else { fresh.bind_slot_fields(&arm.cases.at(0).binders, held) }
 }
@@ -162,10 +193,10 @@ fn cases_let(self: &OrderedMap@std/collections/ordered_map[string, KnownCases], 
   }
 }
 
-fn switch_cases_for(scrutinee: &Atom@compiler/ir/tree, owned_cases: &OrderedMap@std/collections/ordered_map[string, KnownCases], after: &After, outer_read: &List[After]) -> Option[Vec[CaseSlots]] {
+fn switch_cases_for(scrutinee: &Atom@compiler/ir/tree, owned_cases: &OrderedMap@std/collections/ordered_map[string, KnownCases], after: &After, outer_read: &OuterReads) -> Option[Vec[CaseSlots]] {
   match scrutinee.kind {
     AVar(name) => match owned_cases.value_of(&name)? {
-      Whole(cases) => if outer_read.read_later(&name) or after.reads(&name) { None() } else { Some(value: cases) },
+      Whole(cases) => if outer_read.read_later(&name) or after.reads(&name) { None() } else { Some(value: cases.clone()) },
       Forgotten() | TagOf(..) | BesideTag(_) | TagTest(..) => None()
     },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
@@ -179,10 +210,10 @@ fn bind_tagged(self: OrderedMap@std/collections/ordered_map[string, KnownCases],
     Some(known) =>
       if names.at(0) == ignored_field@compiler/source { fresh }
       else {
-        let tag = names.at(0);
-        let mut bound = fresh.with_entry(tag, TagOf(names: names, cases: known));
+        let tag = names.at(0).clone();
+        let mut bound = fresh.with_entry(tag.clone(), TagOf(names: names.clone(), cases: known));
         for at in 1..names.len() {
-          if names.at(at) != ignored_field@compiler/source { bound = bound.with_entry(names.at(at), BesideTag(tag: tag)); }
+          if names.at(at) != ignored_field@compiler/source { bound = bound.with_entry(names.at(at).clone(), BesideTag(tag: tag.clone())); }
         }
         bound
       }
@@ -206,14 +237,14 @@ fn tag_tested(self: &OrderedMap@std/collections/ordered_map[string, KnownCases],
   }
 }
 
-fn test_of(self: KnownCases, op: CompareOp@compiler/check/checked, wanted: i64) -> KnownCases {
+fn test_of(self: &KnownCases, op: CompareOp@compiler/check/checked, wanted: i64) -> KnownCases {
   match self {
     TagOf(names, cases) => {
       let same = cases.held_when(|tag| tag == wanted);
       let others = cases.held_when(|tag| tag != wanted);
       match op {
-        CmpEq() => TagTest(names: names, held: same, otherwise: others),
-        CmpNe() => TagTest(names: names, held: others, otherwise: same),
+        CmpEq() => TagTest(names: names.clone(), held: same, otherwise: others),
+        CmpNe() => TagTest(names: names.clone(), held: others, otherwise: same),
         CmpLt() | CmpLe() | CmpGt() | CmpGe() => Forgotten()
       }
     },
@@ -227,7 +258,7 @@ fn in_branch(self: BranchOwners, known: &OrderedMap@std/collections/ordered_map[
   match cond.kind {
     AVar(test_name) => match known.value_of(&test_name) {
       Some(found) => match found {
-        TagTest(names, held, otherwise) => self.with_beside(known, &names, if taken { held } else { otherwise }),
+        TagTest(names, held, otherwise) => self.with_beside(known, &names, if taken { &held } else { &otherwise }),
         Forgotten() | Whole(_) | TagOf(..) | BesideTag(_) => self
       },
       None() => self
@@ -236,14 +267,15 @@ fn in_branch(self: BranchOwners, known: &OrderedMap@std/collections/ordered_map[
   }
 }
 
-fn with_beside(self: BranchOwners, known: &OrderedMap@std/collections/ordered_map[string, KnownCases], names: &Vec[string], held: FieldOwner) -> BranchOwners {
+fn with_beside(self: BranchOwners, known: &OrderedMap@std/collections/ordered_map[string, KnownCases], names: &Vec[string], held: &FieldOwner) -> BranchOwners {
   let mut owned = self.owned;
   let mut fields = self.fields;
   for slot in 1..names.len() {
-    let name = names.at(slot);
-    if known.is_beside(&name, &names.at(0)) {
-      if held.slot_is_owned(slot) { owned = owned.with_entry(name, true); }
-      if not held.slot_fields(slot).fo_is_none() { fields = fields.with_entry(name, held.slot_fields(slot)); }
+    let name = &names.at(slot);
+    if known.is_beside(name, &names.at(0)) {
+      if held.slot_is_owned(slot) { owned = owned.with_entry(name.clone(), true); }
+      let sf = held.slot_fields(slot);
+      if not sf.fo_is_none() { fields = fields.with_entry(name.clone(), sf); }
     }
   }
   BranchOwners(owned: owned, fields: fields)
@@ -251,15 +283,15 @@ fn with_beside(self: BranchOwners, known: &OrderedMap@std/collections/ordered_ma
 
 test with_beside_gives_back_what_the_tested_case_owns_until_it_is_used {
   let names = ["tag", "items"].to_vec();
-  let known = empty_ordered_map@std/collections/ordered_map().bind_tagged(names, Some(value: empty_vec()));
-  let start = BranchOwners(owned: empty_ordered_map@std/collections/ordered_map(), fields: empty_ordered_map@std/collections/ordered_map());
+  let known = empty_ordered_map@std/collections/ordered_map().bind_tagged(names.clone(), Some(value: empty_vec()));
   let held = flat_slots([false, true].to_vec());
-  start.with_beside(&known, &names, held).owned.is_owned("items") and not start.with_beside(&known, &names, fo_none()).owned.is_owned("items")
-    and not start.with_beside(&known.drop_names_cases(&["items"].to_vec()), &names, held).owned.is_owned("items")
+  let mk: fn() -> BranchOwners = || BranchOwners(owned: empty_ordered_map@std/collections/ordered_map(), fields: empty_ordered_map@std/collections/ordered_map());
+  mk().with_beside(&known, &names, &held).owned.is_owned("items") and not mk().with_beside(&known, &names, &fo_none()).owned.is_owned("items")
+    and not mk().with_beside(&known.drop_names_cases(&["items"].to_vec()), &names, &held).owned.is_owned("items")
 }
 
 fn is_beside(self: &OrderedMap@std/collections/ordered_map[string, KnownCases], name: &string, tag: &string) -> bool {
-  match self.value_of(&name) {
+  match self.value_of(name) {
     Some(known) => match known {
       BesideTag(found) => found == tag,
       Forgotten() | Whole(_) | TagOf(..) | TagTest(..) => false

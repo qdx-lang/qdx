@@ -3,25 +3,34 @@ const rebuilt_mark: string = "%rebuilt"
 const case_test_mark: string = "%case"
 
 fn count_of(self: &OrderedMap@std/collections/ordered_map[string, i64], key: &string) -> i64 {
-  match self.value_of(&key) {
+  match self.value_of(key).copied() {
     Some(count) => count,
     None() => 0
   }
 }
 
 fn is_bound(self: &OrderedMap@std/collections/ordered_map[string, i64], key: &string) -> bool {
-  match self.value_of(&key) {
+  match self.value_of(key).copied() {
     Some(count) => count > 0,
     None() => false
   }
 }
 
-pub fn return_fields_funcs(self: &Vec[IrFunc@compiler/ir/tree], plan: &FieldPlan) -> Vec[IrFunc@compiler/ir/tree] {
-  self.map(|f| if not plan.counts.contains(&f.name) { f } else {
-    let mut updated = f;
-    updated.body = updated.body.return_as_fields(&plan.forced.value_of(&updated.name).unwrap_or(&empty_vec()), &updated.ret_places);
-    updated
-  })
+pub fn return_fields_funcs(self: Vec[IrFunc@compiler/ir/tree], plan: &FieldPlan) -> Vec[IrFunc@compiler/ir/tree] {
+  let empty_forced: Vec[string] = empty_vec();
+  let mut out: Vec[IrFunc@compiler/ir/tree] = vec_with_capacity(self.len());
+  for f in self.into_iter() {
+    if not plan.counts.contains(&f.name) { out = out.push(f); } else {
+      let mut updated = f;
+      let forced = match plan.forced.value_of(&updated.name) {
+        Some(names) => names,
+        None() => &empty_forced
+      };
+      updated.body = updated.body.return_as_fields(forced, &updated.ret_places);
+      out = out.push(updated);
+    }
+  }
+  out
 }
 
 fn result_names(self: &string, from: i64, count: i64) -> Vec[string] {
@@ -30,13 +39,18 @@ fn result_names(self: &string, from: i64, count: i64) -> Vec[string] {
   names
 }
 
-fn rebuilt_record(self: &Taking, label: &string, name: &string, at: Pos@compiler/source) -> Value@compiler/ir/tree { name.rebuilt_from(at, &self.places_of(label)) }
+fn rebuilt_record(self: &FieldPlan, label: &string, name: &string, at: &Pos@compiler/source) -> Value@compiler/ir/tree { name.rebuilt_from(at, &self.places_of(label)) }
 
-fn rebuilt_from(self: &string, at: Pos@compiler/source, places: &Vec[FieldPlace@compiler/check/checked]) -> Value@compiler/ir/tree {
-  Value@compiler/ir/tree(at: at, kind: box(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0, fields: self.read_fields(at, 0, places))))
+fn rebuilt_from(self: &string, at: &Pos@compiler/source, places: &Vec[FieldPlace@compiler/check/checked]) -> Value@compiler/ir/tree {
+  Value@compiler/ir/tree(at: at.clone(), kind: box(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0, fields: self.read_fields(at, 0, places))))
 }
 
-fn places_of(self: &Taking, label: &string) -> Vec[FieldPlace@compiler/check/checked] { self.places.value_of(&label).unwrap_or(empty_vec()) }
+fn places_of(self: &FieldPlan, label: &string) -> Vec[FieldPlace@compiler/check/checked] {
+  match self.places.value_of(label) {
+    Some(ps) => ps.clone(),
+    None() => empty_vec()
+  }
+}
 
 fn case_vectors(self: &Vec[CaseShape]) -> Vec[bool] {
   match self.shape_vectors() {
@@ -51,11 +65,27 @@ test words_needed_is_the_case_number_and_the_most_fields_of_a_case {
   let word = word_place@compiler/check/checked(0);
   let bare = CaseShape(form: NumberForm@compiler/check/checked(), case_index: 0, places: empty_vec());
   let held = CaseShape(form: LoneCaseForm@compiler/check/checked(), case_index: 1, places: [word, word].to_vec());
-  [bare].to_vec().words_needed() == 1 and [bare, held].to_vec().words_needed() == 3 and [held, bare].to_vec().words_needed() == 3
+  [bare.clone()].to_vec().words_needed() == 1 and [bare.clone(), held.clone()].to_vec().words_needed() == 3 and [held, bare].to_vec().words_needed() == 3
 }
 
-fn cases_to_split(self: &Taking, v: Value@compiler/ir/tree) -> Vec[CaseShape] {
-  let leaves = Term@compiler/ir/tree(steps: empty_vec(), result: v).leaves(&empty_vec(), empty_vec());
+fn value_leaves(self: &Value@compiler/ir/tree, done: Vec[LeafKind]) -> Vec[LeafKind] {
+  let empty_params: Vec[string] = empty_vec();
+  match self.kind {
+    VIf(_, then_term, else_term) => else_term.leaves(&empty_params, then_term.leaves(&empty_params, done)),
+    VSwitch(_, arms) => arms.arm_leaves(&empty_params, done),
+    VBlock(body) => body.leaves(&empty_params, done),
+    VRegion(body, _, loose) => if not loose.is_empty() { body.leaves(&empty_params, done) } else { done.push(LOther()) },
+    VMake(..) => done.push(self.make_leaf()),
+    VCall(name, type_args, _) => done.push(LCall(label: name.call_label@compiler/ir/tree(&type_args))),
+    VBuiltin(which, _) => done.push(if which == MHalt@compiler/check/builtins() or which == MStop@compiler/check/builtins() { LStop() } else { LOther() }),
+    VCallIndirect(_, _, _, given) => done.push(if given.is_empty() { LOther() } else { LMake(count: given.len()) }),
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+      | VCompare(..) | VGet(..) => done.push(LOther())
+  }
+}
+
+fn cases_to_split(self: &FieldPlan, v: &Value@compiler/ir/tree) -> Vec[CaseShape] {
+  let leaves = v.value_leaves(empty_vec());
   let shapes = if leaves.all_give_cases(&self.cased) { leaves.leaf_shapes(&self.cased, empty_vec()) } else { empty_vec() };
   if shapes.words_needed() <= return_registers_count and shapes.shape_vectors() != None() { shapes } else { empty_vec() }
 }
@@ -69,14 +99,14 @@ fn all_give_cases(self: &Vec[LeafKind], cased: &OrderedMap@std/collections/order
   })
 }
 
-fn makes_a_case(self: Value@compiler/ir/tree) -> bool {
-  Term@compiler/ir/tree(steps: empty_vec(), result: self).leaves(&empty_vec(), empty_vec()).any(|leaf| match leaf {
+fn makes_a_case(self: &Value@compiler/ir/tree) -> bool {
+  self.value_leaves(empty_vec()).any(|leaf| match leaf {
     LCase(_) => true,
     LMake(_) | LParam(_) | LCall(_) | LStop() | LOther() => false
   })
 }
 
-fn chooses_between_two_cases(self: Value@compiler/ir/tree) -> bool {
+fn chooses_between_two_cases(self: &Value@compiler/ir/tree) -> bool {
   match self.kind {
     VIf(_, then_term, else_term) => match then_term.result.case_make() {
       Some(first) => match else_term.result.case_make() {
@@ -94,21 +124,24 @@ fn chooses_between_two_cases(self: Value@compiler/ir/tree) -> bool {
 test chooses_between_two_cases_needs_a_different_case_in_each_branch {
   let at = Pos@compiler/source(file: "", line: 0, col: 0);
   let given: fn(i64) -> Term@compiler/ir/tree = |index| Term@compiler/ir/tree(steps: empty_vec(),
-    result: Value@compiler/ir/tree(at: at, kind: box(VMake@compiler/ir/tree(form: NumberForm@compiler/check/checked(), case_index: index, fields: empty_vec()))));
-  let chosen: fn(i64, i64) -> Value@compiler/ir/tree = |first, second| Value@compiler/ir/tree(at: at,
-    kind: box(VIf@compiler/ir/tree(cond: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "c")), then_term: given(first), else_term: given(second))));
+    result: Value@compiler/ir/tree(at: at.clone(), kind: box(VMake@compiler/ir/tree(form: NumberForm@compiler/check/checked(), case_index: index, fields: empty_vec()))));
+  let chosen: fn(i64, i64) -> Value@compiler/ir/tree = |first, second| Value@compiler/ir/tree(at: at.clone(),
+    kind: box(VIf@compiler/ir/tree(cond: Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: "c")), then_term: given(first), else_term: given(second))));
   chosen(0, 1).chooses_between_two_cases() and not chosen(1, 1).chooses_between_two_cases()
 }
 
-fn matches_on(self: &Value@compiler/ir/tree, name: string) -> bool {
+fn matches_on(self: &Value@compiler/ir/tree, name: &string) -> bool {
   match self.kind {
-    VSwitch(scrutinee, _) => scrutinee.whole_use(&[name].to_vec()),
+    VSwitch(scrutinee, _) => match scrutinee.kind {
+      AVar(var_name) => var_name == name,
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
+    },
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
       | VBuiltin(..) | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) => false
   }
 }
 
-fn matches_first(self: &Term@compiler/ir/tree, start: i64, name: string) -> bool {
+fn matches_first(self: &Term@compiler/ir/tree, start: i64, name: &string) -> bool {
   match self.steps.get(start) {
     None() => self.result.matches_on(name),
     Some(first) => match first {
@@ -118,8 +151,8 @@ fn matches_first(self: &Term@compiler/ir/tree, start: i64, name: string) -> bool
   }
 }
 
-fn result_vectors(self: &Taking, label: &string) -> Vec[bool] {
-  if not self.cased.contains(&label) { self.places_of(label).vector_flags() }
+fn result_vectors(self: &FieldPlan, label: &string) -> Vec[bool] {
+  if not self.cased.contains(label) { self.places_of(label).vector_flags() }
   else {
     self.cased.shapes_of(label).case_vectors()
   }
@@ -133,63 +166,116 @@ fn fresh_field_id() -> i64 {
   id
 }
 
-record Taking { counts: OrderedMap@std/collections/ordered_map[string, i64], origins: OrderedMap@std/collections/ordered_map[string, string], whole: OrderedMap@std/collections/ordered_map[string, bool],
-  cased: OrderedMap@std/collections/ordered_map[string, Vec[CaseShape]], cased_names: OrderedMap@std/collections/ordered_map[string, bool],
-  places: OrderedMap@std/collections/ordered_map[string, Vec[FieldPlace@compiler/check/checked]], given: OrderedMap@std/collections/ordered_map[string, Vec[CaseShape]] }
-
-fn without_whole(self: OrderedMap@std/collections/ordered_map[string, bool], name: string) -> OrderedMap@std/collections/ordered_map[string, bool] {
-  if self.contains(&name) { self.with_entry(name, false) } else { self }
+#[derive(Clone)]
+record TakingState {
+  origins: OrderedMap@std/collections/ordered_map[string, string],
+  whole: OrderedMap@std/collections/ordered_map[string, bool],
+  cased_names: OrderedMap@std/collections/ordered_map[string, bool],
+  given: OrderedMap@std/collections/ordered_map[string, Vec[CaseShape]]
 }
 
-fn origin_of(self: &Taking, name: string) -> string {
-  match self.origins.value_of(&name) {
-    Some(first) => first,
-    None() => name
+fn empty_taking_state() -> TakingState {
+  TakingState(
+    origins: empty_ordered_map@std/collections/ordered_map(),
+    whole: empty_ordered_map@std/collections/ordered_map(),
+    cased_names: empty_ordered_map@std/collections/ordered_map(),
+    given: empty_ordered_map@std/collections/ordered_map()
+  )
+}
+
+fn without_whole(self: OrderedMap@std/collections/ordered_map[string, bool], name: &string) -> OrderedMap@std/collections/ordered_map[string, bool] {
+  if self.contains(name) { self.with_entry(name.clone(), false) } else { self }
+}
+
+fn origin_of(self: &TakingState, name: &string) -> string {
+  match self.origins.value_of(name) {
+    Some(first) => first.clone(),
+    None() => name.clone()
   }
 }
 
-fn taken_term(self: Taking, t: Term@compiler/ir/tree, bound: OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> Term@compiler/ir/tree {
-  let mut taking = self;
-  let mut held = bound;
-  let mut done: Vec[Step@compiler/ir/tree] = vec_with_capacity(t.steps.len());
+fn let_step_flags(self: &FieldPlan, t: &Term@compiler/ir/tree) -> Vec[(bool, bool)] {
+  let mut flags: Vec[(bool, bool)] = vec_with_capacity(t.steps.len());
   for i in 0..t.steps.len() {
-    let step = t.steps.at(i);
-    match step {
-      StLet(name, made, v) => match taking.split_let(name, v, held, &t, i + 1) {
-        Some(split) => {
-          done = done.push(StFields@compiler/ir/tree(names: name.result_names(0, split.count), vectors: split.vectors, value: split.value));
-          match split.rebuilt {
-            Some(rebuilt) => { done = done.push(StLet@compiler/ir/tree(name: name, made: made, value: rebuilt)); },
-            None() => {}
-          }
-          held = held.with_entry(name, split.count);
-          taking = split.taking;
+    let flag = match t.steps.at(i) {
+      StLet(name, _, v) => match v.kind {
+        VCall(callee, type_args, _) => if self.counts.contains(&callee.call_label@compiler/ir/tree(&type_args)) {
+          (t.whole_use_from(i + 1, [name.clone()].to_vec()), false)
+        } else { (false, false) },
+        VCallIndirect(_, _, _, given) => if not given.is_empty() {
+          (t.whole_use_from(i + 1, [name.clone()].to_vec()), false)
+        } else { (false, false) },
+        VRegion(_, _, loose) => if not loose.is_empty() {
+          (t.whole_use_from(i + 1, [name.clone()].to_vec()), false)
+        } else { (false, false) },
+        VIf(..) | VSwitch(..) | VBlock(_) => {
+          let whole = t.whole_use_from(i + 1, [name.clone()].to_vec());
+          let matches = if not whole { t.matches_first(i + 1, &name) } else { false };
+          (whole, matches)
         },
-        None() => match v.bound_source(&held) {
-          Some(source) => {
-            let origin = taking.origin_of(source);
-            held = held.with_entry(name, held.count_of(&source));
-            taking.origins = taking.origins.with_entry(name, origin);
-            if taking.whole.is_set@compiler/ir/tree(&origin) { done = done.push(step); }
-          },
-          None() => {
-            done = done.push(StLet@compiler/ir/tree(name: name, made: made, value: taking.taken_value(v, held)));
-            held = held.without_bound(name);
-          }
-        }
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+          | VCompare(..) | VBuiltin(..) | VMake(..) | VGet(..) => (false, false)
       },
-      StRun(ran) => { done = done.push(StRun@compiler/ir/tree(value: taking.taken_value(ran, held))); },
-      StFields(..) => { done = done.push(step); }
-    }
+      StRun(_) | StFields(..) => (false, false)
+    };
+    flags = flags.push(flag);
   }
-  let r = taking.taken_result(t.result, held, tail_of_fields);
-  Term@compiler/ir/tree(steps: if r.steps.is_empty() { done } else { done ++ r.steps }, result: r.result)
+  flags
+}
+
+fn taken_term(self: &FieldPlan, t: Term@compiler/ir/tree, state: &TakingState, bound: &OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> Term@compiler/ir/tree {
+  if t.steps.is_empty() { self.taken_result(t.result, state, bound, tail_of_fields) } else {
+    let flags = self.let_step_flags(&t);
+    let mut cur_state = state.clone();
+    let mut held = bound.clone();
+    let mut done: Vec[Step@compiler/ir/tree] = vec_with_capacity(t.steps.len());
+    let mut idx = 0;
+    for step in t.steps.into_iter() {
+      let (needed_whole, matches_next) = flags.at(idx);
+      idx = idx + 1;
+      match step {
+        StLet(name, made, v) => match self.split_let(&name, v, &cur_state, &held, needed_whole, matches_next) {
+          SSplit(split) => {
+            done = done.push(StFields@compiler/ir/tree(names: name.result_names(0, split.count), vectors: split.vectors, value: split.value));
+            match split.rebuilt {
+              Some(rebuilt) => { done = done.push(StLet@compiler/ir/tree(name: name.clone(), made: made, value: rebuilt)); },
+              None() => {}
+            }
+            held = held.with_entry(name.clone(), split.count);
+            cur_state = match split.update {
+              UFields(whole) => cur_state.with_fields(name, whole),
+              UCases(shapes, whole) => cur_state.with_cases(name, shapes, whole)
+            };
+          },
+          SNotSplit(v) => match v.bound_source(&held) {
+            Some(source) => {
+              let origin = cur_state.origin_of(&source);
+              let count = held.count_of(&source);
+              held = held.with_entry(name.clone(), count);
+              let keep = cur_state.whole.is_set@compiler/ir/tree(&origin);
+              cur_state.origins = cur_state.origins.with_entry(name.clone(), origin);
+              if keep { done = done.push(StLet@compiler/ir/tree(name: name, made: made, value: v)); }
+            },
+            None() => {
+              let tv = self.taken_value(v, &cur_state, &held);
+              held = held.without_bound(&name);
+              done = done.push(StLet@compiler/ir/tree(name: name, made: made, value: tv));
+            }
+          }
+        },
+        StRun(ran) => { done = done.push(StRun@compiler/ir/tree(value: self.taken_value(ran, &cur_state, &held))); },
+        StFields(names, vectors, value) => { done = done.push(StFields@compiler/ir/tree(names: names, vectors: vectors, value: value)); }
+      }
+    }
+    let r = self.taken_result(t.result, &cur_state, &held, tail_of_fields);
+    Term@compiler/ir/tree(steps: if r.steps.is_empty() { done } else { done ++ r.steps }, result: r.result)
+  }
 }
 
 fn bound_source(self: &Value@compiler/ir/tree, bound: &OrderedMap@std/collections/ordered_map[string, i64]) -> Option[string] {
   match self.kind {
     VAtom(a) => match a.kind {
-      AVar(source) => if bound.is_bound(&source) { Some(value: source) } else { None() },
+      AVar(source) => if bound.is_bound(&source) { Some(value: source.clone()) } else { None() },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
     },
     VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
@@ -197,167 +283,217 @@ fn bound_source(self: &Value@compiler/ir/tree, bound: &OrderedMap@std/collection
   }
 }
 
-record SplitLet { count: i64, vectors: Vec[bool], value: Value@compiler/ir/tree, rebuilt: Option[Value@compiler/ir/tree], taking: Taking }
+union SplitUpdate { UFields(needed_whole: bool), UCases(shapes: Vec[CaseShape], needed_whole: bool) }
 
-fn split_let(self: Taking, name: string, v: Value@compiler/ir/tree, bound: OrderedMap@std/collections/ordered_map[string, i64], t: &Term@compiler/ir/tree, later: i64) -> Option[SplitLet] {
-  match v.kind {
+record SplitLet { count: i64, vectors: Vec[bool], value: Value@compiler/ir/tree, rebuilt: Option[Value@compiler/ir/tree], update: SplitUpdate }
+
+union SplitResult { SNotSplit(value: Value@compiler/ir/tree), SSplit(split: SplitLet) }
+
+fn split_let(self: &FieldPlan, name: &string, v: Value@compiler/ir/tree, state: &TakingState, bound: &OrderedMap@std/collections/ordered_map[string, i64], needed_whole: bool, matches_next: bool) -> SplitResult {
+  let call_info: Option[(string, i64)] = match &v.kind {
     VCall(callee, type_args, _) => {
       let label = callee.call_label@compiler/ir/tree(&type_args);
-      match self.counts.value_of(&label) {
-        Some(count) => Some(value: self.split_call(name, v, &label, count, t.whole_use_from(later, [name].to_vec()))),
+      match self.counts.value_of(&label).copied() {
+        Some(count) => Some(value: (label, count)),
         None() => None()
       }
     },
-    VCallIndirect(_, _, _, given) => if given.is_empty() { None() } else {
-      let needed_whole = t.whole_use_from(later, [name].to_vec());
-      Some(value: SplitLet(count: given.len(), vectors: given.vector_flags(), value: v,
-        rebuilt: if needed_whole { Some(value: name.rebuilt_from(v.at, &given)) } else { None() }, taking: self.with_fields(name, needed_whole)))
-    },
-    VRegion(body, kept, loose) => if loose.is_empty() or t.whole_use_from(later, [name].to_vec()) { None() } else {
-      let u = self.unpack_loose(self.taken_term(body, bound, true), &loose);
-      Some(value: self.split_loose(name, &loose, Value@compiler/ir/tree(at: v.at, kind: box(VRegion@compiler/ir/tree(body: u, kept: kept, loose: loose)))))
-    },
-    VIf(..) | VSwitch(..) | VBlock(_) => if t.whole_use_from(later, [name].to_vec()) { None() } else {
-      let loose = self.loose_branch_value(v);
-      if not loose.is_empty() {
-        Some(value: self.split_loose(name, &loose, self.unpack_loose(self.taken_result(v, bound, true), &loose).as_value(v.at)))
-      } else {
-        let shapes = self.cases_to_split(v);
-        if shapes.len() == 0 or (v.chooses_between_two_cases() and t.matches_first(later, name)) { None() } else {
-          let given = self.taken_result(v, bound, true).return_as_fields(&empty_vec(), &empty_vec());
-          Some(value: SplitLet(count: shapes.words_needed(), vectors: shapes.case_vectors(), value: given.as_value(v.at), rebuilt: None(),
-            taking: self.with_cases(name, shapes, false)))
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+      | VCompare(..) | VIf(..) | VCallIndirect(..) | VBuiltin(..)
+      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  };
+  match call_info {
+    Some((label, count)) => SSplit(split: self.split_call(name, v, &label, count, needed_whole)),
+    None() => {
+      let indirect_given: Option[Vec[FieldPlace@compiler/check/checked]] = match &v.kind {
+        VCallIndirect(_, _, _, given) => if given.is_empty() { None() } else { Some(value: given.clone()) },
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+          | VCompare(..) | VIf(..) | VCall(..) | VBuiltin(..)
+          | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+      };
+      match indirect_given {
+        Some(given) => {
+          let rebuilt = if needed_whole { Some(value: name.rebuilt_from(&v.at, &given)) } else { None() };
+          SSplit(split: SplitLet(count: given.len(), vectors: given.vector_flags(), value: v,
+            rebuilt: rebuilt, update: UFields(needed_whole: needed_whole)))
+        },
+        None() => {
+          let is_loose_region = match &v.kind {
+            VRegion(_, _, loose) => not loose.is_empty() and not needed_whole,
+            VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+              | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+              | VMake(..) | VBlock(_) | VGet(..) | VSwitch(..) => false
+          };
+          if is_loose_region {
+            match v.kind {
+              VRegion(body, kept, loose) => {
+                let u = self.unpack_loose(self.taken_term(body, state, bound, true), &loose);
+                let count = loose.len();
+                let vectors = loose.vector_flags();
+                SSplit(split: SplitLet(count: count, vectors: vectors, value: Value@compiler/ir/tree(at: v.at, kind: box(VRegion@compiler/ir/tree(body: u, kept: kept, loose: loose))),
+                  rebuilt: None(), update: UFields(needed_whole: false)))
+              },
+              VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+                | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+                | VMake(..) | VBlock(_) | VGet(..) | VSwitch(..) => SNotSplit(value: v)
+            }
+          } else {
+            let is_branch = match &v.kind {
+              VIf(..) | VSwitch(..) | VBlock(_) => not needed_whole,
+              VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+                | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+                | VMake(..) | VGet(..) | VRegion(..) => false
+            };
+            if not is_branch { SNotSplit(value: v) } else {
+              let loose = self.loose_branch_value(&v);
+              if not loose.is_empty() {
+                let at = v.at.clone();
+                let unpacked = self.unpack_loose(self.taken_result(v, state, bound, true), &loose).as_value(&at);
+                SSplit(split: SplitLet(count: loose.len(), vectors: loose.vector_flags(), value: unpacked, rebuilt: None(), update: UFields(needed_whole: false)))
+              } else {
+                let shapes = self.cases_to_split(&v);
+                if shapes.len() == 0 or (v.chooses_between_two_cases() and matches_next) { SNotSplit(value: v) } else {
+                  let at = v.at.clone();
+                  let given = self.taken_result(v, state, bound, true).return_as_fields(&empty_vec(), &empty_vec());
+                  SSplit(split: SplitLet(count: shapes.words_needed(), vectors: shapes.case_vectors(), value: given.as_value(&at), rebuilt: None(),
+                    update: UCases(shapes: shapes, needed_whole: false)))
+                }
+              }
+            }
+          }
         }
       }
-    },
-    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-      | VCompare(..) | VBuiltin(..)
-      | VMake(..) | VGet(..) => None()
+    }
   }
 }
 
-fn split_call(self: Taking, name: string, v: Value@compiler/ir/tree, label: &string, count: i64, needed_whole: bool) -> SplitLet {
+fn split_call(self: &FieldPlan, name: &string, v: Value@compiler/ir/tree, label: &string, count: i64, needed_whole: bool) -> SplitLet {
   let shapes = self.cased.shapes_of(label);
-  let is_cased = self.cased.contains(&label);
+  let is_cased = self.cased.contains(label);
+  let rebuilt = if not needed_whole { None() } else { Some(value: if is_cased { self.rebuilt_union(name, &v.at, &shapes) } else { self.rebuilt_record(label, name, &v.at) }) };
   SplitLet(count: count, vectors: self.result_vectors(label), value: v,
-    rebuilt: if not needed_whole { None() } else { Some(value: if is_cased { self.rebuilt_union(&name, v.at, &shapes) } else { self.rebuilt_record(label, &name, v.at) }) },
-    taking: if is_cased { self.with_cases(name, shapes, needed_whole) } else { self.with_fields(name, needed_whole) })
+    rebuilt: rebuilt,
+    update: if is_cased { UCases(shapes: shapes, needed_whole: needed_whole) } else { UFields(needed_whole: needed_whole) })
 }
 
-fn split_loose(self: Taking, name: string, loose: &Vec[FieldPlace@compiler/check/checked], value: Value@compiler/ir/tree) -> SplitLet {
-  SplitLet(count: loose.len(), vectors: loose.vector_flags(), value: value, rebuilt: None(), taking: self.with_fields(name, false))
-}
-
-fn with_fields(self: Taking, name: string, needed_whole: bool) -> Taking {
+fn with_fields(self: TakingState, name: string, needed_whole: bool) -> TakingState {
   let mut updated = self;
-  updated.whole = if needed_whole { updated.whole.with_entry(name, true) } else { updated.whole.without_whole(name) };
-  updated.cased_names = updated.cased_names.without_whole(name);
+  updated.whole = if needed_whole { updated.whole.with_entry(name.clone(), true) } else { updated.whole.without_whole(&name) };
+  updated.cased_names = updated.cased_names.without_whole(&name);
   updated
 }
 
-fn with_cases(self: Taking, name: string, shapes: Vec[CaseShape], needed_whole: bool) -> Taking {
-  let mut updated = self.with_fields(name, needed_whole);
-  updated.cased_names = self.cased_names.with_entry(name, true);
-  updated.given = self.given.with_entry(name, shapes);
+fn with_cases(self: TakingState, name: string, shapes: Vec[CaseShape], needed_whole: bool) -> TakingState {
+  let mut updated = self.with_fields(name.clone(), needed_whole);
+  updated.cased_names = updated.cased_names.with_entry(name.clone(), true);
+  updated.given = updated.given.with_entry(name, shapes);
   updated
 }
 
-fn taken_value(self: Taking, v: Value@compiler/ir/tree, bound: OrderedMap@std/collections/ordered_map[string, i64]) -> Value@compiler/ir/tree {
+fn taken_value(self: &FieldPlan, v: Value@compiler/ir/tree, state: &TakingState, bound: &OrderedMap@std/collections/ordered_map[string, i64]) -> Value@compiler/ir/tree {
   match v.kind {
-    VGet(target, index, _) => match target.kind {
+    VGet(target, index, place) => match target.kind {
       AVar(name) => if bound.is_bound(&name) {
         Value@compiler/ir/tree(at: v.at,
-          kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: target.at, kind: AVar@compiler/ir/tree(name: self.origin_of(name) ++ result_field_mark ++ index.to_text())))))
-      } else { v },
-      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => v
+          kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: target.at, kind: AVar@compiler/ir/tree(name: state.origin_of(&name) ++ result_field_mark ++ index.to_text())))))
+      } else {
+        Value@compiler/ir/tree(at: v.at, kind: box(VGet@compiler/ir/tree(target: Atom@compiler/ir/tree(at: target.at, kind: AVar@compiler/ir/tree(name: name)), index: index, place: place)))
+      },
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => Value@compiler/ir/tree(at: v.at, kind: box(VGet@compiler/ir/tree(target: target, index: index, place: place)))
     },
     VIf(cond, then_term, else_term) => {
-      let t = self.taken_term(then_term, bound, false);
-      let e = self.taken_term(else_term, bound, false);
+      let t = self.taken_term(then_term, state, bound, false);
+      let e = self.taken_term(else_term, state, bound, false);
       Value@compiler/ir/tree(at: v.at, kind: box(VIf@compiler/ir/tree(cond: cond, then_term: t, else_term: e)))
     },
-    VSwitch(scrutinee, arms) => self.switch(v.at, scrutinee, &arms, bound, false).as_value(v.at),
-    VBlock(body) => Value@compiler/ir/tree(at: v.at, kind: box(VBlock@compiler/ir/tree(body: self.taken_term(body, bound, false)))),
-    VShort(op, left, right) => Value@compiler/ir/tree(at: v.at, kind: box(VShort@compiler/ir/tree(op: op, left: left, right: self.taken_term(right, bound, false)))),
-    VRegion(body, kept, _) => Value@compiler/ir/tree(at: v.at, kind: box(VRegion@compiler/ir/tree(body: self.taken_term(body, bound, false), kept: kept, loose: empty_vec()))),
+    VSwitch(scrutinee, arms) => self.switch(&v.at, scrutinee, arms, state, bound, false).as_value(&v.at),
+    VBlock(body) => Value@compiler/ir/tree(at: v.at, kind: box(VBlock@compiler/ir/tree(body: self.taken_term(body, state, bound, false)))),
+    VShort(op, left, right) => Value@compiler/ir/tree(at: v.at, kind: box(VShort@compiler/ir/tree(op: op, left: left, right: self.taken_term(right, state, bound, false)))),
+    VRegion(body, kept, _) => Value@compiler/ir/tree(at: v.at, kind: box(VRegion@compiler/ir/tree(body: self.taken_term(body, state, bound, false), kept: kept, loose: empty_vec()))),
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..)
       | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) => v
   }
 }
 
-fn taken_arms(self: Taking, arms: &Vec[IrArm@compiler/ir/tree], bound: OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> Vec[IrArm@compiler/ir/tree] {
+fn taken_arms(self: &FieldPlan, arms: Vec[IrArm@compiler/ir/tree], state: &TakingState, bound: &OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> Vec[IrArm@compiler/ir/tree] {
   let mut done: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(arms.len());
-  for arm in arms {
-    let body = self.taken_term(arm.body, bound.without_keys(&arm.bound_names()), tail_of_fields);
+  for arm in arms.into_iter() {
+    let names = arm.bound_names();
+    let body = if not names.any(|n| bound.contains(n)) { self.taken_term(arm.body, state, bound, tail_of_fields) }
+      else { self.taken_term(arm.body, state, &bound.clone().without_keys(&names), tail_of_fields) };
     done = done.push(IrArm@compiler/ir/tree(cases: arm.cases, body: body));
   }
   done
 }
 
-fn as_value(self: Term@compiler/ir/tree, at: Pos@compiler/source) -> Value@compiler/ir/tree {
-  if self.steps.is_empty() { self.result } else { Value@compiler/ir/tree(at: at, kind: box(VBlock@compiler/ir/tree(body: self))) }
+fn as_value(self: Term@compiler/ir/tree, at: &Pos@compiler/source) -> Value@compiler/ir/tree {
+  if self.steps.is_empty() { self.result } else { Value@compiler/ir/tree(at: at.clone(), kind: box(VBlock@compiler/ir/tree(body: self))) }
 }
 
-fn case_origin(self: &Taking, scrutinee: Atom@compiler/ir/tree, bound: &OrderedMap@std/collections/ordered_map[string, i64]) -> Option[string] {
+fn case_origin(self: &TakingState, scrutinee: &Atom@compiler/ir/tree, bound: &OrderedMap@std/collections/ordered_map[string, i64]) -> Option[string] {
   match scrutinee.kind {
-    AVar(name) => if bound.is_bound(&name) and self.cased_names.is_set@compiler/ir/tree(&self.origin_of(name)) { Some(value: self.origin_of(name)) }
-      else { None() },
+    AVar(name) => if bound.is_bound(&name) {
+      let origin = self.origin_of(&name);
+      if self.cased_names.is_set@compiler/ir/tree(&origin) { Some(value: origin) } else { None() }
+    } else { None() },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
   }
 }
 
-fn arms_given(self: &Vec[IrArm@compiler/ir/tree], shapes: &Vec[CaseShape]) -> Vec[IrArm@compiler/ir/tree] {
-  let possible = self.map(|arm| {
-    let mut updated = arm; updated.cases = updated.cases.filter(|c| shapes.any(|shape| shape.case_index == c.case_index)); updated
-  });
-  possible.retain(|arm| arm.cases.len() > 0)
+fn arms_given(self: Vec[IrArm@compiler/ir/tree], shapes: &Vec[CaseShape]) -> Vec[IrArm@compiler/ir/tree] {
+  let mut kept: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(self.len());
+  for arm in self.into_iter() {
+    let cases = arm.cases.retain(|c| shapes.any(|shape| shape.case_index == c.case_index));
+    if cases.len() > 0 { kept = kept.push(IrArm@compiler/ir/tree(cases: cases, body: arm.body)); }
+  }
+  kept
 }
 test arms_given_leaves_out_an_arm_no_result_can_take {
   let at = Pos@compiler/source(file: "", line: 0, col: 0);
-  let case_numbered: fn(i64) -> IrCase@compiler/ir/tree =
+  let case_numbered: fn(&i64) -> IrCase@compiler/ir/tree =
     |index| IrCase@compiler/ir/tree(case_index: index, form: NumberForm@compiler/check/checked(), binders: empty_vec(), places: empty_vec());
   let arm_for: fn(List[i64]) -> IrArm@compiler/ir/tree = |indexes| IrArm@compiler/ir/tree(cases: indexes.map(case_numbered).to_vec(),
-    body: Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: 7)))))));
+    body: Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: at.clone(), kind: AInt@compiler/ir/tree(value: 7)))))));
   let shape_numbered: fn(i64) -> CaseShape = |index| CaseShape(form: NumberForm@compiler/check/checked(), case_index: index, places: empty_vec());
   let left = [arm_for([0]), arm_for([1, 2]), arm_for([3])].to_vec().arms_given(&[shape_numbered(2), shape_numbered(3)].to_vec());
   left.map(|arm| arm.cases.map(|c| c.case_index)) == [[2].to_vec(), [3].to_vec()].to_vec()
 }
 
-fn switch(self: Taking, at: Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, arms: &Vec[IrArm@compiler/ir/tree], bound: OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool)
+fn switch(self: &FieldPlan, at: &Pos@compiler/source, scrutinee: Atom@compiler/ir/tree, arms: Vec[IrArm@compiler/ir/tree], state: &TakingState, bound: &OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool)
   -> Term@compiler/ir/tree {
-  match self.case_origin(scrutinee, &bound) {
-    Some(origin) => self.case_chain(&origin, at, &arms.arms_given(&self.given.shapes_of(&origin)), 0, bound, tail_of_fields),
-    None() => Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee,
-      arms: self.taken_arms(arms, bound, tail_of_fields)))))
+  match state.case_origin(&scrutinee, bound) {
+    Some(origin) => self.case_chain(&origin, at, arms.arms_given(&state.given.shapes_of(&origin)), state, bound, tail_of_fields),
+    None() => Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at.clone(), kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee,
+      arms: self.taken_arms(arms, state, bound, tail_of_fields)))))
   }
 }
 
-fn result_word(self: &string, at: Pos@compiler/source, slot: i64) -> Atom@compiler/ir/tree {
-  Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text()))
+fn result_word(self: &string, at: &Pos@compiler/source, slot: i64) -> Atom@compiler/ir/tree {
+  Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text()))
 }
 
 record CaseTest { steps: Vec[Step@compiler/ir/tree], cond: Atom@compiler/ir/tree }
 
-fn arm_test_of(self: &Taking, origin: &string, at: Pos@compiler/source, cases: &Vec[IrCase@compiler/ir/tree], from: i64) -> CaseTest {
+fn arm_test_of(self: &FieldPlan, origin: &string, at: &Pos@compiler/source, cases: &Vec[IrCase@compiler/ir/tree], from: i64) -> CaseTest {
   let own = self.case_test_of(origin, at, cases.at(from).case_index);
   if from + 1 == cases.len() { own } else {
     let rest = self.arm_test_of(origin, at, cases, from + 1);
     let either = case_test_mark ++ fresh_field_id().to_text();
-    CaseTest(steps: own.steps.push(StLet@compiler/ir/tree(name: either, made: true, value: Value@compiler/ir/tree(at: at,
+    CaseTest(steps: own.steps.push(StLet@compiler/ir/tree(name: either.clone(), made: true, value: Value@compiler/ir/tree(at: at.clone(),
       kind: box(VShort@compiler/ir/tree(op: ArithOr@compiler/check/checked(), left: own.cond,
-        right: Term@compiler/ir/tree(steps: rest.steps, result: Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: rest.cond))))))))),
-      cond: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: either)))
+        right: Term@compiler/ir/tree(steps: rest.steps, result: Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: rest.cond))))))))),
+      cond: Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: either)))
   }
 }
 
-fn case_test_of(self: &Taking, origin: &string, at: Pos@compiler/source, case_index: i64) -> CaseTest {
+fn case_test_of(self: &FieldPlan, origin: &string, at: &Pos@compiler/source, case_index: i64) -> CaseTest {
   let name = case_test_mark ++ fresh_field_id().to_text();
-  let compared = Value@compiler/ir/tree(at: at, kind: box(VCompare@compiler/ir/tree(op: CmpEq@compiler/check/checked(),
-    compared: t_i64@compiler/source(), left: origin.result_word(at, 0), right: Atom@compiler/ir/tree(at: at, kind: AInt@compiler/ir/tree(value: case_index)))));
-  CaseTest(steps: [StLet@compiler/ir/tree(name: name, made: true, value: compared)].to_vec(), cond: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name)))
+  let compared = Value@compiler/ir/tree(at: at.clone(), kind: box(VCompare@compiler/ir/tree(op: CmpEq@compiler/check/checked(),
+    compared: t_i64@compiler/source(), left: origin.result_word(at, 0), right: Atom@compiler/ir/tree(at: at.clone(), kind: AInt@compiler/ir/tree(value: case_index)))));
+  CaseTest(steps: [StLet@compiler/ir/tree(name: name.clone(), made: true, value: compared)].to_vec(), cond: Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: name)))
 }
 
-fn case_words(self: &string, at: Pos@compiler/source, from: i64, places: &Vec[FieldPlace@compiler/check/checked]) -> Vec[PlacedAtom@compiler/ir/tree] {
+fn case_words(self: &string, at: &Pos@compiler/source, from: i64, places: &Vec[FieldPlace@compiler/check/checked]) -> Vec[PlacedAtom@compiler/ir/tree] {
   let mut words: Vec[PlacedAtom@compiler/ir/tree] = empty_vec();
   let mut slot = from;
   for place in places {
@@ -367,19 +503,19 @@ fn case_words(self: &string, at: Pos@compiler/source, from: i64, places: &Vec[Fi
   words
 }
 
-fn rebuilt_union(self: &Taking, origin: &string, at: Pos@compiler/source, shapes: &Vec[CaseShape]) -> Value@compiler/ir/tree {
-  match &shapes {
+fn rebuilt_union(self: &FieldPlan, origin: &string, at: &Pos@compiler/source, shapes: &[CaseShape]) -> Value@compiler/ir/tree {
+  match shapes {
     [] => panic("a union result has no case to rebuild"),
     [head, ..tail] => {
-      let made = Value@compiler/ir/tree(at: at, kind: box(VMake@compiler/ir/tree(form: head.form, case_index: head.case_index,
+      let made = Value@compiler/ir/tree(at: at.clone(), kind: box(VMake@compiler/ir/tree(form: head.form.clone(), case_index: head.case_index,
         fields: origin.case_words(at, 0, &head.places))));
       match tail {
         [] => made,
         [_, ..] => {
           let test = self.case_test_of(origin, at, head.case_index);
-          let rest = self.rebuilt_union(origin, at, &tail.to_vec());
-          Value@compiler/ir/tree(at: at, kind: box(VBlock@compiler/ir/tree(body: Term@compiler/ir/tree(steps: test.steps,
-            result: Value@compiler/ir/tree(at: at, kind: box(VIf@compiler/ir/tree(cond: test.cond, then_term: Term@compiler/ir/tree(steps: empty_vec(), result: made),
+          let rest = self.rebuilt_union(origin, at, tail);
+          Value@compiler/ir/tree(at: at.clone(), kind: box(VBlock@compiler/ir/tree(body: Term@compiler/ir/tree(steps: test.steps,
+            result: Value@compiler/ir/tree(at: at.clone(), kind: box(VIf@compiler/ir/tree(cond: test.cond, then_term: Term@compiler/ir/tree(steps: empty_vec(), result: made),
               else_term: Term@compiler/ir/tree(steps: empty_vec(), result: rest))))))))
         }
       }
@@ -387,111 +523,149 @@ fn rebuilt_union(self: &Taking, origin: &string, at: Pos@compiler/source, shapes
   }
 }
 
-fn binder_word(self: &string, at: Pos@compiler/source, c: &IrCase@compiler/ir/tree, name: &string) -> Atom@compiler/ir/tree {
-  self.result_word(at, union_tag_words@compiler/check/checked + c.binders.index_of(&name).unwrap())
+fn binder_word(self: &string, at: &Pos@compiler/source, c: &IrCase@compiler/ir/tree, name: &string) -> Atom@compiler/ir/tree {
+  self.result_word(at, union_tag_words@compiler/check/checked + c.binders.index_of(name).unwrap())
 }
 
 fn same_word_from(self: &Vec[IrCase@compiler/ir/tree], from: i64, name: &string) -> bool {
-  let position = self.at(from).binders.index_of(&name);
+  let position = self.at(from).binders.index_of(name);
   let mut same = true;
   for i in from + 1..self.len() {
-    if self.at(i).binders.index_of(&name) != position { same = false; break; }
+    if self.at(i).binders.index_of(name) != position { same = false; break; }
   }
   same
 }
 
-fn binder_value(self: &Taking, origin: &string, at: Pos@compiler/source, cases: &Vec[IrCase@compiler/ir/tree], from: i64, name: &string) -> Value@compiler/ir/tree {
-  let word = Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: origin.binder_word(at, &cases.at(from), name))));
+fn binder_value(self: &FieldPlan, origin: &string, at: &Pos@compiler/source, cases: &Vec[IrCase@compiler/ir/tree], from: i64, name: &string) -> Value@compiler/ir/tree {
+  let word = Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: origin.binder_word(at, &cases.at(from), name))));
   if cases.same_word_from(from, name) { word } else {
     let test = self.case_test_of(origin, at, cases.at(from).case_index);
     let rest = self.binder_value(origin, at, cases, from + 1, name);
-    Value@compiler/ir/tree(at: at, kind: box(VBlock@compiler/ir/tree(body: Term@compiler/ir/tree(steps: test.steps,
-      result: Value@compiler/ir/tree(at: at, kind: box(VIf@compiler/ir/tree(cond: test.cond, then_term: Term@compiler/ir/tree(steps: empty_vec(), result: word),
+    Value@compiler/ir/tree(at: at.clone(), kind: box(VBlock@compiler/ir/tree(body: Term@compiler/ir/tree(steps: test.steps,
+      result: Value@compiler/ir/tree(at: at.clone(), kind: box(VIf@compiler/ir/tree(cond: test.cond, then_term: Term@compiler/ir/tree(steps: empty_vec(), result: word),
         else_term: Term@compiler/ir/tree(steps: empty_vec(), result: rest))))))))
   }
 }
 
-fn binder_steps(self: &Taking, origin: &string, at: Pos@compiler/source, cases: &Vec[IrCase@compiler/ir/tree], names: &Vec[string]) -> Vec[Step@compiler/ir/tree] {
+fn binder_steps(self: &FieldPlan, origin: &string, at: &Pos@compiler/source, cases: &Vec[IrCase@compiler/ir/tree], names: &Vec[string]) -> Vec[Step@compiler/ir/tree] {
   let mut steps: Vec[Step@compiler/ir/tree] = empty_vec();
-  for name in names { steps = steps.push(StLet@compiler/ir/tree(name: name, made: false, value: self.binder_value(origin, at, cases, 0, &name))); }
+  for name in names { steps = steps.push(StLet@compiler/ir/tree(name: name.clone(), made: false, value: self.binder_value(origin, at, cases, 0, &name))); }
   steps
 }
 
-fn case_chain(self: Taking, origin: &string, at: Pos@compiler/source, arms: &Vec[IrArm@compiler/ir/tree], from: i64,
-  bound: OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> Term@compiler/ir/tree {
-  let arm = arms.at(from);
-  let names = arm.bound_names();
-  let binds = self.binder_steps(origin, at, &arm.cases, &names);
-  let b = self.taken_term(arm.body, bound.without_keys(&names), tail_of_fields);
-  let body = Term@compiler/ir/tree(steps: binds ++ b.steps, result: b.result);
-  if from + 1 == arms.len() { body } else {
-    let test = self.arm_test_of(origin, at, &arm.cases, 0);
-    let rest = self.case_chain(origin, at, arms, from + 1, bound, tail_of_fields);
-    Term@compiler/ir/tree(steps: test.steps,
-      result: Value@compiler/ir/tree(at: at, kind: box(VIf@compiler/ir/tree(cond: test.cond, then_term: body, else_term: rest))))
+fn case_chain(self: &FieldPlan, origin: &string, at: &Pos@compiler/source, arms: Vec[IrArm@compiler/ir/tree],
+  state: &TakingState, bound: &OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> Term@compiler/ir/tree {
+  let total = arms.len();
+  let mut tests: Vec[(CaseTest, Term@compiler/ir/tree)] = vec_with_capacity(if total > 0 { total - 1 } else { 0 });
+  let mut last: Option[Term@compiler/ir/tree] = None();
+  let mut idx = 0;
+  for arm in arms.into_iter() {
+    let names = arm.bound_names();
+    let binds = self.binder_steps(origin, at, &arm.cases, &names);
+    let b = if not names.any(|n| bound.contains(n)) { self.taken_term(arm.body, state, bound, tail_of_fields) }
+      else { self.taken_term(arm.body, state, &bound.clone().without_keys(&names), tail_of_fields) };
+    let body = Term@compiler/ir/tree(steps: binds ++ b.steps, result: b.result);
+    if idx + 1 == total {
+      last = Some(value: body);
+    } else {
+      let test = self.arm_test_of(origin, at, &arm.cases, 0);
+      tests = tests.push((test, body));
+    }
+    idx = idx + 1;
   }
+  let mut result = last.unwrap();
+  for (test, body) in tests.reverse().into_iter() {
+    result = Term@compiler/ir/tree(steps: test.steps,
+      result: Value@compiler/ir/tree(at: at.clone(), kind: box(VIf@compiler/ir/tree(cond: test.cond, then_term: body, else_term: result))));
+  }
+  result
 }
 
-fn taken_result(self: Taking, v: Value@compiler/ir/tree, bound: OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> Term@compiler/ir/tree {
-  match v.kind {
-    VCall(callee, type_args, _) => match self.counts.value_of(&callee.call_label@compiler/ir/tree(&type_args)) {
-      Some(count) => if tail_of_fields { Term@compiler/ir/tree(steps: empty_vec(), result: v) }
-        else if self.cased.contains(&callee.call_label@compiler/ir/tree(&type_args)) {
-          let name = rebuilt_mark ++ fresh_field_id().to_text();
-          let rebuilt = self.rebuilt_union(&name, v.at, &self.cased.shapes_of(&callee.call_label@compiler/ir/tree(&type_args)));
-          Term@compiler/ir/tree(steps: [StFields@compiler/ir/tree(names: name.result_names(0, count),
-            vectors: self.result_vectors(&callee.call_label@compiler/ir/tree(&type_args)), value: v)].to_vec(), result: rebuilt)
-        } else {
-          let name = rebuilt_mark ++ fresh_field_id().to_text();
-          Term@compiler/ir/tree(steps: [StFields@compiler/ir/tree(names: name.result_names(0, count),
-            vectors: self.result_vectors(&callee.call_label@compiler/ir/tree(&type_args)), value: v)].to_vec(),
-            result: self.rebuilt_record(&callee.call_label@compiler/ir/tree(&type_args), &name, v.at))
-        },
-      None() => Term@compiler/ir/tree(steps: empty_vec(), result: v)
-    },
-    VCallIndirect(_, _, _, given) => if given.is_empty() or tail_of_fields { self.taken_plain_result(v, bound) } else {
-      let name = rebuilt_mark ++ fresh_field_id().to_text();
-      Term@compiler/ir/tree(steps: [StFields@compiler/ir/tree(names: name.result_names(0, given.len()), vectors: given.vector_flags(), value: v)].to_vec(), result: name.rebuilt_from(v.at, &given))
-    },
-    VIf(cond, then_term, else_term) => {
-      let t = self.taken_term(then_term, bound, tail_of_fields);
-      let e = self.taken_term(else_term, bound, tail_of_fields);
-      Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: v.at, kind: box(VIf@compiler/ir/tree(cond: cond, then_term: t, else_term: e))))
-    },
-    VSwitch(scrutinee, arms) => self.switch(v.at, scrutinee, &arms, bound, tail_of_fields),
-    VBlock(body) => Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: v.at, kind: box(VBlock@compiler/ir/tree(body: self.taken_term(body, bound, tail_of_fields))))),
-    VRegion(body, kept, loose) => if tail_of_fields and not loose.is_empty() {
-      let b = self.taken_term(body, bound, true);
-      let u = self.unpack_loose(b, &loose);
-      Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: v.at, kind: box(VRegion@compiler/ir/tree(body: u, kept: kept, loose: loose))))
-    } else {
-      self.taken_plain_result(Value@compiler/ir/tree(at: v.at, kind: box(VRegion@compiler/ir/tree(body: body, kept: kept, loose: empty_vec()))), bound)
+fn taken_result(self: &FieldPlan, v: Value@compiler/ir/tree, state: &TakingState, bound: &OrderedMap@std/collections/ordered_map[string, i64], tail_of_fields: bool) -> Term@compiler/ir/tree {
+  let call_info: Option[(string, i64)] = match &v.kind {
+    VCall(callee, type_args, _) => {
+      let label = callee.call_label@compiler/ir/tree(&type_args);
+      match self.counts.value_of(&label).copied() {
+        Some(count) => Some(value: (label, count)),
+        None() => None()
+      }
     },
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-      | VCompare(..) | VBuiltin(..)
-      | VMake(..) | VGet(..) => self.taken_plain_result(v, bound)
+      | VCompare(..) | VIf(..) | VCallIndirect(..) | VBuiltin(..)
+      | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  };
+  match call_info {
+    Some((label, count)) => if tail_of_fields { Term@compiler/ir/tree(steps: empty_vec(), result: v) }
+      else if self.cased.contains(&label) {
+        let name = rebuilt_mark ++ fresh_field_id().to_text();
+        let rebuilt = self.rebuilt_union(&name, &v.at, &self.cased.shapes_of(&label));
+        Term@compiler/ir/tree(steps: [StFields@compiler/ir/tree(names: name.result_names(0, count),
+          vectors: self.result_vectors(&label), value: v)].to_vec(), result: rebuilt)
+      } else {
+        let name = rebuilt_mark ++ fresh_field_id().to_text();
+        let rebuilt = self.rebuilt_record(&label, &name, &v.at);
+        Term@compiler/ir/tree(steps: [StFields@compiler/ir/tree(names: name.result_names(0, count),
+          vectors: self.result_vectors(&label), value: v)].to_vec(),
+          result: rebuilt)
+      },
+    None() => {
+      let indirect_given: Option[Vec[FieldPlace@compiler/check/checked]] = match &v.kind {
+        VCallIndirect(_, _, _, given) => if given.is_empty() or tail_of_fields { None() } else { Some(value: given.clone()) },
+        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+          | VCompare(..) | VIf(..) | VCall(..) | VBuiltin(..)
+          | VMake(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+      };
+      match indirect_given {
+        Some(given) => {
+          let name = rebuilt_mark ++ fresh_field_id().to_text();
+          let rebuilt = name.rebuilt_from(&v.at, &given);
+          Term@compiler/ir/tree(steps: [StFields@compiler/ir/tree(names: name.result_names(0, given.len()), vectors: given.vector_flags(), value: v)].to_vec(), result: rebuilt)
+        },
+        None() => match v.kind {
+          VIf(cond, then_term, else_term) => {
+            let t = self.taken_term(then_term, state, bound, tail_of_fields);
+            let e = self.taken_term(else_term, state, bound, tail_of_fields);
+            Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: v.at, kind: box(VIf@compiler/ir/tree(cond: cond, then_term: t, else_term: e))))
+          },
+          VSwitch(scrutinee, arms) => self.switch(&v.at, scrutinee, arms, state, bound, tail_of_fields),
+          VBlock(body) => Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: v.at, kind: box(VBlock@compiler/ir/tree(body: self.taken_term(body, state, bound, tail_of_fields))))),
+          VRegion(body, kept, loose) => if tail_of_fields and not loose.is_empty() {
+            let b = self.taken_term(body, state, bound, true);
+            let u = self.unpack_loose(b, &loose);
+            Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: v.at, kind: box(VRegion@compiler/ir/tree(body: u, kept: kept, loose: loose))))
+          } else {
+            self.taken_plain_result(Value@compiler/ir/tree(at: v.at, kind: box(VRegion@compiler/ir/tree(body: body, kept: kept, loose: empty_vec()))), state, bound)
+          },
+          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+            | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
+            | VMake(..) | VGet(..) => self.taken_plain_result(v, state, bound)
+        }
+      }
+    }
   }
 }
 
-fn unpack_loose_arms(self: &Taking, arms: &Vec[IrArm@compiler/ir/tree], loose: &Vec[FieldPlace@compiler/check/checked]) -> Vec[IrArm@compiler/ir/tree] {
+fn unpack_loose_arms(self: &FieldPlan, arms: Vec[IrArm@compiler/ir/tree], loose: &Vec[FieldPlace@compiler/check/checked]) -> Vec[IrArm@compiler/ir/tree] {
   let mut done: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(arms.len());
-  for arm in arms { done = done.push(IrArm@compiler/ir/tree(cases: arm.cases, body: self.unpack_loose(arm.body, loose))); }
+  for arm in arms.into_iter() { done = done.push(IrArm@compiler/ir/tree(cases: arm.cases, body: self.unpack_loose(arm.body, loose))); }
   done
 }
 
-fn unpack_loose_ptr(self: &Taking, t: Term@compiler/ir/tree, loose: &Vec[FieldPlace@compiler/check/checked]) -> Term@compiler/ir/tree {
+fn unpack_loose_ptr(self: &FieldPlan, steps: Vec[Step@compiler/ir/tree], result: Value@compiler/ir/tree, loose: &Vec[FieldPlace@compiler/check/checked]) -> Term@compiler/ir/tree {
   let ptr = rebuilt_mark ++ fresh_field_id().to_text();
-  let at = t.result.at;
+  let at = result.at.clone();
+  let reads = ptr.field_reads(&at, 0, loose);
+  let fields = ptr.read_fields(&at, 0, loose);
   Term@compiler/ir/tree(
-    steps: t.steps.push(StLet@compiler/ir/tree(name: ptr, made: false, value: t.result)) ++ ptr.field_reads(at, 0, loose),
-    result: Value@compiler/ir/tree(at: at, kind: box(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0, fields: ptr.read_fields(at, 0, loose)))))
+    steps: steps.push(StLet@compiler/ir/tree(name: ptr, made: false, value: result)) ++ reads,
+    result: Value@compiler/ir/tree(at: at, kind: box(VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0, fields: fields))))
 }
 
 fn place_var_names(self: &Vec[PlacedAtom@compiler/ir/tree]) -> Vec[string] {
   let mut names: Vec[string] = empty_vec();
   for field in self {
     match field.value.kind {
-      AVar(name) => { names = names.push(name); },
+      AVar(name) => { names = names.push(name.clone()); },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => {}
     }
   }
@@ -499,7 +673,7 @@ fn place_var_names(self: &Vec[PlacedAtom@compiler/ir/tree]) -> Vec[string] {
 }
 
 fn reads_name(self: &Step@compiler/ir/tree, target: &string) -> bool {
-  self.names_read_in(&empty_ordered_map@std/collections/ordered_map()).contains(&target)
+  self.names_read_in(empty_ordered_map@std/collections/ordered_map()).contains(target)
 }
 
 fn disturbs_after(self: &Vec[Step@compiler/ir/tree], start: i64, target: &string, held: &[string]) -> bool {
@@ -526,7 +700,7 @@ fn bound_make(self: &Vec[Step@compiler/ir/tree], target: &string) -> Option[Boun
       VMake(form, _, fields) =>
         if not form.is_case() and fields.len() > 0 and can_return(&fields.map(|f| f.place))
           and fields.every_slot(0) and not self.disturbs_after(index + 1, target, &fields.place_var_names()) {
-          Some(value: BoundMake(index: index, made: bound))
+          Some(value: BoundMake(index: index, made: bound.clone()))
         } else { None() },
       VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
         | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
@@ -538,69 +712,93 @@ fn bound_make(self: &Vec[Step@compiler/ir/tree], target: &string) -> Option[Boun
 }
 test bound_make_gives_the_last_record_unless_it_is_read_or_a_field_changes {
   let at = Pos@compiler/source(file: "", line: 0, col: 0);
-  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name));
-  let bind: fn(string, ValueKind@compiler/ir/tree) -> Step@compiler/ir/tree = |name, kind| StLet@compiler/ir/tree(name: name, made: false, value: Value@compiler/ir/tree(at: at, kind: box(kind)));
+  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: name));
+  let bind: fn(string, ValueKind@compiler/ir/tree) -> Step@compiler/ir/tree = |name, kind| StLet@compiler/ir/tree(name: name, made: false, value: Value@compiler/ir/tree(at: at.clone(), kind: box(kind)));
   let copy: fn(string, string) -> Step@compiler/ir/tree = |name, source| bind(name, VAtom@compiler/ir/tree(a: named(source)));
   let made = bind("r", VMake@compiler/ir/tree(form: RecordForm@compiler/check/checked(), case_index: 0,
     fields: [PlacedAtom@compiler/ir/tree(slot: 0, place: word_place@compiler/check/checked(0), value: named("x"))].to_vec()));
   let index_in: fn(Option[BoundMake]) -> i64 = |found| match found { Some(b) => b.index, None() => -1 };
-  index_in([copy("r", "y"), made, copy("z", "y")].to_vec().bound_make("r")) == 1
-    and index_in([made, copy("z", "r")].to_vec().bound_make("r")) == -1
-    and index_in([made, copy("x", "y")].to_vec().bound_make("r")) == -1
+  index_in([copy("r", "y"), made.clone(), copy("z", "y")].to_vec().bound_make("r")) == 1
+    and index_in([made.clone(), copy("z", "r")].to_vec().bound_make("r")) == -1
+    and index_in([made.clone(), copy("x", "y")].to_vec().bound_make("r")) == -1
     and index_in([made, copy("r", "y")].to_vec().bound_make("r")) == -1
 }
 
-fn without_step(self: &Vec[Step@compiler/ir/tree], index: i64) -> Vec[Step@compiler/ir/tree] { self.slice(0, index) ++ self.slice(index + 1, self.len()) }
+fn without_step(self: Vec[Step@compiler/ir/tree], index: i64) -> Vec[Step@compiler/ir/tree] {
+  let mut out: Vec[Step@compiler/ir/tree] = vec_with_capacity(if self.len() > 0 { self.len() - 1 } else { 0 });
+  let mut i = 0;
+  for step in self.into_iter() {
+    if i != index { out = out.push(step); }
+    i = i + 1;
+  }
+  out
+}
 
-fn unpack_loose(self: &Taking, t: Term@compiler/ir/tree, loose: &Vec[FieldPlace@compiler/check/checked]) -> Term@compiler/ir/tree {
-  match t.result.kind {
+fn unpack_loose(self: &FieldPlan, t: Term@compiler/ir/tree, loose: &Vec[FieldPlace@compiler/check/checked]) -> Term@compiler/ir/tree {
+  let steps = t.steps;
+  let result = t.result;
+  match result.kind {
     VIf(cond, then_term, else_term) => {
       let th = self.unpack_loose(then_term, loose);
       let el = self.unpack_loose(else_term, loose);
-      Term@compiler/ir/tree(steps: t.steps, result: Value@compiler/ir/tree(at: t.result.at, kind: box(VIf@compiler/ir/tree(cond: cond, then_term: th, else_term: el))))
+      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at, kind: box(VIf@compiler/ir/tree(cond: cond, then_term: th, else_term: el))))
     },
     VSwitch(scrutinee, arms) =>
-      Term@compiler/ir/tree(steps: t.steps, result: Value@compiler/ir/tree(at: t.result.at,
-        kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: self.unpack_loose_arms(&arms, loose))))),
+      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at,
+        kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: self.unpack_loose_arms(arms, loose))))),
     VBlock(body) =>
-      Term@compiler/ir/tree(steps: t.steps, result: Value@compiler/ir/tree(at: t.result.at, kind: box(VBlock@compiler/ir/tree(body: self.unpack_loose(body, loose))))),
+      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at, kind: box(VBlock@compiler/ir/tree(body: self.unpack_loose(body, loose))))),
     VRegion(body, kept, inner_loose) => if not inner_loose.is_empty() {
-      Term@compiler/ir/tree(steps: t.steps, result: Value@compiler/ir/tree(at: t.result.at,
+      Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at,
         kind: box(VRegion@compiler/ir/tree(body: self.unpack_loose(body, &inner_loose), kept: kept, loose: inner_loose))))
-    } else { self.unpack_loose_ptr(t, loose) },
-    VMake(form, _, fields) =>
-      if not form.is_case() and fields.len() == loose.len() { t } else { self.unpack_loose_ptr(t, loose) },
-    VCall(callee, type_args, _) => {
+    } else { self.unpack_loose_ptr(steps, Value@compiler/ir/tree(at: result.at, kind: box(VRegion@compiler/ir/tree(body: body, kept: kept, loose: inner_loose))), loose) },
+    VMake(form, case_index, fields) =>
+      if not form.is_case() and fields.len() == loose.len() {
+        Term@compiler/ir/tree(steps: steps, result: Value@compiler/ir/tree(at: result.at, kind: box(VMake@compiler/ir/tree(form: form, case_index: case_index, fields: fields))))
+      } else {
+        self.unpack_loose_ptr(steps, Value@compiler/ir/tree(at: result.at, kind: box(VMake@compiler/ir/tree(form: form, case_index: case_index, fields: fields))), loose)
+      },
+    VCall(callee, type_args, args) => {
       let label = callee.call_label@compiler/ir/tree(&type_args);
-      if self.counts.contains(&label) and not self.cased.contains(&label) { t } else { self.unpack_loose_ptr(t, loose) }
+      let v = Value@compiler/ir/tree(at: result.at, kind: box(VCall@compiler/ir/tree(name: callee, type_args: type_args, args: args)));
+      if self.counts.contains(&label) and not self.cased.contains(&label) { Term@compiler/ir/tree(steps: steps, result: v) }
+      else { self.unpack_loose_ptr(steps, v, loose) }
     },
     VAtom(a) => match a.kind {
-      AVar(name) => match t.steps.bound_make(&name) {
-        Some(found) => match found.made.kind {
-          VMake(_, _, fields) => if fields.len() == loose.len() {
-            Term@compiler/ir/tree(steps: t.steps.without_step(found.index), result: found.made)
-          } else { self.unpack_loose_ptr(t, loose) },
-          VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-            | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
-            | VBuiltin(..) | VBlock(_) | VGet(..) | VRegion(..)
-            | VSwitch(..) => self.unpack_loose_ptr(t, loose)
+      AVar(name) => match steps.bound_make(&name) {
+        Some(found) => {
+          let matches_len = match &found.made.kind {
+            VMake(_, _, fields) => fields.len() == loose.len(),
+            VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
+              | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+              | VBuiltin(..) | VBlock(_) | VGet(..) | VRegion(..)
+              | VSwitch(..) => false
+          };
+          if matches_len {
+            Term@compiler/ir/tree(steps: steps.without_step(found.index), result: found.made)
+          } else {
+            self.unpack_loose_ptr(steps, Value@compiler/ir/tree(at: result.at, kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: a.at, kind: AVar@compiler/ir/tree(name: name))))), loose)
+          }
         },
-        None() => self.unpack_loose_ptr(t, loose)
+        None() => self.unpack_loose_ptr(steps, Value@compiler/ir/tree(at: result.at, kind: box(VAtom@compiler/ir/tree(a: Atom@compiler/ir/tree(at: a.at, kind: AVar@compiler/ir/tree(name: name))))), loose)
       },
-      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self.unpack_loose_ptr(t, loose)
+      AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self.unpack_loose_ptr(steps, Value@compiler/ir/tree(at: result.at, kind: box(VAtom@compiler/ir/tree(a: a))), loose)
     },
-    VCallIndirect(_, _, _, given) => if given.len() == loose.len() { t } else { self.unpack_loose_ptr(t, loose) },
+    VCallIndirect(callee, args, ret_ymm, given) => {
+      let matches_len = given.len() == loose.len();
+      let v = Value@compiler/ir/tree(at: result.at, kind: box(VCallIndirect@compiler/ir/tree(callee: callee, args: args, ret_ymm: ret_ymm, given: given)));
+      if matches_len { Term@compiler/ir/tree(steps: steps, result: v) } else { self.unpack_loose_ptr(steps, v, loose) }
+    },
     VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
-      | VCompare(..) | VBuiltin(..)
-      | VGet(..) => self.unpack_loose_ptr(t, loose)
+      | VCompare(..) | VBuiltin(..) | VGet(..) => self.unpack_loose_ptr(steps, result, loose)
   }
 }
 
-fn loose_branch_term(self: &Taking, t: Term@compiler/ir/tree) -> Vec[FieldPlace@compiler/check/checked] {
+fn loose_branch_term(self: &FieldPlan, t: &Term@compiler/ir/tree) -> Vec[FieldPlace@compiler/check/checked] {
   match t.result.kind {
     VAtom(a) => match a.kind {
       AVar(name) => match t.steps.bound_make(&name) {
-        Some(found) => self.loose_branch_value(found.made),
+        Some(found) => self.loose_branch_value(&found.made),
         None() => empty_vec()
       },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => empty_vec()
@@ -608,37 +806,37 @@ fn loose_branch_term(self: &Taking, t: Term@compiler/ir/tree) -> Vec[FieldPlace@
     VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
       | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
       | VBuiltin(..) | VMake(..) | VBlock(_) | VGet(..)
-      | VRegion(..) | VSwitch(..) => self.loose_branch_value(t.result)
+      | VRegion(..) | VSwitch(..) => self.loose_branch_value(&t.result)
   }
 }
 
-fn loose_branch_arms(self: &Taking, arms: &Vec[IrArm@compiler/ir/tree]) -> Vec[FieldPlace@compiler/check/checked] {
+fn loose_branch_arms(self: &FieldPlan, arms: &Vec[IrArm@compiler/ir/tree]) -> Vec[FieldPlace@compiler/check/checked] {
   let mut places: Vec[FieldPlace@compiler/check/checked] = empty_vec();
   for arm in arms {
-    places = self.loose_branch_term(arm.body);
+    places = self.loose_branch_term(&arm.body);
     if not places.is_empty() { break; }
   }
   places
 }
 
-fn loose_branch_value(self: &Taking, v: Value@compiler/ir/tree) -> Vec[FieldPlace@compiler/check/checked] {
+fn loose_branch_value(self: &FieldPlan, v: &Value@compiler/ir/tree) -> Vec[FieldPlace@compiler/check/checked] {
   match v.kind {
-    VRegion(_, _, loose) => loose,
-    VCallIndirect(_, _, _, given) => given,
+    VRegion(_, _, loose) => loose.clone(),
+    VCallIndirect(_, _, _, given) => given.clone(),
     VCall(callee, type_args, _) => {
       let label = callee.call_label@compiler/ir/tree(&type_args);
       if self.cased.contains(&label) { empty_vec() } else { self.places_of(&label) }
     },
     VIf(_, then_term, else_term) => {
-      let t = self.loose_branch_term(then_term);
-      if not t.is_empty() { t } else { self.loose_branch_term(else_term) }
+      let t = self.loose_branch_term(&then_term);
+      if not t.is_empty() { t } else { self.loose_branch_term(&else_term) }
     },
     VSwitch(_, arms) => self.loose_branch_arms(&arms),
-    VBlock(body) => self.loose_branch_term(body),
+    VBlock(body) => self.loose_branch_term(&body),
     VMake(form, _, fields) =>
       if not form.is_case() and fields.len() > 0 and can_return(&fields.map(|f| f.place))
         and fields.every_slot(0) {
-        fields.sort_by(|f| f.slot).map(|f| f.place)
+        fields.map(|f| SlotPlace(slot: f.slot, place: f.place)).sort_by(|p| p.slot).map(|p| p.place)
       } else { empty_vec() },
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
       | VCompare(..) | VBuiltin(..)
@@ -646,12 +844,12 @@ fn loose_branch_value(self: &Taking, v: Value@compiler/ir/tree) -> Vec[FieldPlac
   }
 }
 
-fn taken_plain_result(self: Taking, v: Value@compiler/ir/tree, bound: OrderedMap@std/collections/ordered_map[string, i64]) -> Term@compiler/ir/tree {
-  Term@compiler/ir/tree(steps: empty_vec(), result: self.taken_value(v, bound))
+fn taken_plain_result(self: &FieldPlan, v: Value@compiler/ir/tree, state: &TakingState, bound: &OrderedMap@std/collections/ordered_map[string, i64]) -> Term@compiler/ir/tree {
+  Term@compiler/ir/tree(steps: empty_vec(), result: self.taken_value(v, state, bound))
 }
 
 trait HasLoose {
-  fn has_loose(self) -> bool {
+  fn has_loose(&self) -> bool {
     $(fold_fields[Value@compiler/ir/tree](code { self }, code { false }, fn[F: HasLoose]|seen, part| code { $seen or $part.has_loose() }))
   }
 }
@@ -686,7 +884,7 @@ fn has_loose_make_term(self: &Term@compiler/ir/tree) -> bool {
 }
 
 impl HasLoose for Step@compiler/ir/tree {
-  fn has_loose(self: Step@compiler/ir/tree) -> bool {
+  fn has_loose(self: &Step@compiler/ir/tree) -> bool {
     match self {
       StLet(_, _, v) => match v.kind {
         VIf(_, t, e) => t.has_loose_make_term() or e.has_loose_make_term() or v.makes_a_case() or v.has_loose(),
@@ -703,7 +901,7 @@ impl HasLoose for Step@compiler/ir/tree {
 }
 
 impl HasLoose for Value@compiler/ir/tree {
-  fn has_loose(self: Value@compiler/ir/tree) -> bool {
+  fn has_loose(self: &Value@compiler/ir/tree) -> bool {
     match self.kind {
       VRegion(b, _, loose) => not loose.is_empty() or b.has_loose(),
       others => self.kind.has_loose()
@@ -720,25 +918,30 @@ fn gives_words(self: &Value@compiler/ir/tree) -> bool {
 
 const first_word_id: i64 = 1 << 20
 
-pub fn ending_in_words(self: &Vec[IrFunc@compiler/ir/tree], in_words: OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[IrFunc@compiler/ir/tree] {
-  let counts = in_words.entries().fold(empty_ordered_map@std/collections/ordered_map(), |counts, called| counts.with_entry(called.key, 0));
-  let calling = Taking(counts: counts, origins: empty_ordered_map@std/collections/ordered_map(),
-    whole: empty_ordered_map@std/collections/ordered_map(), cased: empty_ordered_map@std/collections/ordered_map(), cased_names: empty_ordered_map@std/collections/ordered_map(),
-    places: empty_ordered_map@std/collections/ordered_map(), given: empty_ordered_map@std/collections/ordered_map());
-  self.map(|f| if not in_words.contains(&f.name) { f } else {
-    let mut updated = f;
+pub fn ending_in_words(self: &Vec[IrFunc@compiler/ir/tree], in_words: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[IrFunc@compiler/ir/tree] {
+  let counts = in_words.entries().fold(empty_ordered_map@std/collections/ordered_map(), |counts, called| counts.with_entry(called.key.clone(), 0));
+  let calling = FieldPlan(counts: counts, forced: empty_ordered_map@std/collections/ordered_map(),
+    cased: empty_ordered_map@std/collections/ordered_map(), places: empty_ordered_map@std/collections/ordered_map());
+  self.map(|f| if not in_words.contains(&f.name) { f.clone() } else {
+    let mut updated = f.clone();
     updated.body = with mut fields_next = first_word_id { calling.unpack_loose(updated.body, &updated.ret_places) };
     updated
   })
 }
 
-pub fn fields_taken_funcs(self: &Vec[IrFunc@compiler/ir/tree], plan: FieldPlan) -> Vec[IrFunc@compiler/ir/tree] {
-  let start = Taking(counts: plan.counts, origins: empty_ordered_map@std/collections/ordered_map(),
-    whole: empty_ordered_map@std/collections/ordered_map(), cased: plan.cased, cased_names: empty_ordered_map@std/collections/ordered_map(),
-    places: plan.places, given: empty_ordered_map@std/collections/ordered_map());
-  self.map(|f| if not f.body.calls_any_of(&plan.counts) and not f.body.has_loose() and not f.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.gives_words()) { f } else {
-    let mut updated = f;
-    updated.body = with mut fields_next = 0 { start.taken_term(updated.body, empty_ordered_map@std/collections/ordered_map(), plan.counts.contains(&updated.name)) };
-    updated
-  })
+pub fn fields_taken_funcs(self: Vec[IrFunc@compiler/ir/tree], plan: &FieldPlan) -> Vec[IrFunc@compiler/ir/tree] {
+  let start_state = empty_taking_state();
+  let empty_bound: OrderedMap@std/collections/ordered_map[string, i64] = empty_ordered_map@std/collections/ordered_map();
+  let mut out: Vec[IrFunc@compiler/ir/tree] = vec_with_capacity(self.len());
+  for f in self.into_iter() {
+    if not f.body.calls_any_of(&plan.counts) and not f.body.has_loose() and not f.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.gives_words()) {
+      out = out.push(f);
+    } else {
+      let mut updated = f;
+      let is_tail = plan.counts.contains(&updated.name);
+      updated.body = region { with mut fields_next = 0 { plan.taken_term(updated.body, &start_state, &empty_bound, is_tail) } };
+      out = out.push(updated);
+    }
+  }
+  out
 }
