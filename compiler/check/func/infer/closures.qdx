@@ -41,7 +41,7 @@ fn pass_names_mut(self: &[string], modes: &[ParamMode@compiler/source]) -> Vec[s
   changed
 }
 
-record ClosureShape { params: Vec[string], constraints: Vec[TypeConstraint@compiler/source], takes: Vec[Itype@compiler/check/context], ret: Itype@compiler/check/context, modes: Vec[ParamMode@compiler/source] }
+record ClosureShape { params: Vec[string], constraints: Vec[TypeConstraint@compiler/source], takes: Vec[Itype@compiler/check/context], ret: Itype@compiler/check/context, modes: Vec[ParamMode@compiler/source], is_static: bool }
 
 record OpenedFunction { own: Vec[string], given: Vec[TraitNeed@compiler/check/context], shape: ClosureShape, state: Solver@compiler/check/context }
 
@@ -54,7 +54,7 @@ fn open_function_type(names: &[string], params: &[string], needs: &Vec[TraitNeed
   let renames = poly_param_renames@compiler/check/func/unify(params, &own);
   OpenedFunction(own: own, given: needs.rename_needs@compiler/check/func/unify(&renames), state: numbered.state,
     shape: ClosureShape(params: own, constraints: empty_vec(), takes: takes.rename_all_itypes@compiler/check/func/unify(&renames),
-      ret: ret.rename_itype@compiler/check/func/unify(&renames), modes: modes))
+      ret: ret.rename_itype@compiler/check/func/unify(&renames), modes: modes, is_static: false))
 }
 
 fn type_opened_closure(self: Context@compiler/check/context, env: &OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
@@ -79,7 +79,7 @@ fn type_closure(self: Context@compiler/check/context, env: &OrderedMap@std/colle
             fail@compiler/report(&e.at, &("this closure has type parameters, but '" ++ st.itype_name@compiler/check/func/unify(want) ++ "' has none"))
           };
           self.type_closure_as(env, e, params, body, named, want,
-            ClosureShape(params: empty_vec(), constraints: empty_vec(), takes: takes, ret: ret, modes: modes), st)
+            ClosureShape(params: empty_vec(), constraints: empty_vec(), takes: takes, ret: ret, modes: modes, is_static: false), st)
         },
         IvPolyFn(tp, needs, takes, ret, modes) => {
           let written = not types.params.is_empty();
@@ -97,6 +97,21 @@ fn type_closure(self: Context@compiler/check/context, env: &OrderedMap@std/colle
         IvVar(_) | IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => closure_needs_type(&e.at)
       }
     }
+  }
+}
+
+fn type_static_closure(self: Context@compiler/check/context, env: &OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
+  types: &ClosureTypes@compiler/source, params: &Vec[string], body: Expr@compiler/source, named: &[string], want: Itype@compiler/check/context,
+  st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  match want {
+    IvFn(takes, ret, modes) => {
+      if not types.params.is_empty() {
+        fail@compiler/report(&e.at, &("this closure has type parameters, but '" ++ st.itype_name@compiler/check/func/unify(want) ++ "' has none"))
+      };
+      self.type_closure_as(env, e, params, body, named, want,
+        ClosureShape(params: empty_vec(), constraints: empty_vec(), takes: takes, ret: ret, modes: modes, is_static: true), st)
+    },
+    IvVar(_) | IvRecord(..) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => closure_needs_type(&e.at)
   }
 }
 
@@ -160,14 +175,17 @@ fn type_closure_as(self: Context@compiler/check/context, env: &OrderedMap@std/co
   let typed_body = inside.result_as(shape.ret.i_expecting(), body, inside.type_expr(params.closure_env(&shape.takes, captures.closure_env(&held, empty_ordered_map@std/collections/ordered_map())),
     body, shape.ret.i_expecting(), st));
   let unified = typed_body.state.unify_assign@compiler/check/func/unify(body.at, "result of the closure", shape.ret, typed_body.type);
-  let name = self.owner.name ++ closure_mark@compiler/check/context ++ unified.closures.len().to_text();
-  Typed@compiler/check/context(type: want,
-    value: e.p_rebuilt(PeClosure(name: name, type_args: self.owner.type_params.params_as_types@compiler/check/context(),
-      fn_type: want, captures: captures.p_captures(&held, e))),
+  let name = self.owner.name ++ closure_mark@compiler/source ++ unified.closures.len().to_text();
+  let own_types = self.owner.type_params.params_as_types@compiler/check/context();
+  let type = if shape.is_static { IvRecord@compiler/check/context(name: name, args: own_types.all_to_itype().push(want)) } else { want };
+  Typed@compiler/check/context(type: type,
+    value: e.p_rebuilt(PeClosure(name: name, type_args: own_types,
+      fn_type: type, captures: captures.p_captures(&held, e))),
     state: {
       let mut updated = unified;
       updated.closures = updated.closures.push(ClosureFound@compiler/check/context(name: name, type_params: type_params, params: params ++ captures,
-        param_types: shape.takes ++ held, modes: shape.modes, ret: shape.ret, body: typed_body.value, captures: held.len() > 0));
+        param_types: shape.takes ++ held, modes: shape.modes, ret: shape.ret, body: typed_body.value, captures: held.len() > 0 and not shape.is_static,
+        holds: if shape.is_static { Some(value: held.len()) } else { None() }));
       updated
     })
 }
@@ -207,8 +225,8 @@ test passed_on_marks_a_changed_argument_except_the_one_before_a_dot {
     and kinds(true) == [EVar@compiler/source(name: "#0"), EMut(name: "#1"), EVar(name: "#2")].to_vec() and kinds(false) == [EMut@compiler/source(name: "#0"), EMut(name: "#1"), EVar(name: "#2")].to_vec()
 }
 
-fn type_generic_fn_value(self: Context@compiler/check/context, e: Expr@compiler/source, name: string, explicit: Vec[Ty@compiler/source],
-  modes: Vec[ParamMode@compiler/source], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+fn call_passed_names(self: &Context@compiler/check/context, e: Expr@compiler/source, name: string, explicit: Vec[Ty@compiler/source],
+  modes: &[ParamMode@compiler/source]) -> Expr@compiler/source {
   let found = self.find_signature(&name);
   match found {
     Some(sig) => { sig.check_is_a_plain_value(&e.at, &name.unlabell@compiler/source()); 0 },
@@ -219,8 +237,14 @@ fn type_generic_fn_value(self: Context@compiler/check/context, e: Expr@compiler/
     None() => self.is_family_name(&name) or self.find_declaration(&name) == None()
   };
   let lookup: CallLookup@compiler/source = if self.has_explicit_address(&name) { ByAddress() } else if dotted { ByType() } else { ByName() };
-  let call = Expr@compiler/source(at: e.at,
-    kind: box(ECall(name: name, type_args: explicit, args: modes.passed_on(&e.at, dotted), dotted: dotted, lookup: lookup)));
+  Expr@compiler/source(at: e.at,
+    kind: box(ECall(name: name, type_args: explicit, args: modes.passed_on(&e.at, dotted), dotted: dotted, lookup: lookup)))
+}
+
+fn type_generic_fn_value(self: Context@compiler/check/context, e: Expr@compiler/source, name: string, explicit: Vec[Ty@compiler/source],
+  modes: Vec[ParamMode@compiler/source], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  let found = self.find_signature(&name);
+  let call = self.call_passed_names(e, name, explicit, &modes);
   let env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context] = empty_ordered_map@std/collections/ordered_map();
   match st.resolve(expected.unwrap()) {
     IvPolyFn(tp, needs, takes, ret, _) => if st.has_open_set@compiler/check/func/unify(&needs) {

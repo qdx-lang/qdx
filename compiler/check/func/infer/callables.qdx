@@ -1,0 +1,118 @@
+const called_name: string = "%called"
+
+fn function_of(self: &Context@compiler/check/context, t: Itype@compiler/check/context) -> Option[Itype@compiler/check/context] {
+  match t {
+    IvFn(..) => Some(value: t),
+    IvRecord(name, args) => if name.names_closure@compiler/source() { args.last() } else { None() },
+    IvFixed(of) => match of {
+      TParam(own) => self.constraints.function_needed@compiler/source(&own).map(|f| f.to_itype()),
+      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
+        | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
+    },
+    IvVar(_) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => None()
+  }
+}
+
+fn functions_agree(self: &Context@compiler/check/context, at: Pos@compiler/source, name: &string, needs: &[TypeConstraint@compiler/source],
+  bindings: &OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], st: Solver@compiler/check/context) -> Solver@compiler/check/context {
+  let mut state = st;
+  for c in needs {
+    if c.trait.is_function_need@compiler/source() {
+      match self.function_of(state.resolve(bindings.value_of(&c.param).unwrap())) {
+        Some(given) => {
+          state = state.unify_assign@compiler/check/func/unify(at, &name.argument_label(), c.args.at(0).substitute_to_itype(bindings), given);
+        },
+        None() => {}
+      }
+    }
+  }
+  state
+}
+
+fn function_wanted(self: &[TypeConstraint@compiler/source], param: &Ty@compiler/source) -> Option[Ty@compiler/source] {
+  match param {
+    TParam(name) => self.function_needed@compiler/source(&name),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
+  }
+}
+
+fn names_a_function(self: &Context@compiler/check/context, env: &OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
+  name: &string) -> bool {
+  env.value_of(&name) == None() and not self.constants.contains(&name) and self.find_ambient(&name) == None()
+}
+
+fn type_static_function(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
+  e: Expr@compiler/source, want: Itype@compiler/check/context, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  match e.kind {
+    EClosure(types, params, body, captures) => self.type_static_closure(&env, e, &types, &params, body, &captures, want, st),
+    EVar(name) => if self.names_a_function(&env, &name) { self.type_named_function(e, name, empty_vec(), want, st) }
+      else { self.opened(self.type_expr(env, e, want.i_expecting(), st)) },
+    EFnRef(name, type_args) => if self.names_a_function(&env, &name) { self.type_named_function(e, name, self.read_types(type_args), want, st) }
+      else { self.type_expr(env, e, want.i_expecting(), st) },
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..)
+      | ECall(..) | ECallExpr(..) | EMake(..) | EField(..) | EUpdate(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..)
+      | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..)
+      | ELeave(_) => self.opened(self.type_expr(env, e, want.i_expecting(), st))
+  }
+}
+
+fn type_named_function(self: Context@compiler/check/context, e: Expr@compiler/source, name: string, explicit: Vec[Ty@compiler/source],
+  want: Itype@compiler/check/context, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  match want {
+    IvFn(takes, _, written) => {
+      let modes = takes.modes_of(&written);
+      let call = self.call_passed_names(e, name, explicit, &modes);
+      self.type_static_closure(&empty_ordered_map@std/collections/ordered_map(), e, &no_closure_types@compiler/source(), &modes.passed_names(), call, &empty_vec(), want, st)
+    },
+    IvVar(_) | IvRecord(..) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => closure_needs_type(&e.at)
+  }
+}
+
+fn is_place(self: &PExpr@compiler/check/context) -> bool {
+  match self.kind {
+    PeVar(_) => true,
+    PeGet(target, _, _) => target.is_place(),
+    PeInt(..) | PeFloat(..) | PeBool(_) | PeBytes(..) | PeChar(..) | PeConstant(_) | PeStatic(..) | PeNeg(..) | PeComplement(..)
+      | PeNot(_) | PeBinary(..) | PeCast(..)
+      | PeCompare(..) | PeIf(..) | PeCall(..)
+      | PeFn(..) | PeClosure(..) | PeCallIndirect(..) | PeCallPoly(..)
+      | PeMake(..) | PeBlock(..) | PeRegion(..)
+      | PeSwitch(..) | PeShape(..) | PeTry(..)
+      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => false
+  }
+}
+
+fn finish_static_call(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
+  callee: Typed@compiler/check/context, args: Vec[Expr@compiler/source], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  let own = st.resolve(callee.type);
+  let shown = st.itype_name@compiler/check/func/unify(own);
+  match self.function_of(own) {
+    Some(f) => match f {
+      IvFn(takes, ret, modes) => {
+        check_argument_count(&e.at, &shown, takes.len(), args.len());
+        let targets = self.mut_targets(&env, &shown, &args, &modes, false);
+        targets.check_passed_once(&shown, &args);
+        let checked = self.type_indirect_args(env, &args.map(|a| a.without_mut()), &takes, st);
+        let is_place = callee.value.is_place();
+        let called = if is_place { callee.value } else { e.p_rebuilt(PeVar(name: called_name)) };
+        let call = e.p_rebuilt(PeCallPoly(ctx: self, callee: called, fn_type: own, type_args: empty_vec(),
+          args: checked.value.with_mut_args(&targets), ret: ret));
+        let value = if is_place { call } else {
+          e.p_rebuilt(PeBlock(body: PBlock@compiler/check/context(stmts: [PsBind@compiler/check/context(name: called_name, value: callee.value)].to_vec(), result: call), made: ret))
+        };
+        Typed@compiler/check/context(type: checked.state.resolve(ret), value: value, state: checked.state.assign_targets(&targets))
+      },
+      IvVar(_) | IvRecord(..) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => cannot_call(&e.at, &shown)
+    },
+    None() => cannot_call(&e.at, &shown)
+  }
+}
+
+fn cannot_call(at: &Pos@compiler/source, shown: &string) -> never { fail@compiler/report(at, &("cannot call a value of type '" ++ shown ++ "'")) }
+
+fn check_argument_count(at: &Pos@compiler/source, shown: &string, takes: i64, given: i64) -> () {
+  if given != takes {
+    fail@compiler/report(at, &("function of type '" ++ shown ++ "' takes " ++ takes.to_text() ++ " argument(s) but was given " ++ given.to_text()))
+  };
+}

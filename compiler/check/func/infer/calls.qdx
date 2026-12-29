@@ -584,10 +584,8 @@ fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@st
         state: fv.state.queue_deferred(item))
     },
     IvFn(param_types, ret_type, modes) =>
-      if args.len() != param_types.len() {
-        fail@compiler/report(&e.at, &("function of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' takes "
-          ++ param_types.len().to_text() ++ " argument(s) but was given " ++ args.len().to_text()))
-      } else {
+      {
+        check_argument_count(&e.at, &st.itype_name@compiler/check/func/unify(rt), param_types.len(), args.len());
         let shown = st.itype_name@compiler/check/func/unify(rt);
         let targets = self.mut_targets(&env, &shown, &args, &modes, false);
         targets.check_passed_once(&shown, &args);
@@ -597,10 +595,8 @@ fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@st
           state: checked.state.assign_targets(&targets))
       },
     IvPolyFn(tp, needs, param_types, ret_type, modes) =>
-      if args.len() != param_types.len() {
-        fail@compiler/report(&e.at, &("function of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' takes "
-          ++ param_types.len().to_text() ++ " argument(s) but was given " ++ args.len().to_text()))
-      } else {
+      {
+        check_argument_count(&e.at, &st.itype_name@compiler/check/func/unify(rt), param_types.len(), args.len());
         let traits = needs.map(|n| TypeConstraint@compiler/source(param: n.param, trait: n.trait, args: empty_vec()));
         let kinds = tp.kinds_of_closed_params(&traits.to_vec(), &self.closed, empty_map());
         let filled = st.fill_unbound_params(e.at, st.itype_name@compiler/check/func/unify(rt), &tp, &kinds,
@@ -623,11 +619,9 @@ fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@st
         Typed@compiler/check/context(type: rt,
           value: e.p_rebuilt(PeCallIndirect(callee: callee.value, args: checked.value, taken: empty_vec(), ret: rt)),
           state: checked.state)
-      } else {
-        fail@compiler/report(&e.at, &("cannot call a value of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "'"))
-      },
-    IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvTraits(_) =>
-      fail@compiler/report(&e.at, &("cannot call a value of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "'"))
+      } else { self.finish_static_call(env, e, callee, args, st) },
+    IvRecord(..) => self.finish_static_call(env, e, callee, args, st),
+    IvUnion(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => cannot_call(&e.at, &st.itype_name@compiler/check/func/unify(rt))
   }
 }
 
@@ -678,7 +672,7 @@ fn type_function_call(self: Context@compiler/check/context, env: OrderedMap@std/
         let targets = self.mut_targets(&env, &shown, &given, &value.modes(), dotted);
         targets.check_passed_once(&shown, &given);
         let filled = self.with_items_read(e.at, value, first, self.call_bindings(e.at, shown, value, explicit, expected, st));
-        let typed_args = self.type_args_after(env, &shown, &given.map(|a| a.without_mut()), &value.params, &filled.bindings, first.map(|head| self.lent_to(&value.params.at(0), head)), e.is_operator(), filled.state);
+        let typed_args = self.type_args_after(env, &shown, &given.map(|a| a.without_mut()), &value.params, &value.constraints, &filled.bindings, first.map(|head| self.lent_to(&value.params.at(0), head)), e.is_operator(), filled.state);
         let checked = { let mut updated = typed_args; updated.state = self.outputs_chosen(e.at, &shown, &value, &filled.bindings, updated.state); updated };
         let type_args = itype_args_for(&value.type_params, &filled.bindings);
         self.handed_back(value.ret, Typed@compiler/check/context(type: checked.state.resolve(value.ret.substitute_to_itype(&filled.bindings)),
@@ -954,10 +948,19 @@ fn type_argument(self: Context@compiler/check/context, env: OrderedMap@std/colle
   }
 }
 
+fn type_given(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
+  param: &Ty@compiler/source, want: Itype@compiler/check/context, lends: bool, needs: &[TypeConstraint@compiler/source],
+  bindings: &OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  match needs.function_wanted(param) {
+    Some(f) => self.type_static_function(env, e, f.substitute_to_itype(bindings), st),
+    None() => self.type_argument(env, e, param, want, lends, st)
+  }
+}
+
 fn type_args_after(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], name: &string,
-  args: &[Expr@compiler/source], params: &[Ty@compiler/source], bindings: &OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], first: Option[Typed@compiler/check/context], lends: bool, st: Solver@compiler/check/context) -> CheckedArgs {
+  args: &[Expr@compiler/source], params: &[Ty@compiler/source], needs: &[TypeConstraint@compiler/source], bindings: &OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], first: Option[Typed@compiler/check/context], lends: bool, st: Solver@compiler/check/context) -> CheckedArgs {
   let mut values = empty_vec();
-  let mut state = st;
+  let mut state = match args { [] => st, [head, ..] => self.functions_agree(head.at, name, needs, bindings, st) };
   let mut left = params;
   for e in args {
     match left {
@@ -966,12 +969,13 @@ fn type_args_after(self: Context@compiler/check/context, env: OrderedMap@std/col
         let want = raw.substitute_to_itype(bindings);
         let given = match first {
           Some(typed) => if values.is_empty() { { let mut updated = typed; updated.state = state; updated } }
-            else { self.type_argument(env, e, &raw, want, lends, state) },
-          None() => self.type_argument(env, e, &raw, want, lends, state)
+            else { self.type_given(env, e, &raw, want, lends, needs, bindings, state) },
+          None() => self.type_given(env, e, &raw, want, lends, needs, bindings, state)
         };
         let arg = self.opened_for(want, given);
         state = arg.state.unify_assign@compiler/check/func/unify(e.at, &name.argument_label(), want, arg.type);
         values = values.push(arg.value);
+        state = self.functions_agree(e.at, name, needs, bindings, state);
         left = later;
       }
     }

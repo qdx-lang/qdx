@@ -217,8 +217,62 @@ fn substitute_call(self: Substitution, name: string, type_args: &Vec[Ty@compiler
 fn substitute_fn(self: Substitution, name: string, type_args: &Vec[Ty@compiler/source],
   fn_type: Ty@compiler/source, captures: Vec[Captured@compiler/check/checked]) -> ExprKind@compiler/check/checked {
   let target = self.resolve_call_target(name, type_args);
-  KFn(name: target.name, type_args: target.type_args, fn_type: fn_type.substitute(self.types),
-    captures: captures.instantiate(self))
+  let of = fn_type.substitute(self.types);
+  let held = captures.instantiate(self);
+  if of.is_closure_type() { KMake(of: of, case_index: 0, fields: held.place_in_order()) }
+  else { KFn(name: target.name, type_args: target.type_args, fn_type: of, captures: held) }
+}
+
+fn place_in_order(self: &Vec[Captured@compiler/check/checked]) -> Vec[Placed@compiler/check/checked] {
+  self.fold(empty_vec(), |placed, c| placed.push(Placed@compiler/check/checked(slot: placed.len(), value: c.value)))
+}
+
+fn is_closure_type(self: &Ty@compiler/source) -> bool {
+  match self {
+    TRecord(name, _) => name.names_closure@compiler/source(),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..)
+      | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+fn values_held(self: &Shapes@compiler/check/checked, callee: Expr@compiler/check/checked, name: &string, of: Ty@compiler/source) -> Vec[Expr@compiler/check/checked] {
+  let count = self.records.value_of(&name).unwrap().fields.len();
+  let mut held: Vec[Expr@compiler/check/checked] = empty_vec();
+  for i in 0..count { held = held.push(callee.with_kind(KGet(target: callee, index: i, of: of))); }
+  held
+}
+
+fn substitute_called(self: Substitution, callee: Expr@compiler/check/checked, fn_type: Ty@compiler/source, type_args: Vec[Ty@compiler/source],
+  args: Vec[Expr@compiler/check/checked], ret: Ty@compiler/source) -> ExprKind@compiler/check/checked {
+  let of = fn_type.substitute(self.types);
+  let called = callee.instantiate(self);
+  let given = args.instantiate(self);
+  let made = ret.substitute(self.types);
+  match of {
+    TFn(takes, _, _) => KCallIndirect(callee: called, args: given, taken: takes, ret: made),
+    TRecord(name, own) => KCall(name: name, type_args: own.without_last(), args: given ++ self.shapes.values_held(called, &name, of)),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..)
+      | TParam(_) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) =>
+      KCallPoly(callee: called, fn_type: of, type_args: type_args.substitute_all@compiler/source(&self.types), args: given, ret: made)
+  }
+}
+
+pub fn with_closure_records(self: Shapes@compiler/check/checked, made: &Vec[Generic@compiler/check/context]) -> Shapes@compiler/check/checked {
+  let mut shapes = self;
+  for g in made {
+    match g.holds {
+      Some(count) => {
+        let f = g.value;
+        let from = f.params.len() - count;
+        let mut fields: Vec[Param@compiler/source] = empty_vec();
+        for i in from..f.params.len() { fields = fields.push(plain_param@compiler/source(f.params.at(i), f.param_types.at(i))); }
+        shapes.records = shapes.records.with_entry(f.name, RecordDecl@compiler/source(at: f.body.result.at, name: f.name,
+          params: g.type_params.push(function_need@compiler/source), fields: fields, hidden: plain@compiler/source(), notes: empty_vec()));
+      },
+      None() => {}
+    }
+  }
+  shapes
 }
 
 fn has_type_param(self: &[Ty@compiler/source]) -> bool { self.any(|t| t.is_type_param@compiler/check/context()) }
@@ -262,6 +316,7 @@ impl Instantiated for Expr@compiler/check/checked {
     match self.kind {
       KCall(name, type_args, args) => self.with_kind(b.substitute_call(name, &type_args, args)),
       KFn(name, type_args, fn_type, captures) => self.with_kind(b.substitute_fn(name, &type_args, fn_type, captures)),
+      KCallPoly(callee, fn_type, type_args, args, ret) => self.with_kind(b.substitute_called(callee, fn_type, type_args, args, ret)),
       KShape(name, types, args) => self.with_kind(b.substitute_shape(self.at, name, &types, args)),
       KByType(of, machine, other) => self.with_kind(b.substitute_by_type(of, machine, other)),
       KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KAmbient(_) => self,
