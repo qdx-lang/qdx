@@ -43,7 +43,7 @@ pub fn seq[T](self: Code[T], b: Code[T]) -> Code[T] { CSeq(total: self.size() + 
 
 test seq_sums_sizes_of_children {
   let ab: Code[string] = "ab".raw();
-  ab.seq(CEmpty().seq("cde".raw())).size() == 5 and ab.seq("cde".raw()).size() == 5
+  ab.clone().seq(CEmpty().seq("cde".raw())).size() == 5 and ab.seq("cde".raw()).size() == 5
 }
 
 pub fn seq3[T](self: Code[T], b: Code[T], c: Code[T]) -> Code[T] { self.seq(b.seq(c)) }
@@ -102,17 +102,17 @@ pub fn watch_for[T](self: Code[T], too_large: T, invalid: T) -> Code[T] {
 
 pub record Watched[T] { at: i64, too_large: T, invalid: T }
 
-pub fn watch_in[T](self: Code[T], addr: i64, found: Vec[Watched[T]]) -> Vec[Watched[T]] {
+pub fn watch_in[T: Clone](self: &Code[T], addr: i64, found: Vec[Watched[T]]) -> Vec[Watched[T]] {
   match self {
     CSeq(_, first, second) => second.watch_in(addr + first.size(), first.watch_in(addr, found)),
-    CWatched(_, too_large, invalid) => found.push(Watched(at: addr, too_large: too_large, invalid: invalid)),
+    CWatched(_, too_large, invalid) => found.push(Watched(at: addr, too_large: too_large.clone(), invalid: invalid.clone())),
     CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CCall(_) | CBranch(..) | CRip(..) | CRel64(_) | CAddress(_)
       | CRelative(..) | CSite(..) | CJumpToBodyStart(_) | CFrameSlot(_) => found
   }
 }
 test watch_in_gives_each_watched_instruction_its_address_in_order {
   let first: Code[string] = CWatched(data: "abc", too_large: "big", invalid: "bad");
-  let body = "xy".raw[string]().seq3(first, first);
+  let body = "xy".raw[string]().seq3(first.clone(), first);
   body.watch_in(100, empty_vec()).map(|w| w.at) == [102, 105].to_vec()
 }
 
@@ -120,15 +120,15 @@ pub const watched_entry_size: i64 = 3 * imm32_size
 
 pub fn watch_table[T: Label](self: &Layout, found: &Vec[Watched[T]], table_at: i64) -> bytes {
   found.len().imm32() ++ found.map(|w| (w.at - table_at).imm32()
-    ++ (self.table.address_of(w.too_large) - table_at).imm32()
-    ++ (self.table.address_of(w.invalid) - table_at).imm32()).join("")
+    ++ (self.table.address_of(&w.too_large) - table_at).imm32()
+    ++ (self.table.address_of(&w.invalid) - table_at).imm32()).join("")
 }
 
 pub fn watch_room(count: i64) -> bytes { 0.imm32() ++ watch_rows(count).join("") }
 
 fn watch_rows(count: i64) -> Vec[bytes] { vec_repeat(0.imm32() ++ 0.imm32() ++ 0.imm32(), count) }
 
-fn address_of[T: Label](self: &Map[string, i64], wanted: T) -> i64 {
+fn address_of[T: Label](self: &Map[string, i64], wanted: &T) -> i64 {
   match self.value_of(&wanted.key()) {
     None() => panic("a call reached layout without a target"),
     Some(value) => value
@@ -144,7 +144,7 @@ fn site_disp(self: &Map[string, i64], wanted: &string) -> i64 {
 
 pub record Layout { table: Map[string, i64], sites: Map[string, i64], base: i64 }
 
-pub fn addresses_in[T](self: Code[T], addr: i64, found: Vec[i64]) -> Vec[i64] {
+pub fn addresses_in[T](self: &Code[T], addr: i64, found: Vec[i64]) -> Vec[i64] {
   match self {
     CSeq(_, first, second) => second.addresses_in(addr + first.size(), first.addresses_in(addr, found)),
     CAddress(_) => found.push(addr),
@@ -154,23 +154,24 @@ pub fn addresses_in[T](self: Code[T], addr: i64, found: Vec[i64]) -> Vec[i64] {
 }
 test addresses_in_gives_the_place_of_each_address_in_order {
   let first: Code[string] = CAddress(to: "a");
-  "xy".inline_data[string]().seq3(first, first).addresses_in(100, empty_vec()) == [102, 110].to_vec()
+  "xy".inline_data[string]().seq3(first.clone(), first).addresses_in(100, empty_vec()) == [102, 110].to_vec()
 }
 
 pub fn code_pieces[T: Label](self: &Layout, body_start: i64, addr: i64, c: Code[T], done: Vec[bytes])
   -> Vec[bytes] {
+  let end = addr + c.size();
   match c {
     CEmpty() | CFrameSlot(_) => done,
     CSeq(_, first, second) => self.code_pieces(body_start, addr + first.size(), second,
       self.code_pieces(body_start, addr, first, done)),
-    CCall(to) => done.push("\xE8" ++ (self.table.address_of(to) - (addr + call_size)).imm32()),
-    CBranch(condition, to) => done.push(condition ++ (self.table.address_of(to) - (addr + c.size())).imm32()),
-    CRip(prefix, to) => done.push(prefix ++ (self.table.address_of(to) - (addr + c.size())).imm32()),
-    CRel64(to) => done.push((self.table.address_of(to) - addr).imm64()),
-    CAddress(to) => done.push((self.base + self.table.address_of(to)).imm64()),
+    CCall(to) => done.push("\xE8" ++ (self.table.address_of(&to) - (addr + call_size)).imm32()),
+    CBranch(condition, to) => done.push(condition ++ (self.table.address_of(&to) - end).imm32()),
+    CRip(prefix, to) => done.push(prefix ++ (self.table.address_of(&to) - end).imm32()),
+    CRel64(to) => done.push((self.table.address_of(&to) - addr).imm64()),
+    CAddress(to) => done.push((self.base + self.table.address_of(&to)).imm64()),
     CRelative(prefix, distance) => done.push(prefix ++ distance.imm32()),
     CSite(prefix, site, counter, suffix) => done.push(prefix ++ (self.sites.site_disp(&site) + word_size@std/arch * counter).imm32() ++ suffix),
-    CJumpToBodyStart(opcode) => done.push(opcode ++ (body_start - (addr + c.size())).imm32()),
+    CJumpToBodyStart(opcode) => done.push(opcode ++ (body_start - end).imm32()),
     CRaw(data) | CData(data) | CRepeat(data) | CWatched(data, _, _) => done.push(data)
   }
 }
