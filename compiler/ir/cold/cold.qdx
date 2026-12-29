@@ -1,9 +1,17 @@
-fn going_arms(self: &Vec[IrArm@compiler/ir/tree], stops: &OrderedMap@std/collections/ordered_map[string, bool], going: bool) -> Vec[IrArm@compiler/ir/tree] {
-  self.filter(|arm| arm.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.always_stops(stops)) != going)
+fn may_stop(self: &Term@compiler/ir/tree, stops: &OrderedMap@std/collections/ordered_map[string, bool]) -> bool {
+  self.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.always_stops(stops))
 }
 
-fn arrange_arms(self: &Vec[IrArm@compiler/ir/tree], stops: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[IrArm@compiler/ir/tree] {
-  self.map(|arm| IrArm@compiler/ir/tree(cases: arm.cases, body: arm.body.arrange_term(stops)))
+record SortedArms { going: Vec[IrArm@compiler/ir/tree], stopping: Vec[IrArm@compiler/ir/tree] }
+
+fn arrange_arms(self: Vec[IrArm@compiler/ir/tree], stops: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[IrArm@compiler/ir/tree] {
+  let sorted = self.into_fold(SortedArms(going: empty_vec(), stopping: empty_vec()), |sorted, arm| {
+    let is_stopping = arm.body.may_stop(stops);
+    let arranged = IrArm@compiler/ir/tree(cases: arm.cases, body: arm.body.arrange_term(stops));
+    if is_stopping { SortedArms(going: sorted.going, stopping: sorted.stopping.push(arranged)) }
+    else { SortedArms(going: sorted.going.push(arranged), stopping: sorted.stopping) }
+  });
+  sorted.going ++ sorted.stopping
 }
 
 fn invert(self: CompareOp@compiler/check/checked) -> CompareOp@compiler/check/checked {
@@ -17,37 +25,33 @@ fn invert(self: CompareOp@compiler/check/checked) -> CompareOp@compiler/check/ch
   }
 }
 
-fn compare_made(self: &Vec[Step@compiler/ir/tree], name: &string) -> bool {
-  match self.first_where(|step| match step { StLet(bound_name, _, _) => bound_name == name, StRun(_) | StFields(..) => false }) {
-    None() => false,
-    Some(step) => match step {
-      StLet(_, made, bound) => made and match bound.kind {
-        VCompare(..) => true,
-        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..)
-          | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VBlock(_)
-          | VGet(..) | VRegion(..) | VSwitch(..) => false
-      },
-      StRun(_) | StFields(..) => false
-    }
-  }
+fn compares_made(self: &Vec[Step@compiler/ir/tree]) -> Vec[string] {
+  self.fold(empty_vec(), |names, step| match step {
+    StLet(name, made, bound) => match bound.kind {
+      VCompare(..) => if made { names.push(name.clone()) } else { names },
+      VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..)
+        | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VBlock(_)
+        | VGet(..) | VRegion(..) | VSwitch(..) => names
+    },
+    StRun(_) | StFields(..) => names
+  })
 }
 
 record Arranged { value: Value@compiler/ir/tree, flipped: Vec[string] }
 
-fn arrange_value(self: Value@compiler/ir/tree, stops: &OrderedMap@std/collections/ordered_map[string, bool], before: &Vec[Step@compiler/ir/tree]) -> Arranged {
+fn arrange_value(self: Value@compiler/ir/tree, stops: &OrderedMap@std/collections/ordered_map[string, bool], compares: &Vec[string]) -> Arranged {
   let at = self.at;
   match self.kind {
     VIf(cond, then_term, else_term) => {
       let then_arranged = then_term.arrange_term(stops);
       let else_arranged = else_term.arrange_term(stops);
-      let flip = match cond.kind {
-        AVar(name) => before.compare_made(&name) and then_arranged.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.always_stops(stops))
-          and not else_arranged.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.always_stops(stops)),
+      let flip = match &cond.kind {
+        AVar(name) => compares.contains(&name) and then_arranged.may_stop(stops) and not else_arranged.may_stop(stops),
         AInt(_) | ABool(_) | ABytes(_) | AFn(_) => false
       };
       if flip {
-        let flipped: Vec[string] = match cond.kind {
-          AVar(name) => [name].to_vec(),
+        let flipped: Vec[string] = match &cond.kind {
+          AVar(name) => [name.clone()].to_vec(),
           AInt(_) | ABool(_) | ABytes(_) | AFn(_) => empty_vec()
         };
         Arranged(value: Value@compiler/ir/tree(at: at, kind: box(VIf@compiler/ir/tree(cond: cond, then_term: else_arranged, else_term: then_arranged))), flipped: flipped)
@@ -56,50 +60,53 @@ fn arrange_value(self: Value@compiler/ir/tree, stops: &OrderedMap@std/collection
       }
     },
     VSwitch(scrutinee, arms) => Arranged(value: Value@compiler/ir/tree(at: at, kind: box(VSwitch@compiler/ir/tree(scrutinee: scrutinee,
-      arms: arms.going_arms(stops, true).arrange_arms(stops) ++ arms.going_arms(stops, false).arrange_arms(stops)))),
+      arms: arms.arrange_arms(stops)))),
       flipped: empty_vec()),
     VShort(op, left, right) => Arranged(value: Value@compiler/ir/tree(at: at, kind: box(VShort@compiler/ir/tree(op: op, left: left, right: right.arrange_term(stops)))),
       flipped: empty_vec()),
     VBlock(body) => Arranged(value: Value@compiler/ir/tree(at: at, kind: box(VBlock@compiler/ir/tree(body: body.arrange_term(stops)))), flipped: empty_vec()),
     VRegion(body, kept, loose) => Arranged(value: Value@compiler/ir/tree(at: at, kind: box(VRegion@compiler/ir/tree(body: body.arrange_term(stops), kept: kept, loose: loose))), flipped: empty_vec()),
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VCompare(..) | VCall(..)
-      | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VGet(..) => Arranged(value: self, flipped: empty_vec())
+      | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VGet(..) => Arranged(value: Value@compiler/ir/tree(at: at, kind: self.kind), flipped: empty_vec())
   }
 }
 
-fn invert_compares(self: &Vec[Step@compiler/ir/tree], names: &[string]) -> Vec[Step@compiler/ir/tree] {
-  self.map(|step| match step {
-    StLet(name, made, bound) => if names.contains(&name) {
-      match bound.kind {
-        VCompare(op, compared, left, right) => StLet@compiler/ir/tree(name: name, made: made,
-          value: Value@compiler/ir/tree(at: bound.at, kind: box(VCompare@compiler/ir/tree(op: op.invert(), compared: compared, left: left, right: right)))),
-        VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..)
-          | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VBlock(_)
-          | VGet(..) | VRegion(..) | VSwitch(..) => step
-      }
-    } else { step },
-    StRun(_) | StFields(..) => step
+fn invert_compare(self: Value@compiler/ir/tree) -> Value@compiler/ir/tree {
+  match self.kind {
+    VCompare(op, compared, left, right) => VCompare@compiler/ir/tree(op: op.invert(), compared: compared, left: left, right: right).made_at(self.at),
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VIf(..)
+      | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VBlock(_)
+      | VGet(..) | VRegion(..) | VSwitch(..) => self
+  }
+}
+
+fn invert_compares(self: Vec[Step@compiler/ir/tree], names: &[string]) -> Vec[Step@compiler/ir/tree] {
+  self.into_map(|step| match step {
+    StLet(name, made, bound) => if names.contains(&name) { StLet@compiler/ir/tree(name: name, made: made, value: bound.invert_compare()) }
+      else { StLet@compiler/ir/tree(name: name, made: made, value: bound) },
+    StRun(value) => StRun@compiler/ir/tree(value: value),
+    StFields(names, vectors, value) => StFields@compiler/ir/tree(names: names, vectors: vectors, value: value)
   })
 }
 
-fn arrange_term(self: Term@compiler/ir/tree, stops: &OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
-  let mut flipped: Vec[string] = empty_vec();
-  let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
-  for step in self.steps {
-    let a = step.value_in().arrange_value(stops, &self.steps);
-    steps = steps.push(step.with_value(a.value));
-    flipped = a.flipped ++ flipped;
-  }
-  let r = self.result.arrange_value(stops, &self.steps);
-  let all = flipped ++ r.flipped;
-  Term@compiler/ir/tree(steps: if all.is_empty() { steps } else { steps.invert_compares(&all) }, result: r.value)
-}
+record ArrangedSteps { steps: Vec[Step@compiler/ir/tree], flipped: Vec[string] }
 
-fn arrange_funcs(self: &Vec[IrFunc@compiler/ir/tree], stops: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[IrFunc@compiler/ir/tree] {
-  self.map(|f| { let mut updated = f; updated.body = updated.body.arrange_term(stops); updated })
+fn arrange_term(self: Term@compiler/ir/tree, stops: &OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
+  let compares = self.steps.compares_made();
+  let count = self.steps.len();
+  let done = self.steps.into_fold(ArrangedSteps(steps: vec_with_capacity(count), flipped: empty_vec()), |done, step| {
+    let now = step.change_value(|value| {
+      let arranged = value.arrange_value(stops, &compares);
+      Part(value: arranged.value, state: arranged.flipped)
+    });
+    ArrangedSteps(steps: done.steps.push(now.value), flipped: now.state ++ done.flipped)
+  });
+  let last = self.result.arrange_value(stops, &compares);
+  let all = done.flipped ++ last.flipped;
+  Term@compiler/ir/tree(steps: if all.is_empty() { done.steps } else { done.steps.invert_compares(&all) }, result: last.value)
 }
 
 pub fn with_stopping_paths_last(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
   let stops = self.program_funcs().stopping_funcs@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map());
-  if stops.is_empty() { self } else { self.with_program_funcs(self.program_funcs().arrange_funcs(&stops)) }
+  if stops.is_empty() { self } else { self.map_funcs(|f| { let mut updated = f; updated.body = updated.body.arrange_term(&stops); updated }) }
 }

@@ -5,17 +5,17 @@ fn leaves_registers(self: &Value@compiler/ir/tree) -> bool {
   }
 }
 
-fn only_name(left: &Atom@compiler/ir/tree, right: &Atom@compiler/ir/tree) -> Option[string] {
+fn only_name['a](left: &'a Atom@compiler/ir/tree, right: &Atom@compiler/ir/tree) -> Option[&'a string] {
   match left.kind {
     AVar(name) => match right.kind {
-      AInt(_) => Some(value: name),
+      AInt(_) => Some(value: &name),
       ABool(_) | ABytes(_) | AVar(_) | AFn(_) => None()
     },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => None()
   }
 }
 
-fn stepped_name(self: &Step@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[string] {
+fn stepped_name['a](self: &'a Step@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[&'a string] {
   match self {
     StLet(made, _, value) => match value.kind {
       VBinary(op, _, left, right) => {
@@ -33,7 +33,7 @@ fn steps_to_pass(self: &Vec[Step@compiler/ir/tree], name: &string) -> i64 {
   let mut at = self.len() - 1;
   let mut found = 0;
   while at >= 0 {
-    let value = self.at(at).value_in();
+    let value = &self.at(at).value_in();
     if self.at(at).names_bound@compiler/ir/tree([]).contains(&name) { break; }
     if value.leaves_registers() { found = self.len() - at; }
     if value.mentions@compiler/ir/tree(name) { break; }
@@ -42,22 +42,48 @@ fn steps_to_pass(self: &Vec[Step@compiler/ir/tree], name: &string) -> i64 {
   found
 }
 
-fn put_before(self: &Vec[Step@compiler/ir/tree], step: Step@compiler/ir/tree, count: i64) -> Vec[Step@compiler/ir/tree] {
+fn put_before(self: Vec[Step@compiler/ir/tree], step: Step@compiler/ir/tree, count: i64) -> Vec[Step@compiler/ir/tree] {
   let place = self.len() - count;
-  self.slice(0, place).push(step) ++ self.slice(place, self.len())
+  let room = self.len() + 1;
+  let placed = self.into_fold(Placed(steps: vec_with_capacity(room), waiting: Some(value: step)), |done, next| {
+    let ready = if done.steps.len() == place { done.put_waiting() } else { done };
+    Placed(steps: ready.steps.push(next), waiting: ready.waiting)
+  });
+  placed.put_waiting().steps
 }
 
-fn step_each_early(self: &Vec[Step@compiler/ir/tree], result: &Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[Step@compiler/ir/tree] {
-  let mut done: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.len());
-  for i in 0..self.len() {
-    let step = self.at(i);
-    let passed = match step.stepped_name(once) {
-      Some(name) => if self.mentions_from@compiler/ir/tree(i + 1, result, &name) { 0 } else { done.steps_to_pass(&name) },
-      None() => 0
-    };
-    done = if passed == 0 { done.push(step) } else { done.put_before(step, passed) };
+record Placed { steps: Vec[Step@compiler/ir/tree], waiting: Option[Step@compiler/ir/tree] }
+
+fn put_waiting(self: Placed) -> Placed {
+  match self.waiting {
+    Some(step) => Placed(steps: self.steps.push(step), waiting: None()),
+    None() => Placed(steps: self.steps, waiting: None())
   }
-  done
+}
+
+fn steps_read_later(self: &Vec[Step@compiler/ir/tree], result: &Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[bool] {
+  let mut later: Vec[bool] = vec_with_capacity(self.len());
+  for i in 0..self.len() {
+    later = later.push(match self.at(i).stepped_name(once) {
+      Some(name) => self.mentions_from@compiler/ir/tree(i + 1, result, name),
+      None() => true
+    });
+  }
+  later
+}
+
+fn step_each_early(self: Vec[Step@compiler/ir/tree], result: &Value@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[Step@compiler/ir/tree] {
+  let later = self.steps_read_later(result, once);
+  let count = self.len();
+  self.into_fold(vec_with_capacity(count), |done, step| {
+    let passed = if later.at(done.len()) { 0 } else {
+      match step.stepped_name(once) {
+        Some(name) => done.steps_to_pass(name),
+        None() => 0
+      }
+    };
+    if passed == 0 { done.push(step) } else { done.put_before(step, passed) }
+  })
 }
 test a_step_from_a_value_read_for_the_last_time_comes_before_the_call {
   let once = empty_ordered_map@std/collections/ordered_map[string, bool]().with_entry("i", true).with_entry("n", true).with_entry("t", true);
@@ -78,7 +104,7 @@ fn sample_steps() -> Vec[Step@compiler/ir/tree] {
 fn sample_result(last: string) -> Value@compiler/ir/tree { Value@compiler/ir/tree(at: sample_at, kind: box(VCall(name: "g", type_args: empty_vec(), args: [sample_name("n"), sample_name(last)].to_vec()))) }
 
 trait StepsEarly {
-  fn step_early(self, once: OrderedMap@std/collections/ordered_map[string, bool]) -> self {
+  fn step_early(self, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> self {
     $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: StepsEarly]|part| code { $part.step_early(once) }))
   }
 }
@@ -96,14 +122,15 @@ impl[T: StepsEarly] StepsEarly for Vec[T] {}
 impl[T: StepsEarly] StepsEarly for Box[T] {}
 
 impl StepsEarly for Term@compiler/ir/tree {
-  fn step_early(self: Term@compiler/ir/tree, once: OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
+  fn step_early(self: Term@compiler/ir/tree, once: &OrderedMap@std/collections/ordered_map[string, bool]) -> Term@compiler/ir/tree {
     let result = self.result.step_early(once);
-    Term@compiler/ir/tree(steps: self.steps.map(|s| s.step_early(once)).step_each_early(&result, &once), result: result)
+    Term@compiler/ir/tree(steps: self.steps.into_map(|s| s.step_early(once)).step_each_early(&result, once), result: result)
   }
 }
 
 pub fn with_steps_before_calls(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
-  self.with_program_funcs(self.program_funcs().map(|f| {
-    let mut updated = f; updated.body = updated.body.step_early(updated.names_bound_once()); updated
-  }))
+  self.map_funcs(|f| {
+    let once = f.names_bound_once();
+    let mut updated = f; updated.body = updated.body.step_early(&once); updated
+  })
 }

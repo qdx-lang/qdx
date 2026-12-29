@@ -1,8 +1,8 @@
-fn count_reads(self: Atom@compiler/ir/tree, once: Map[string, bool]) -> Map[string, bool] {
+fn count_reads(self: &Atom@compiler/ir/tree, once: Map[string, bool]) -> Map[string, bool] {
   match self.kind {
     AVar(name) => match once.value_of(&name) {
-      Some(is_once) => if is_once { once.with_entry(name, false) } else { once },
-      None() => once.with_entry(name, true)
+      Some(is_once) => if is_once { once.with_entry(name.clone(), false) } else { once },
+      None() => once.with_entry(name.clone(), true)
     },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => once
   }
@@ -16,7 +16,7 @@ fn promises_too_much(self: &Step@compiler/ir/tree, once: &Map[string, bool]) -> 
 }
 
 trait Kept {
-  fn kept_beyond_one_read(self, once: Map[string, bool]) -> self {
+  fn kept_beyond_one_read(self, once: &Map[string, bool]) -> self {
     $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: Kept]|part| code { $part.kept_beyond_one_read(once) }))
   }
 }
@@ -32,17 +32,18 @@ impl[T: Kept] Kept for Vec[T] {}
 impl[T: Kept] Kept for Box[T] {}
 
 impl Kept for Step@compiler/ir/tree {
-  fn kept_beyond_one_read(self: Step@compiler/ir/tree, once: Map[string, bool]) -> Step@compiler/ir/tree {
-    let value = self.value_in().kept_beyond_one_read(once);
+  fn kept_beyond_one_read(self: Step@compiler/ir/tree, once: &Map[string, bool]) -> Step@compiler/ir/tree {
+    let is_honest = not self.promises_too_much(once);
     match self {
-      StLet(name, _, _) => if self.promises_too_much(&once) { StLet@compiler/ir/tree(name: name, made: false, value: value) } else { self.with_value(value) },
-      StRun(_) | StFields(..) => self.with_value(value)
+      StLet(name, made, value) => StLet@compiler/ir/tree(name: name, made: made and is_honest, value: value.kept_beyond_one_read(once)),
+      StRun(value) => StRun@compiler/ir/tree(value: value.kept_beyond_one_read(once)),
+      StFields(names, vectors, value) => StFields@compiler/ir/tree(names: names, vectors: vectors, value: value.kept_beyond_one_read(once))
     }
   }
 }
 
 impl Kept for Term@compiler/ir/tree {
-  fn kept_beyond_one_read(self: Term@compiler/ir/tree, once: Map[string, bool]) -> Term@compiler/ir/tree {
+  fn kept_beyond_one_read(self: Term@compiler/ir/tree, once: &Map[string, bool]) -> Term@compiler/ir/tree {
     Term@compiler/ir/tree(steps: self.steps.kept_beyond_one_read(once), result: self.result.kept_beyond_one_read(once))
   }
 }
@@ -52,16 +53,16 @@ fn any_promises_too_much(self: &Step@compiler/ir/tree, once: &Map[string, bool])
 }
 
 pub fn with_honest_temporaries(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
-  self.with_program_funcs(self.program_funcs().map(|f| region {
+  self.map_funcs(|f| region {
     let once = f.body.fold_parts[Atom@compiler/ir/tree](empty_map(), |once, a| a.count_reads(once));
     if not f.body.fold_parts[Step@compiler/ir/tree](false, |seen, s| seen or s.any_promises_too_much(&once)) { f } else {
-      let mut updated = f; updated.body = updated.body.kept_beyond_one_read(once); updated
+      let mut updated = f; updated.body = updated.body.kept_beyond_one_read(&once); updated
     }
-  }))
+  })
 }
 test with_honest_temporaries_keeps_only_a_name_that_is_read_once {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let read: fn(string) -> Value@compiler/ir/tree = |name| Value@compiler/ir/tree(at: at, kind: box(VNot@compiler/ir/tree(operand: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name)))));
+  let read: fn(string) -> Value@compiler/ir/tree = |name| Value@compiler/ir/tree(at: at.clone(), kind: box(VNot@compiler/ir/tree(operand: Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name)))));
   let bind: fn(string, string, bool) -> Step@compiler/ir/tree = |name, held, made| StLet@compiler/ir/tree(name: name, made: made, value: read(held));
   let steps: fn(bool) -> Vec[Step@compiler/ir/tree] = |made| [bind("a", "p", made), bind("b", "a", true), bind("c", "a", true)].to_vec();
   let func: fn(bool) -> IrFunc@compiler/ir/tree = |made| IrFunc@compiler/ir/tree(name: "f", params: ["p"].to_vec(), param_ymm: [false].to_vec(), ret_ymm: false, ret_places: empty_vec(),
