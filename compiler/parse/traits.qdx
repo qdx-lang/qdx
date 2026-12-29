@@ -4,15 +4,15 @@ record GotTraitFunc { func: TraitFunc@compiler/source, body: Option[Block@compil
 
 record InTrait { at: Pos@compiler/source, public: bool, outside: TypeNames }
 
-fn parse_trait_func(self: TypeNames, tokens: &[Token@compiler/lex], trait: InTrait) -> GotTraitFunc {
+fn parse_trait_func(self: &TypeNames, tokens: &[Token@compiler/lex], trait: &InTrait) -> GotTraitFunc {
   self.trait_func_after(tokens.from_fn_word(), trait, tokens.starts_const_fn())
 }
 
-fn trait_func_after(self: TypeNames, tokens: &[Token@compiler/lex], trait: InTrait, is_const: bool) -> GotTraitFunc {
+fn trait_func_after(self: &TypeNames, tokens: &[Token@compiler/lex], trait: &InTrait, is_const: bool) -> GotTraitFunc {
   let name = tokens.expect_kw("fn").expect_small("a function");
   let type_params = self.parse_type_params(name.rest);
-  let inner = self.with_type_params([self_param@compiler/source].to_vec() ++ self.params ++ type_params.values);
-  let naming = inner.with_type_params(inner.params ++ type_params.lifetimes);
+  let inner = self.with_type_params([self_param@compiler/source].to_vec() ++ self.params.clone() ++ type_params.values.clone());
+  let naming = inner.with_type_params(inner.params.clone() ++ type_params.lifetimes.clone());
   let params = naming.parse_typed_names(type_params.rest.expect_sym("("), ")");
   params.value.refuse_templates();
   let ret = naming.parse_result(params.rest.expect_sym("->"));
@@ -22,50 +22,45 @@ fn trait_func_after(self: TypeNames, tokens: &[Token@compiler/lex], trait: InTra
     let block = inner.parse_block(using_list.rest);
     Parsed(value: Some(value: block.value), rest: block.rest)
   } else { Parsed(value: None(), rest: using_list.rest) };
-  if body.value == None() { body.rest.refuse_test_here(&name.value); };
-  let tests = trait.outside.parse_tests(body.rest, Subject(name: self.identity_here(name.value, trait.public), owner: Some(value: trait.at)), empty_vec());
-  GotTraitFunc(func: TraitFunc(at: tokens.first().at, name: self.identity_here(name.value, trait.public),
+  let has_default = body.value != None();
+  if not has_default { body.rest.refuse_test_here(&name.value); };
+  let fn_id = self.identity_here(name.value, trait.public);
+  let tests = trait.outside.parse_tests(body.rest, Subject(name: fn_id.clone(), owner: Some(value: trait.at.clone())), empty_vec());
+  GotTraitFunc(func: TraitFunc(at: tokens.first().at, name: fn_id,
     type_params: type_params.values, explicit_count: type_params.explicit_count, constraints: type_params.constraints,
-    params: lending.params, ret: lending.ret, lent: lending.lent, ambients: using_list.value, has_default: body.value != None(),
+    params: lending.params, ret: lending.ret, lent: lending.lent, ambients: using_list.value, has_default: has_default,
     is_const: is_const), body: body.value, tests: tests.value, rest: tests.rest)
 }
 
-fn default_func(self: TraitFunc@compiler/source, trait: TypeConstraint@compiler/source, params: &Vec[string], body: Block@compiler/source)
+fn default_func(self: &TraitFunc@compiler/source, trait: &TypeConstraint@compiler/source, params: &Vec[string], body: Block@compiler/source)
   -> Func@compiler/source {
-  Func(at: self.at, name: self.default_function(), type_params: [self_param@compiler/source].to_vec() ++ params ++ self.type_params,
-    explicit_count: 0, constraints: [trait].to_vec() ++ self.constraints, params: self.params.map(|p| p.as_whole()), ret: self.ret, lent: self.lent,
-    ambients: self.ambients, body: body, test: None(), impl_of: None(), is_const: self.is_const)
+  Func(at: self.at.clone(), name: self.default_function(), type_params: [self_param@compiler/source].to_vec() ++ params.clone() ++ self.type_params.clone(),
+    explicit_count: 0, constraints: [trait.clone()].to_vec() ++ self.constraints.clone(), params: self.params.map(|p| p.clone().as_whole()), ret: self.ret.clone(), lent: self.lent.clone(),
+    ambients: self.ambients.clone(), body: body, test: None(), impl_of: None(), is_const: self.is_const)
 }
 
 fn as_whole(self: Param@compiler/source) -> Param@compiler/source {
   if self.passing == ByRest@compiler/source() { let mut whole = self; whole.passing = ByValue@compiler/source(); whole } else { self }
 }
 
-fn trait_funcs_loop(self: TypeNames, tokens: &[Token@compiler/lex], trait: InTrait, before: Vec[GotTraitFunc]) -> Parsed[Vec[GotTraitFunc]] {
-  if tokens.is_sym("}") { Parsed(value: before, rest: tokens.after()) } else {
+record GotTraitFuncs { funcs: Vec[TraitFunc@compiler/source], defaults: Vec[Func@compiler/source], rest: &[Token@compiler/lex] }
+
+fn trait_funcs_loop(self: &TypeNames, tokens: &[Token@compiler/lex], trait: &InTrait, own: &TypeConstraint@compiler/source,
+  names: &Vec[string], funcs: Vec[TraitFunc@compiler/source], defaults: Vec[Func@compiler/source]) -> GotTraitFuncs {
+  if tokens.is_sym("}") { GotTraitFuncs(funcs: funcs, defaults: defaults, rest: tokens.after()) } else {
     tokens.refuse_test_first();
     let one = self.parse_trait_func(tokens, trait);
-    self.trait_funcs_loop(one.rest, trait, before.push(one))
+    let next_defaults = match one.body {
+      None() => defaults,
+      Some(body) => defaults.push(one.func.default_func(own, names, body)) ++ one.tests
+    };
+    self.trait_funcs_loop(one.rest, trait, own, names, funcs.push(one.func), next_defaults)
   }
 }
 
 record GotTrait { decl: TraitDecl@compiler/source, defaults: Vec[Func@compiler/source], rest: &[Token@compiler/lex] }
 
-fn default_funcs(self: &[GotTraitFunc], trait: TypeConstraint@compiler/source, params: &Vec[string]) -> Vec[Func@compiler/source] {
-  let mut made = empty_vec();
-  for one in self {
-    match one.body {
-      None() => {},
-      Some(body) => {
-        made = made.push(one.func.default_func(trait, params, body));
-        for test_of in one.tests { made = made.push(test_of); }
-      }
-    }
-  }
-  made
-}
-
-fn parse_trait(self: TypeNames, tokens: &[Token@compiler/lex], public: bool) -> GotTrait {
+fn parse_trait(self: &TypeNames, tokens: &[Token@compiler/lex], public: bool) -> GotTrait {
   let name = tokens.after().expect_capital("a trait");
   let params = if name.rest.is_sym("[") { self.trait_params_loop(name.rest.after(), empty_vec()) }
     else { Parsed(value: empty_vec(), rest: name.rest) };
@@ -78,25 +73,27 @@ fn parse_trait(self: TypeNames, tokens: &[Token@compiler/lex], public: bool) -> 
       params: empty_vec(), asked: empty_vec(), funcs: empty_vec(), members: members.value), defaults: empty_vec(), rest: members.rest)
   } else {
     let names = params.value.trait_param_names@compiler/source();
-    let inside = self.with_type_params(names);
+    let inside = self.with_type_params(names.clone());
     let asked: Parsed[Vec[TraitRef@compiler/source]] = if params.rest.is_sym(":") { inside.join_traits(params.rest.after()) }
       else { Parsed(value: empty_vec(), rest: params.rest) };
-    let funcs = inside.trait_funcs_loop(asked.rest.expect_sym("{"), InTrait(at: tokens.first().at, public: public, outside: self), empty_vec());
+    let in_trait = InTrait(at: tokens.first().at, public: public, outside: self.clone());
     let own = TypeConstraint@compiler/source(param: self_param@compiler/source, trait: pack_site@compiler/source(&tokens.first().at, &name.value),
-      args: names.map(|n| TParam@compiler/source(name: n)));
+      args: names.map(|n| TParam@compiler/source(name: n.clone())));
+    let got = inside.trait_funcs_loop(asked.rest.expect_sym("{"), &in_trait, &own, &names, empty_vec(), empty_vec());
     GotTrait(decl: TraitDecl(at: tokens.first().at, name: self.identity_here(name.value, public),
-      params: params.value, asked: asked.value, funcs: funcs.value.map(|f| f.func), members: empty_vec()), defaults: funcs.value.default_funcs(own, &names), rest: funcs.rest)
+      params: params.value, asked: asked.value, funcs: got.funcs, members: empty_vec()), defaults: got.defaults, rest: got.rest)
   }
 }
 
 const out_word: string = "out"
 
-fn trait_params_loop(self: TypeNames, tokens: &[Token@compiler/lex], before: Vec[TraitParam@compiler/source])
+fn trait_params_loop(self: &TypeNames, tokens: &[Token@compiler/lex], before: Vec[TraitParam@compiler/source])
   -> Parsed[Vec[TraitParam@compiler/source]] {
   let output = tokens.is_word(&out_word) and tokens.after().first().ident_of().len() > 0;
   let start = if output { tokens.after() } else { tokens };
   let is_trait = start.starts_trait_param();
   let written = (if is_trait { start.after() } else { start }).expect_capital("a type parameter");
+  let written_name = written.value.clone();
   let named = if is_trait { Parsed(value: written.value.as_trait_param@compiler/source(), rest: written.rest) } else { written };
   let earlier = [self_param@compiler/source].to_vec() ++ before.trait_param_names@compiler/source();
   let default = if named.rest.is_sym("=") {
@@ -104,7 +101,7 @@ fn trait_params_loop(self: TypeNames, tokens: &[Token@compiler/lex], before: Vec
     Parsed(value: Some(value: t.value), rest: t.rest)
   } else { Parsed(value: None(), rest: named.rest) };
   if default.value == None() and before.any(|p| p.default != None()) {
-    fail@compiler/report(&tokens.first().at, &("'" ++ written.value
+    fail@compiler/report(&tokens.first().at, &("'" ++ written_name
       ++ "' follows a type parameter with a default, so it needs a default too"))
   };
   let done = before.push(TraitParam@compiler/source(name: named.value, output: output, default: default.value));
@@ -112,7 +109,7 @@ fn trait_params_loop(self: TypeNames, tokens: &[Token@compiler/lex], before: Vec
   else { Parsed(value: done, rest: default.rest.expect_sym("]")) }
 }
 
-fn member_types(self: TypeNames, tokens: &[Token@compiler/lex]) -> Parsed[Vec[Ty@compiler/source]] {
+fn member_types(self: &TypeNames, tokens: &[Token@compiler/lex]) -> Parsed[Vec[Ty@compiler/source]] {
   let one = self.parse_type(tokens);
   if one.rest.is_sym("|") {
     let more = self.member_types(one.rest.after());

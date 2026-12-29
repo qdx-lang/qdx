@@ -1,3 +1,4 @@
+#[derive(Clone)]
 record Use { from: string, to: string, name: string, at: Pos@compiler/source }
 
 record Walk { r: Resolver, from: string, uses: Map[string, Use], tuple_sizes: Map[i64, bool], counts_before_rest: Map[string, i64] }
@@ -15,8 +16,10 @@ fn with_rest_size(self: Walk, name: &string, given: i64) -> Walk {
 }
 
 fn counts_before_rest(self: &[Func@compiler/source]) -> Map[string, i64] {
-  self.filter(|f| f.params.any(|p| p.passing == ByRest@compiler/source()))
-    .fold(empty_map(), |counts, f| counts.with_entry(f.name.bare_name@compiler/source(), f.params.len() - 1))
+  self.fold(empty_map(), |counts, f|
+    if f.params.any(|p| p.passing == ByRest@compiler/source()) {
+      counts.with_entry(f.name.bare_name@compiler/source(), f.params.len() - 1)
+    } else { counts })
 }
 
 fn is_outside_the_rule(self: &string) -> bool { self.is_privileged_address@compiler/source() }
@@ -26,19 +29,24 @@ test may_use_each_other_is_for_directories_every_program_has {
   "std/ops".may_use_each_other("std/math") and not "std/ops".may_use_each_other("std/arch") and not "app".may_use_each_other("std/ops")
 }
 
-fn with_use(self: Walk, identity: &string, at: Pos@compiler/source) -> Walk {
-  match self.r.places.value_of(&identity) {
-    None() => self,
+fn with_use(self: Walk, identity: &string, at: &Pos@compiler/source) -> Walk {
+  let declared_mod = match self.r.places.value_of(identity) {
+    None() => None(),
     Some(declared) =>
       if declared.module == self.from or declared.module.is_outside_the_rule() or self.r.is_builtin(identity)
-        or self.from.may_use_each_other(&declared.module) { self }
-      else {
-        let seen = Use(from: self.from, to: declared.module,
-          name: identity.bare_name@compiler/source(), at: at);
-        let mut updated = self;
-        updated.uses = updated.uses.with_first_entry(updated.from ++ "\n" ++ declared.module, seen);
-        updated
-      }
+        or self.from.may_use_each_other(&declared.module) { None() }
+      else { Some(value: declared.module.clone()) }
+  };
+  match declared_mod {
+    None() => self,
+    Some(to_mod) => {
+      let key = self.from.clone() ++ "\n" ++ to_mod.clone();
+      let seen = Use(from: self.from.clone(), to: to_mod,
+        name: identity.bare_name@compiler/source(), at: at.clone());
+      let mut updated = self;
+      updated.uses = updated.uses.with_first_entry(key, seen);
+      updated
+    }
   }
 }
 test with_use_never_takes_a_builtin_for_a_use_of_the_program {
@@ -49,34 +57,39 @@ test with_use_never_takes_a_builtin_for_a_use_of_the_program {
     updated
   };
   let w = Walk(r: r, from: "std/fmt", uses: empty_map(), tuple_sizes: empty_map(), counts_before_rest: empty_map());
-  w.with_use("f64", at).uses.len() == 0 and w.with_use("half", at).uses.len() == 1
+  let w1 = w.with_use("f64", &at);
+  w1.uses.len() == 0 and w1.with_use("half", &at).uses.len() == 1
 }
 
-fn uses_in_type(self: Walk, at: Pos@compiler/source, t: &Ty@compiler/source) -> Walk {
+fn uses_in_type(self: Walk, at: &Pos@compiler/source, t: &Ty@compiler/source) -> Walk {
   match t {
     TRecord(name, args) | TUnion(name, args) => self.with_use(&name, at).uses_in_types(at, &args),
     TFn(params, ret, _) => self.uses_in_types(at, &params).uses_in_type(at, &ret.inside),
-    TPolyFn(_, constraints, params, ret, _) => self.uses_of_constraints(&at, &constraints).uses_in_types(at, &params).uses_in_type(at, &ret.inside),
+    TPolyFn(_, constraints, params, ret, _) => self.uses_of_constraints(at, &constraints).uses_in_types(at, &params).uses_in_type(at, &ret.inside),
     TVec(elem) => self.uses_in_type(at, &elem.inside),
     TTuple(items) => self.with_tuple_size(items.len()).uses_in_types(at, &items),
-    TTraits(traits) => self.uses_of_constraints(&at, &traits),
+    TTraits(traits) => self.uses_of_constraints(at, &traits),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TParam(_) | TSimd(_) => self
   }
 }
 
-fn uses_in_types(self: Walk, at: Pos@compiler/source, types: &[Ty@compiler/source]) -> Walk {
+fn uses_in_types(self: Walk, at: &Pos@compiler/source, types: &[Ty@compiler/source]) -> Walk {
   match types {
     [] => self,
     [head, ..tail] => self.uses_in_type(at, &head).uses_in_types(at, tail)
   }
 }
 
-fn with_free_use(self: Walk, bound: &List[string], name: &string, at: Pos@compiler/source) -> Walk {
-  if bound.contains(&name) { self } else { self.with_use(name, at) }
+fn uses_in_params(self: Walk, at: &Pos@compiler/source, params: &[Param@compiler/source]) -> Walk {
+  params.fold(self, |w, p| w.uses_in_type(at, &p.type))
+}
+
+fn with_free_use(self: Walk, bound: &List[string], name: &string, at: &Pos@compiler/source) -> Walk {
+  if bound.contains(name) { self } else { self.with_use(name, at) }
 }
 
 trait Uses {
-  fn uses_in(self, bound: List[string], w: Walk) -> Walk {
+  fn uses_in(&self, bound: &List[string], w: Walk) -> Walk {
     $(fold_fields[Expr@compiler/source](code { self }, code { w }, fn[F: Uses]|found, part| code { $part.uses_in(bound, $found) }))
   }
 }
@@ -88,38 +101,44 @@ impl Uses for Init@compiler/source {}
 impl[T: Uses] Uses for Vec[T] {}
 
 impl Uses for Expr@compiler/source {
-  fn uses_in(self: Expr@compiler/source, bound: List[string], w: Walk) -> Walk {
+  fn uses_in(self: &Expr@compiler/source, bound: &List[string], w: Walk) -> Walk {
     match self.kind {
-      EVar(name) | EMut(name) => w.with_free_use(&bound, &name, self.at),
-      EFnRef(name, type_args) => w.with_free_use(&bound, &name, self.at).uses_in_types(self.at, &type_args),
+      EVar(name) | EMut(name) => w.with_free_use(bound, &name, &self.at),
+      EFnRef(name, type_args) => w.with_free_use(bound, &name, &self.at).uses_in_types(&self.at, &type_args),
       ECall(name, type_args, args, dotted, lookup) => args.uses_in(bound,
-        (if lookup.calls_local(dotted, &name, &bound) { w } else { w.with_use(&name, self.at) }).with_rest_size(&name, args.len())
-          .uses_in_types(self.at, &type_args)),
+        (if lookup.calls_local(dotted, &name, bound) { w } else { w.with_use(&name, &self.at) }).with_rest_size(&name, args.len())
+          .uses_in_types(&self.at, &type_args)),
       ETuple(items) => items.uses_in(bound, w.with_tuple_size(items.len())),
-      EClosure(types, params, body, _) => body.uses_in(bound.bind_names@compiler/source(&params), w.uses_of_constraints(&self.at, &types.constraints)),
-      EMake(name, type_args, inits) => inits.uses_in(bound, w.with_use(&name, self.at).uses_in_types(self.at, &type_args)),
-      EList(items, empty, item) => items.uses_in(bound, w.with_use(&empty, self.at).with_use(&item, self.at)),
-      EFor(items, body, reads, empty, item) => {
-        let inside = walked_names@compiler/source() ++ bound;
-        body.uses_in(inside, reads.uses_in(inside, items.uses_in(bound, w.with_use(&empty, self.at).with_use(&item, self.at))))
+      EClosure(types, params, body, _) => {
+        let next_bound = bound.clone().bind_names@compiler/source(&params);
+        body.uses_in(&next_bound, w.uses_of_constraints(&self.at, &types.constraints))
       },
-      EAssign(name, _, value) => value.uses_in(bound, w.with_free_use(&bound, &name, self.at)),
+      EMake(name, type_args, inits) => inits.uses_in(bound, w.with_use(&name, &self.at).uses_in_types(&self.at, &type_args)),
+      EList(items, empty, item) => items.uses_in(bound, w.with_use(&empty, &self.at).with_use(&item, &self.at)),
+      EFor(items, body, reads, empty, item) => {
+        let inside = walked_names@compiler/source() ++ bound.clone();
+        body.uses_in(&inside, reads.uses_in(&inside, items.uses_in(bound, w.with_use(&empty, &self.at).with_use(&item, &self.at))))
+      },
+      EAssign(name, _, value) => value.uses_in(bound, w.with_free_use(bound, &name, &self.at)),
       others => self.kind.uses_in(bound, w)
     }
   }
 }
 
 impl Uses for AmbientBind@compiler/source {
-  fn uses_in(self: AmbientBind@compiler/source, bound: List[string], w: Walk) -> Walk {
-    self.value.uses_in(bound, w.with_use(&self.name, self.at))
+  fn uses_in(self: &AmbientBind@compiler/source, bound: &List[string], w: Walk) -> Walk {
+    self.value.uses_in(bound, w.with_use(&self.name, &self.at))
   }
 }
 
 impl Uses for Arm@compiler/source {
-  fn uses_in(self: Arm@compiler/source, bound: List[string], w: Walk) -> Walk { self.body.uses_in(bound.bind_names@compiler/source(&self.arm_binders()), w) }
+  fn uses_in(self: &Arm@compiler/source, bound: &List[string], w: Walk) -> Walk {
+    let next_bound = bound.clone().bind_names@compiler/source(&self.arm_binders());
+    self.body.uses_in(&next_bound, w)
+  }
 }
 
-fn uses_in_annotation(self: Walk, at: Pos@compiler/source, annotation: &Option[Ty@compiler/source])
+fn uses_in_annotation(self: Walk, at: &Pos@compiler/source, annotation: &Option[Ty@compiler/source])
   -> Walk {
   match annotation {
     None() => self,
@@ -128,23 +147,23 @@ fn uses_in_annotation(self: Walk, at: Pos@compiler/source, annotation: &Option[T
 }
 
 impl Uses for Block@compiler/source {
-  fn uses_in(self: Block@compiler/source, bound: List[string], w: Walk) -> Walk {
-    let mut names = bound;
+  fn uses_in(self: &Block@compiler/source, bound: &List[string], w: Walk) -> Walk {
+    let mut names = bound.clone();
     let mut found = w;
-    for s in self.stmts {
+    for s in &self.stmts {
       match s {
         SLet(at, name, annotation, value) | SLetMut(at, name, annotation, value) => {
-          found = value.uses_in(names, found.uses_in_annotation(at, &annotation));
-          names = Cons(head: name, tail: names);
+          found = value.uses_in(&names, found.uses_in_annotation(&at, &annotation));
+          names = Cons(head: name.clone(), tail: names);
         },
         SLetTuple(at, pat, annotation, value) => {
-          found = value.uses_in(names, found.uses_in_annotation(at, &annotation));
-          names = names.bind_names@compiler/source(&pat.let_pattern_names());
+          found = value.uses_in(&names, found.uses_in_annotation(&at, &annotation));
+          names = names.bind_names@compiler/source(&pat.pattern_names());
         },
-        SExpr(value) | SBlock(value) => { found = value.uses_in(names, found); }
+        SExpr(value) | SBlock(value) => { found = value.uses_in(&names, found); }
       }
     }
-    self.result.uses_in(names, found)
+    self.result.uses_in(&names, found)
   }
 }
 
@@ -153,17 +172,18 @@ fn walk_from(self: Walk, at: &Pos@compiler/source) -> Walk {
 }
 
 fn uses_in_ambients(self: Walk, ambients: &[AmbientDecl@compiler/source]) -> Walk {
-  ambients.fold(self, |found, a| found.walk_from(&a.at).uses_in_type(a.at, &a.type))
+  ambients.fold(self, |found, a| found.walk_from(&a.at).uses_in_type(&a.at, &a.type))
 }
 
 fn uses_in_funcs(self: Walk, funcs: &[Func@compiler/source]) -> Walk {
   funcs.fold(self, |w, f| {
-    let signature = w.walk_from(&f.at).uses_in_types(f.at, &([f.ret].to_vec() ++ f.params.param_types@compiler/source()));
-    let implemented = match f.impl_of {
+    let signature = w.walk_from(&f.at).uses_in_type(&f.at, &f.ret).uses_in_params(&f.at, &f.params);
+    let implemented = match &f.impl_of {
       None() => signature,
-      Some(trait) => signature.with_use(&trait, f.at)
+      Some(trait) => signature.with_use(&trait, &f.at)
     };
-    f.body.uses_in([].bind_names@compiler/source(&f.params.param_names@compiler/source()), implemented.uses_of_constraints(&f.at, &f.constraints))
+    let bound = [].bind_names@compiler/source(&f.params.param_names@compiler/source());
+    f.body.uses_in(&bound, implemented.uses_of_constraints(&f.at, &f.constraints))
   })
 }
 
@@ -172,30 +192,30 @@ fn uses_of_constraints(self: Walk, at: &Pos@compiler/source, constraints: &[Type
 }
 
 fn uses_in_impls(self: Walk, impls: &[ImplDecl@compiler/source]) -> Walk {
-  impls.fold(self, |w, i| w.walk_from(&i.at).with_use(&i.trait, i.at).uses_in_types(i.at, &([i.for_type].to_vec() ++ i.trait_args))
+  impls.fold(self, |w, i| w.walk_from(&i.at).with_use(&i.trait, &i.at).uses_in_type(&i.at, &i.for_type).uses_in_types(&i.at, &i.trait_args)
     .uses_of_constraints(&i.at, &i.constraints))
 }
 
 fn uses_in_traits(self: Walk, traits: &[TraitDecl@compiler/source]) -> Walk {
-  traits.fold(self, |w, t| t.asked.fold(w.walk_from(&t.at), |found, r| found.with_use(&r.name, t.at).uses_in_types(t.at, &r.args))
+  traits.fold(self, |w, t| t.asked.fold(w.walk_from(&t.at), |found, r| found.with_use(&r.name, &t.at).uses_in_types(&t.at, &r.args))
     .uses_in_trait_funcs(&t.funcs))
 }
 
 fn uses_in_trait_funcs(self: Walk, funcs: &[TraitFunc@compiler/source]) -> Walk {
   match funcs {
     [] => self,
-    [head, ..tail] => self.uses_in_types(head.at, &([head.ret].to_vec() ++ head.params.param_types@compiler/source()))
+    [head, ..tail] => self.uses_in_type(&head.at, &head.ret).uses_in_params(&head.at, &head.params)
       .uses_of_constraints(&head.at, &head.constraints).uses_in_trait_funcs(tail)
   }
 }
 
 fn uses_in_consts(self: Walk, consts: &[ConstDecl@compiler/source]) -> Walk {
-  consts.fold(self, |w, c| c.value.uses_in([], w.walk_from(&c.at).uses_in_annotation(c.at, &c.type)))
+  consts.fold(self, |w, c| c.value.uses_in(&[], w.walk_from(&c.at).uses_in_annotation(&c.at, &c.type)))
 }
 
 fn uses_in_notes(self: Walk, notes: &[NoteDecl@compiler/source]) -> Walk {
-  notes.fold(self, |w, n| match n.kind {
-    NkExpr(value) => value.uses_in([], w),
+  notes.fold(self, |w, n| match &n.kind {
+    NkExpr(value) => value.uses_in(&[], w),
     NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => w
   })
 }
@@ -206,7 +226,7 @@ fn uses_in_field_notes(self: Walk, fields: &[Param@compiler/source]) -> Walk {
 
 fn uses_in_records(self: Walk, records: &[RecordDecl@compiler/source]) -> Walk {
   records.fold(self, |w, r| w.walk_from(&r.at)
-    .uses_in_types(r.at, &r.fields.param_types@compiler/source())
+    .uses_in_params(&r.at, &r.fields)
     .uses_in_notes(&r.notes)
     .uses_in_field_notes(&r.fields))
 }
@@ -214,7 +234,7 @@ fn uses_in_records(self: Walk, records: &[RecordDecl@compiler/source]) -> Walk {
 fn uses_in_cases(self: Walk, cases: &[CaseDecl@compiler/source]) -> Walk {
   match cases {
     [] => self,
-    [head, ..tail] => self.uses_in_types(head.at, &head.fields.param_types@compiler/source())
+    [head, ..tail] => self.uses_in_params(&head.at, &head.fields)
       .uses_in_notes(&head.notes)
       .uses_in_field_notes(&head.fields)
       .uses_in_cases(tail)
@@ -229,24 +249,30 @@ fn in_key_order(self: &Map[string, Use], later: &Vec[Use]) -> Vec[Use] {
   self.entries().values_then(later)
 }
 
-fn values_then(self: &Vec[MapEntry[string, Use]], later: &Vec[Use]) -> Vec[Use] { self.map(|e| e.value) ++ later }
+fn values_then(self: &Vec[MapEntry[string, Use]], later: &Vec[Use]) -> Vec[Use] { self.map(|e| e.value.clone()) ++ later.clone() }
 
 fn edges_from(self: &Map[string, Vec[Use]], module: &string) -> Vec[Use] {
-  match self.value_of(&module) {
+  match self.value_of(module) {
     None() => empty_vec(),
-    Some(edges) => edges
+    Some(edges) => edges.clone()
   }
 }
 
 fn adjacency_of(self: &Vec[Use], adj: Map[string, Vec[Use]]) -> Map[string, Vec[Use]] {
-  self.fold(adj, |adj, item| adj.with_entry(item.from, [item].to_vec() ++ adj.edges_from(&item.from)))
+  self.fold(adj, |adj, item| {
+    let next = [item.clone()].to_vec() ++ adj.edges_from(&item.from);
+    adj.with_entry(item.from.clone(), next)
+  })
 }
 
 union RouteSearch { PathFound(steps: Vec[Use]), NoPath(visited: Map[string, bool]) }
 
 fn route(self: &Map[string, Vec[Use]], from: &string, to: &string, visited: Map[string, bool])
   -> RouteSearch {
-  self.route_through(&self.edges_from(from), to, visited)
+  match self.value_of(from) {
+    None() => NoPath(visited: visited),
+    Some(candidates) => self.route_through(candidates, to, visited)
+  }
 }
 
 fn route_through(self: &Map[string, Vec[Use]], candidates: &[Use], to: &string,
@@ -255,10 +281,10 @@ fn route_through(self: &Map[string, Vec[Use]], candidates: &[Use], to: &string,
     [] => NoPath(visited: visited),
     [head, ..tail] =>
       if visited.contains(&head.to) { self.route_through(tail, to, visited) }
-      else if head.to == to { PathFound(steps: [head].to_vec()) }
+      else if head.to == to { PathFound(steps: [head.clone()].to_vec()) }
       else {
-        match self.route(&head.to, to, visited.with_entry(head.to, true)) {
-          PathFound(rest) => PathFound(steps: [head].to_vec() ++ rest),
+        match self.route(&head.to, to, visited.with_entry(head.to.clone(), true)) {
+          PathFound(rest) => PathFound(steps: [head.clone()].to_vec() ++ rest),
           NoPath(done_visited) => self.route_through(tail, to, done_visited)
         }
       }
@@ -269,15 +295,15 @@ fn steps_text(self: &Vec[Use]) -> string {
   self.map(|use| "\n  " ++ use.from ++ " uses '" ++ use.name ++ "' from " ++ use.to ++ " at " ++ position_text@compiler/report(&use.at)).join("")
 }
 
-fn route_from(self: &Map[string, Vec[Use]], start: string, goal: &string) -> RouteSearch {
-  self.route(&start, goal, empty_map().with_entry(start, true))
+fn route_from(self: &Map[string, Vec[Use]], start: &string, goal: &string) -> RouteSearch {
+  self.route(start, goal, empty_map().with_entry(start.clone(), true))
 }
 
 fn check_each_use(self: &Map[string, Vec[Use]], uses: &Vec[Use]) -> i64 {
   for use in uses {
-    match self.route_from(use.to, &use.from) {
+    match self.route_from(&use.to, &use.from) {
       NoPath(_) => {},
-      PathFound(back) => { fail@compiler/report(&use.at, &("directories depend on each other:" ++ ([use].to_vec() ++ back).steps_text())) }
+      PathFound(back) => { fail@compiler/report(&use.at, &("directories depend on each other:" ++ ([use.clone()].to_vec() ++ back).steps_text())) }
     }
   }
   0
@@ -285,10 +311,11 @@ fn check_each_use(self: &Map[string, Vec[Use]], uses: &Vec[Use]) -> i64 {
 
 pub opaque record Layers { edges: Map[string, Vec[Use]], tuple_sizes: Vec[i64] }
 
-pub fn sizes_of_tuples(self: &Layers) -> Vec[i64] { self.tuple_sizes }
+pub fn sizes_of_tuples(self: &Layers) -> Vec[i64] { self.tuple_sizes.clone() }
 
 fn check_no_cycles(self: Resolver, prog: &Program@compiler/source) -> Layers {
-  let start = Walk(r: self, from: self.program_module, uses: empty_map(), tuple_sizes: empty_map().with_entry(0, true),
+  let from = self.program_module.clone();
+  let start = Walk(r: self, from: from, uses: empty_map(), tuple_sizes: empty_map().with_entry(0, true),
     counts_before_rest: prog.funcs.counts_before_rest());
   let found = start.uses_in_funcs(&prog.funcs)
     .uses_in_consts(&prog.consts)
@@ -298,43 +325,45 @@ fn check_no_cycles(self: Resolver, prog: &Program@compiler/source) -> Layers {
     .uses_in_impls(&prog.impls)
     .uses_in_ambients(&prog.ambients);
   let all = found.uses.in_key_order(&empty_vec());
-  let edges = all.reverse().adjacency_of(empty_map());
+  let edges = all.clone().reverse().adjacency_of(empty_map());
   edges.check_each_use(&all);
   Layers(edges: edges, tuple_sizes: found.tuple_sizes.entries().map(|e| e.key).sort())
 }
 
 pub fn no_layers() -> Layers { Layers(edges: empty_map(), tuple_sizes: [0].to_vec()) }
 
-fn found_use_cycle(self: &Layers, from: string, to: string, name: string, at: Pos@compiler/source) -> Option[string] {
+fn found_use_cycle(self: &Layers, from: string, to: string, name: string, at: &Pos@compiler/source) -> Option[string] {
   if from == to or to.len() == 0 or to.is_outside_the_rule()
     or from.may_use_each_other(&to) { None() }
   else {
-    let u = Use(from: from, to: to, name: name, at: at);
-    match self.edges.route_from(to, &from) {
+    match self.edges.route_from(&to, &from) {
       NoPath(_) => None(),
-      PathFound(back) => Some(value: "directories depend on each other:" ++ ([u].to_vec() ++ back).steps_text())
+      PathFound(back) => {
+        let u = Use(from: from, to: to, name: name, at: at.clone());
+        Some(value: "directories depend on each other:" ++ ([u].to_vec() ++ back).steps_text())
+      }
     }
   }
 }
 
 test found_use_cycle_skips_same_empty_and_core_and_detects_cycle {
   let at = Pos@compiler/source(file: "app/main.qdx", line: 1, col: 1);
-  let back_app = Use(from: "util", to: "app", name: "a", at: at);
+  let back_app = Use(from: "util", to: "app", name: "a", at: at.clone());
   let edges = empty_map()
     .with_entry("util", [back_app].to_vec())
-    .with_entry("<qdx>", [Use(from: "<qdx>", to: "app", name: "a", at: at)].to_vec())
-    .with_entry("app", [Use(from: "app", to: "app", name: "a", at: at)].to_vec())
-    .with_entry("", [Use(from: "", to: "app", name: "a", at: at)].to_vec());
+    .with_entry("<qdx>", [Use(from: "<qdx>", to: "app", name: "a", at: at.clone())].to_vec())
+    .with_entry("app", [Use(from: "app", to: "app", name: "a", at: at.clone())].to_vec())
+    .with_entry("", [Use(from: "", to: "app", name: "a", at: at.clone())].to_vec());
   let l = Layers(edges: edges, tuple_sizes: empty_vec());
-  l.found_use_cycle("app", "app", "x", at) == None()
-    and l.found_use_cycle("app", "", "x", at) == None()
-    and l.found_use_cycle("app", "<qdx>", "x", at) == None()
-    and l.found_use_cycle("app", "util", "x", at) != None()
-    and no_layers().found_use_cycle("app", "util", "x", at) == None()
+  l.found_use_cycle("app", "app", "x", &at) == None()
+    and l.found_use_cycle("app", "", "x", &at) == None()
+    and l.found_use_cycle("app", "<qdx>", "x", &at) == None()
+    and l.found_use_cycle("app", "util", "x", &at) != None()
+    and no_layers().found_use_cycle("app", "util", "x", &at) == None()
 }
 
 pub fn check_found_use(self: &Layers, from: string, to: string, name: string, at: Pos@compiler/source) -> i64 {
-  match self.found_use_cycle(from, to, name, at) {
+  match self.found_use_cycle(from, to, name, &at) {
     None() => 0,
     Some(msg) => fail@compiler/report(&at, &msg)
   }

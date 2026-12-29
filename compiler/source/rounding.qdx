@@ -31,6 +31,7 @@ test formats_have_the_limits_of_ieee_754 {
     and f128_format().infinity_bits() == exact_from_hex("7FFF0000000000000000000000000000")
 }
 
+#[derive(Clone)]
 record Ratio { over: ExactInt, under: ExactInt }
 
 fn in_units_of(self: Ratio, exponent: i64) -> Ratio {
@@ -38,14 +39,14 @@ fn in_units_of(self: Ratio, exponent: i64) -> Ratio {
   else { let mut updated = self; updated.over = updated.over.exact_shl(-exponent); updated }
 }
 
-fn whole_part(self: Ratio) -> ExactInt { self.over.exact_div(&self.under) }
+fn whole_part(self: &Ratio) -> ExactInt { self.over.clone().exact_div(&self.under) }
 
 fn round_to_even(self: Ratio) -> ExactInt {
   let whole = self.whole_part();
   let twice_rest = self.over.exact_rem(&self.under).exact_shl(1);
   let against_half = twice_rest.exact_cmp(&self.under);
   let one = 1.exact_from_int();
-  let is_odd = not whole.exact_bit_and(one).exact_is_zero();
+  let is_odd = not whole.clone().exact_bit_and(one.clone()).exact_is_zero();
   if against_half > 0 or (against_half == 0 and is_odd) { whole.exact_add(&one) } else { whole }
 }
 
@@ -63,10 +64,10 @@ fn decimal_ratio(digits: ExactInt, tens: i64) -> Ratio {
   else { Ratio(over: digits, under: power_of_ten(-tens)) }
 }
 
-fn unit_of(self: Ratio, format: &FloatFormat) -> i64 {
+fn unit_of(self: &Ratio, format: &FloatFormat) -> i64 {
   let magnitude = self.over.exact_bit_len() - self.under.exact_bit_len();
   let unit = (magnitude - format.precision).max(format.smallest_unit());
-  if self.in_units_of(unit).whole_part().exact_bit_len() > format.precision { unit + 1 } else { unit }
+  if self.clone().in_units_of(unit).whole_part().exact_bit_len() > format.precision { unit + 1 } else { unit }
 }
 
 fn nearest_bits(self: Ratio, format: &FloatFormat) -> Option[ExactInt] {
@@ -98,23 +99,26 @@ pub union FloatOutcome { FvValue(bits: ExactInt), FvTooLarge() }
 record Scaled { whole: ExactInt, unit: i64 }
 
 fn scale_value(self: ExactInt, format: &FloatFormat) -> Scaled {
-  let without_sign = if self.exact_cmp(&format.sign_bit()) >= 0 { self.exact_sub(&format.sign_bit()) } else { self };
+  let sign = format.sign_bit();
+  let negative = self.exact_cmp(&sign) >= 0;
+  let without_sign = if negative { self.exact_sub(&sign) } else { self };
   let one = 1.exact_from_int();
-  let hidden = one.exact_shl(format.precision - 1);
-  let exponent = without_sign.exact_shr(format.precision - 1);
+  let hidden = one.clone().exact_shl(format.precision - 1);
+  let exponent = without_sign.clone().exact_shr(format.precision - 1);
   let fraction = without_sign.exact_bit_and(hidden.exact_sub(&one));
   let size = if exponent.exact_is_zero() { Scaled(whole: fraction, unit: format.smallest_unit()) }
     else { Scaled(whole: fraction.exact_add(&hidden), unit: format.smallest_unit() + exponent.exact_low_word() - 1) };
-  if without_sign == self { size } else { let mut updated = size; updated.whole = updated.whole.exact_neg(); updated }
+  if not negative { size } else { let mut updated = size; updated.whole = updated.whole.exact_neg(); updated }
 }
 
 fn round_quotient(over: ExactInt, under: ExactInt, unit: i64, format: &FloatFormat) -> FloatOutcome {
   if over.exact_is_zero() { FvValue(bits: exact_zero()) }
   else {
+    let same_sign = over.neg == under.neg;
     let size = Ratio(over: over.exact_magnitude(), under: under.exact_magnitude()).in_units_of(-unit);
     match size.nearest_bits(format) {
       None() => FvTooLarge(),
-      Some(bits) => FvValue(bits: if over.neg == under.neg or bits.exact_is_zero() { bits } else { bits.exact_add(&format.sign_bit()) })
+      Some(bits) => FvValue(bits: if same_sign or bits.exact_is_zero() { bits } else { bits.exact_add(&format.sign_bit()) })
     }
   }
 }
@@ -134,9 +138,12 @@ test widen_bits_give_the_same_value_in_a_wider_type {
 
 pub fn calculate_as(self: WrittenFloat, format: &FloatFormat) -> FloatOutcome {
   match self {
-    WfLiteral(value) => match float_bits_of_decimal(value.digits.exact_magnitude(), value.tens, format) {
-      None() => FvTooLarge(),
-      Some(bits) => FvValue(bits: if value.digits.neg and not bits.exact_is_zero() { bits.exact_add(&format.sign_bit()) } else { bits })
+    WfLiteral(value) => {
+      let neg = value.digits.neg;
+      match float_bits_of_decimal(value.digits.exact_magnitude(), value.tens, format) {
+        None() => FvTooLarge(),
+        Some(bits) => FvValue(bits: if neg and not bits.exact_is_zero() { bits.exact_add(&format.sign_bit()) } else { bits })
+      }
     },
     WfNegated(of) => match of.calculate_as(format) {
       FvValue(bits) => {

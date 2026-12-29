@@ -8,12 +8,12 @@ fn capture_name(self: Capturing, inner: &List[string], name: string) -> Capturin
 fn capture_names(self: Capturing, inner: &List[string], names: &[string]) -> Capturing {
   match names {
     [] => self,
-    [head, ..tail] => self.capture_name(inner, head).capture_names(inner, tail)
+    [head, ..tail] => self.capture_name(inner, head.clone()).capture_names(inner, tail)
   }
 }
 
 trait Captures {
-  fn captures_in(self, inner: List[string], c: Capturing) -> Capturing {
+  fn captures_in(&self, inner: &List[string], c: Capturing) -> Capturing {
     $(fold_fields[Expr@compiler/source](code { self }, code { c }, fn[F: Captures]|found, part| code { $part.captures_in(inner, $found) }))
   }
 }
@@ -26,47 +26,66 @@ impl Captures for AmbientBind@compiler/source {}
 
 impl[T: Captures] Captures for Vec[T] {}
 
+fn pattern_names(self: &LetPattern@compiler/source) -> Vec[string] {
+  match self {
+    LpName(name) => if name == ignored_field@compiler/source { empty_vec() } else { [name.clone()].to_vec() },
+    LpTuple(items) => items.fold(empty_vec(), |all, item| all ++ item.pattern_names())
+  }
+}
+
 impl Captures for Expr@compiler/source {
-  fn captures_in(self: Expr@compiler/source, inner: List[string], c: Capturing) -> Capturing {
+  fn captures_in(self: &Expr@compiler/source, inner: &List[string], c: Capturing) -> Capturing {
     match self.kind {
-      EVar(name) | EFnRef(name, _) | EMut(name) => c.capture_name(&inner, name),
-      ECall(name, _, args, dotted, lookup) =>
-        args.captures_in(inner, if lookup.calls_local(dotted, &name, &(inner ++ c.outer)) { c.capture_name(&inner, name) } else { c }),
-      EClosure(_, _, _, captures) => c.capture_names(&inner, &captures),
-      EAssign(name, _, value) => value.captures_in(inner, c.capture_name(&inner, name)),
-      EFor(items, body, _, _, _) => body.captures_in(walked_names@compiler/source() ++ inner, items.captures_in(inner, c)),
+      EVar(name) | EFnRef(name, _) | EMut(name) => c.capture_name(inner, name.clone()),
+      ECall(name, _, args, dotted, lookup) => {
+        let next = if lookup.calls_local(dotted, &name, &(inner.clone() ++ c.outer.clone())) { c.capture_name(inner, name.clone()) } else { c };
+        args.captures_in(inner, next)
+      },
+      EClosure(_, _, _, captures) => c.capture_names(inner, &captures),
+      EAssign(name, _, value) => value.captures_in(inner, c.capture_name(inner, name.clone())),
+      EFor(items, body, _, _, _) => {
+        let after = items.captures_in(inner, c);
+        let next_inner = walked_names@compiler/source() ++ inner.clone();
+        body.captures_in(&next_inner, after)
+      },
       others => self.kind.captures_in(inner, c)
     }
   }
 }
 
 impl Captures for Arm@compiler/source {
-  fn captures_in(self: Arm@compiler/source, inner: List[string], c: Capturing) -> Capturing {
-    self.body.captures_in(inner.bind_names@compiler/source(&self.arm_binders()), c)
+  fn captures_in(self: &Arm@compiler/source, inner: &List[string], c: Capturing) -> Capturing {
+    let next_inner = inner.clone().bind_names@compiler/source(&self.arm_binders());
+    self.body.captures_in(&next_inner, c)
   }
 }
 
 impl Captures for Block@compiler/source {
-  fn captures_in(self: Block@compiler/source, inner: List[string], c: Capturing) -> Capturing {
-    let mut names = inner;
+  fn captures_in(self: &Block@compiler/source, inner: &List[string], c: Capturing) -> Capturing {
+    let mut names = inner.clone();
     let mut found = c;
-    for s in self.stmts {
+    for s in &self.stmts {
       match s {
         SLet(_, name, _, value) | SLetMut(_, name, _, value) => {
-          found = value.captures_in(names, found);
-          names = Cons(head: name, tail: names);
+          found = value.captures_in(&names, found);
+          names = Cons(head: name.clone(), tail: names);
         },
         SLetTuple(_, pat, _, value) => {
-          found = value.captures_in(names, found);
-          names = names.bind_names@compiler/source(&pat.let_pattern_names());
+          found = value.captures_in(&names, found);
+          names = names.bind_names@compiler/source(&pat.pattern_names());
         },
-        SExpr(value) | SBlock(value) => { found = value.captures_in(names, found); }
+        SExpr(value) | SBlock(value) => { found = value.captures_in(&names, found); }
       }
     }
-    self.result.captures_in(names, found)
+    self.result.captures_in(&names, found)
   }
 }
 
+fn captures_of_ref(self: &Expr@compiler/source, params: &Vec[string], outer: List[string]) -> Vec[string] {
+  let inner = [].bind_names@compiler/source(params);
+  self.captures_in(&inner, Capturing(outer: outer, found: empty_vec())).found
+}
+
 pub fn captures_of(self: Expr@compiler/source, params: &Vec[string], outer: List[string]) -> Vec[string] {
-  self.captures_in([].bind_names@compiler/source(&params), Capturing(outer: outer, found: empty_vec())).found
+  self.captures_of_ref(params, outer)
 }

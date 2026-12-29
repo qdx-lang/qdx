@@ -329,7 +329,7 @@ pub fn type_name(self: &Ty) -> string {
     TPointer() => "pointer",
     TTraits(traits) => trait_set_text(&traits),
     TRecord(name, args) | TUnion(name, args) => if name == borrow_type and args.len() == 1 { "&" ++ args.at(0).type_name() } else { (if name == slice_type { "&" } else { name }) ++ args.type_args_text() },
-    TParam(name) => name.shown_param(),
+    TParam(name) => name.clone().shown_param(),
     TFn(params, ret, modes) => "fn(" ++ params.param_type_names(&modes).join(", ") ++ ") -> " ++ ret.type_name(),
     TPolyFn(type_params, constraints, params, ret, modes) =>
       "fn[" ++ type_params.poly_param_texts(&constraints).join(", ") ++ "]("
@@ -351,7 +351,10 @@ fn type_args_text(self: &Vec[Ty]) -> string {
 pub const mut_mark: string = "&mut "
 
 fn param_type_names(self: &Vec[Ty], modes: &[ParamMode]) -> Vec[string] {
-  self.fold(empty_vec(), |names, t| names.push((if modes.mode_at(names.len()) == ModeMut() { mut_mark } else { "" }) ++ t.type_name()))
+  self.fold(empty_vec(), |names, t| {
+    let mark = if modes.mode_at(names.len()) == ModeMut() { mut_mark } else { "" };
+    names.push(mark ++ t.type_name())
+  })
 }
 test param_type_names_marks_each_mut_parameter {
   [t_i64(), TBool()].to_vec().param_type_names(&[ModeValue(), ModeMut()].to_vec()) == ["i64", "&mut bool"].to_vec()
@@ -366,32 +369,36 @@ pub fn bindings_of(self: &[string], args: &Vec[Ty]) -> Map[string, Ty] {
   let mut bindings: Map[string, Ty] = empty_map();
   let mut i = 0;
   for name in self {
-    if i < args.len() { bindings = bindings.with_first_entry(name, args.at(i)); }
+    if i < args.len() { bindings = bindings.with_first_entry(name.clone(), args.at(i).clone()); }
     i = i + 1;
   }
   bindings
 }
 
-pub fn substitute(self: Ty, bindings: Map[string, Ty]) -> Ty {
+fn substitute_in(self: Ty, bindings: &Map[string, Ty]) -> Ty {
   match self {
     TParam(name) => match bindings.value_of(&name) {
-      Some(value) => value,
-      None() => self
+      Some(value) => value.clone(),
+      None() => TParam(name: name)
     },
-    TRecord(name, args) => TRecord(name: name, args: args.substitute_all(&bindings)),
-    TUnion(name, args) => TUnion(name: name, args: args.substitute_all(&bindings)),
-    TFn(params, ret, modes) => TFn(params: params.substitute_all(&bindings), ret: box(ret.substitute(bindings)), modes: modes),
+    TRecord(name, args) => TRecord(name: name, args: args.substitute_all(bindings)),
+    TUnion(name, args) => TUnion(name: name, args: args.substitute_all(bindings)),
+    TFn(params, ret, modes) => TFn(params: params.substitute_all(bindings), ret: box(ret.substitute_in(bindings)), modes: modes),
     TPolyFn(type_params, constraints, params, ret, modes) => {
       let inner = bindings.without_bound_params(&type_params);
-      let constrained = constraints.map(|c| { let mut updated = c; updated.args = updated.args.substitute_all(&inner); updated }).open_sets();
-      TPolyFn(type_params: type_params, constraints: constrained, params: params.substitute_all(&inner), ret: box(ret.substitute(inner)),
+      let constrained = constraints.into_iter().map(|c| { let mut updated = c; updated.args = updated.args.substitute_all(&inner); updated }).collect().open_sets();
+      TPolyFn(type_params: type_params, constraints: constrained, params: params.substitute_all(&inner), ret: box(ret.substitute_in(&inner)),
         modes: modes)
     },
-    TVec(elem) => TVec(elem: box(elem.substitute(bindings))),
-    TTuple(items) => TTuple(items: items.substitute_all(&bindings)),
+    TVec(elem) => TVec(elem: box(elem.substitute_in(bindings))),
+    TTuple(items) => TTuple(items: items.substitute_all(bindings)),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TSimd(_) => self,
-    TTraits(traits) => make_trait_set(&traits.map(|c| { let mut updated = c; updated.args = updated.args.substitute_all(&bindings); updated }))
+    TTraits(traits) => make_trait_set(&traits.into_iter().map(|c| { let mut updated = c; updated.args = updated.args.substitute_all(bindings); updated }).collect())
   }
+}
+
+pub fn substitute(self: Ty, bindings: Map[string, Ty]) -> Ty {
+  self.substitute_in(&bindings)
 }
 test substitute_replaces_type_parameters_recursively {
   let empty: Map[string, Ty] = empty_map();
@@ -399,10 +406,10 @@ test substitute_replaces_type_parameters_recursively {
   TUnion(name: "List", args: [TParam(name: "T")].to_vec()).substitute(bindings).type_name() == "List[i64]"
 }
 
-pub fn substitute_all(self: &Vec[Ty], bindings: &Map[string, Ty]) -> Vec[Ty] { self.map(|t| t.substitute(bindings)) }
+pub fn substitute_all(self: &Vec[Ty], bindings: &Map[string, Ty]) -> Vec[Ty] { self.map(|t| t.clone().substitute_in(bindings)) }
 
 pub fn substitute_fields(self: &[Param], bindings: &Map[string, Ty]) -> Vec[Param] {
-  self.map(|p| { let mut updated = p; updated.type = updated.type.substitute(bindings); updated })
+  self.map(|p| { let mut updated = p.clone(); updated.type = updated.type.substitute_in(bindings); updated })
 }
 
 pub fn is_poly_fn(self: &Ty) -> bool {
@@ -415,7 +422,7 @@ pub fn is_poly_fn(self: &Ty) -> bool {
 
 pub fn shown_trait(self: &TypeConstraint) -> string {
   if self.trait.is_set_name() or self.trait.is_function_need() { self.args.map(|a| a.type_name()).join(" + ") }
-  else { self.trait ++ (if self.args.all(|a| a == TParam(name: self.param)) { "" } else { self.args.type_args_text() }) }
+  else { self.trait ++ (if self.args.all(|a| a == TParam(name: self.param.clone())) { "" } else { self.args.type_args_text() }) }
 }
 test shown_trait_leaves_out_arguments_that_are_the_type_itself {
   let on: fn(Ty) -> TypeConstraint = |arg| TypeConstraint(param: "T", trait: "Add", args: [arg].to_vec());
@@ -425,22 +432,26 @@ test shown_trait_leaves_out_arguments_that_are_the_type_itself {
 pub fn poly_param_texts(self: &[string], constraints: &[TypeConstraint]) -> Vec[string] {
   self.map(|name| {
     let traits = constraints.filter(|c| c.param == name).map(|c| c.shown_trait());
-    if traits.is_empty() { name.shown_param() } else { name.shown_param() ++ ": " ++ traits.join(" + ") }
+    if traits.is_empty() { name.clone().shown_param() } else { name.clone().shown_param() ++ ": " ++ traits.join(" + ") }
   })
 }
 
 fn without_bound_params(self: &Map[string, Ty], bound: &[string]) -> Map[string, Ty] {
-  self.entries().fold(empty_map(), |acc, e| if bound.contains(&e.key) { acc } else { acc.with_entry(e.key, e.value) })
+  let mut acc: Map[string, Ty] = empty_map();
+  for e in self.entries() {
+    if not bound.contains(&e.key) { acc = acc.with_entry(e.key.clone(), e.value.clone()); }
+  }
+  acc
 }
 
 pub fn substitute_cases(self: &[CaseDecl], bindings: &Map[string, Ty]) -> Vec[CaseDecl] {
-  self.map(|c| CaseDecl(at: c.at, name: c.name,
-  fields: c.fields.substitute_fields(bindings), notes: c.notes))
+  self.map(|c| CaseDecl(at: c.at.clone(), name: c.name.clone(),
+  fields: c.fields.substitute_fields(bindings), notes: c.notes.clone()))
 }
 test substitute_cases_replaces_case_field_types {
   let at = Pos(file: "a.qdx", line: 1, col: 1);
   let bindings = ["T"].to_vec().bindings_of(&[t_i64()].to_vec());
-  let c = CaseDecl(at: at, name: "some", fields: [plain_param("v", TParam(name: "T"))].to_vec(), notes: empty_vec());
+  let c = CaseDecl(at: at.clone(), name: "some", fields: [plain_param("v", TParam(name: "T"))].to_vec(), notes: empty_vec());
   let sub = [c].to_vec().substitute_cases(&bindings);
   sub == [CaseDecl(at: at, name: "some", fields: [plain_param("v", t_i64())].to_vec(), notes: empty_vec())].to_vec()
     and "f".instance_label(&empty_vec()) == "f" and "f".instance_label(&[t_i64()].to_vec()) == "f[i64]"
