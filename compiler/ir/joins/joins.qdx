@@ -7,16 +7,23 @@ record JoinFacts {
   addressed: OrderedMap@std/collections/ordered_map[string, bool]
 }
 
-fn join_pieces(self: Value@compiler/ir/tree) -> Option[(Atom@compiler/ir/tree, Atom@compiler/ir/tree)] {
+fn join_pieces['a](self: &'a Value@compiler/ir/tree) -> Option[(&'a Atom@compiler/ir/tree, &'a Atom@compiler/ir/tree)] {
   match self.kind {
-    VBinary(op, _, left, right) => if op == ArithAppend@compiler/check/checked() { Some(value: (left, right)) } else { None() },
+    VBinary(op, _, left, right) => if op == ArithAppend@compiler/check/checked() { Some(value: (&left, &right)) } else { None() },
     VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..) | VIf(..)
       | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..)
       | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
   }
 }
 
-fn joins_bytes(self: Value@compiler/ir/tree) -> bool { self.join_pieces() != None() }
+fn joins_bytes(self: &Value@compiler/ir/tree) -> bool {
+  match self.kind {
+    VBinary(op, _, _, _) => op == ArithAppend@compiler/check/checked(),
+    VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..) | VIf(..)
+      | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..)
+      | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
+  }
+}
 
 fn join_count(self: &Value@compiler/ir/tree, count: i64) -> i64 {
   match self.kind {
@@ -36,20 +43,23 @@ fn writes_memory(self: &Value@compiler/ir/tree) -> bool {
 fn address_names(self: &Value@compiler/ir/tree, names: OrderedMap@std/collections/ordered_map[string, bool])
   -> OrderedMap@std/collections/ordered_map[string, bool] {
   match self.kind {
-    VBuiltin(which, args) => if which == MRaw@compiler/check/builtins(op: RoAddr@compiler/check/builtins()) { args.names_read_in@compiler/ir/tree(&names) } else { names },
+    VBuiltin(which, args) => if which == MRaw@compiler/check/builtins(op: RoAddr@compiler/check/builtins()) { args.names_read_in@compiler/ir/tree(names) } else { names },
     others => self.kind.fold_parts[Value@compiler/ir/tree](names, |found, v| v.address_names(found))
   }
 }
 
-fn read_counts(self: Atom@compiler/ir/tree, counts: OrderedMap@std/collections/ordered_map[string, i64])
+fn read_counts(self: &Atom@compiler/ir/tree, counts: OrderedMap@std/collections/ordered_map[string, i64])
   -> OrderedMap@std/collections/ordered_map[string, i64] {
   match self.kind {
-    AVar(name) => counts.with_entry(name, counts.value_of(&name).unwrap_or(0) + 1),
+    AVar(name) => {
+      let next = counts.value_of(&name).copied().unwrap_or(0) + 1;
+      counts.with_entry(name.clone(), next)
+    },
     AInt(_) | ABool(_) | ABytes(_) | AFn(_) => counts
   }
 }
 
-fn piece_names(self: Value@compiler/ir/tree, names: OrderedMap@std/collections/ordered_map[string, bool])
+fn piece_names(self: &Value@compiler/ir/tree, names: OrderedMap@std/collections/ordered_map[string, bool])
   -> OrderedMap@std/collections/ordered_map[string, bool] {
   match self.kind {
     VBinary(op, _, left, right) =>
@@ -65,7 +75,7 @@ fn fresh_join_suffix() -> string {
 }
 
 trait JoinsSpliced {
-  fn splice_joins(self, pieces: OrderedMap@std/collections/ordered_map[string, bool]) -> self using (joins_next) {
+  fn splice_joins(self, pieces: &OrderedMap@std/collections/ordered_map[string, bool]) -> self using (joins_next) {
     $(map_fields[Term@compiler/ir/tree](code { self }, fn[F: JoinsSpliced]|part| code { $part.splice_joins(pieces) }))
   }
 }
@@ -83,21 +93,30 @@ impl[T: JoinsSpliced] JoinsSpliced for Vec[T] {}
 impl[T: JoinsSpliced] JoinsSpliced for Box[T] {}
 
 impl JoinsSpliced for Term@compiler/ir/tree {
-  fn splice_joins(self: Term@compiler/ir/tree, pieces: OrderedMap@std/collections/ordered_map[string, bool])
+  fn splice_joins(self: Term@compiler/ir/tree, pieces: &OrderedMap@std/collections/ordered_map[string, bool])
     -> Term@compiler/ir/tree using (joins_next) {
     let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
-    for step in self.steps {
+    for step in self.steps.into_iter() {
       let now = step.splice_joins(pieces);
-      match now.joined_block(&pieces) {
+      match now.joined_block(pieces) {
         Some(found) => { steps = found.body.splice_let(found.name, found.made, &fresh_join_suffix(), steps); },
         None() => { steps = steps.push(now); }
       }
     }
     let inner = Term@compiler/ir/tree(steps: steps, result: self.result.splice_joins(pieces)).ending_in_its_last_join();
-    let whole = match inner.result.block_body() {
-      Some(body) => if body.result.joins_bytes() { inner.splice_result(body, &fresh_join_suffix()) } else { inner },
-      None() => inner
+    let should_splice = match inner.result.block_body() {
+      Some(body) => body.result.joins_bytes(),
+      None() => false
     };
+    let whole = if should_splice {
+      match inner.result.block_body() {
+        Some(body) => {
+          let spliced_body = body.clone();
+          inner.splice_result(spliced_body, &fresh_join_suffix())
+        },
+        None() => inner
+      }
+    } else { inner };
     whole.rename_hidden_joins()
   }
 }
@@ -120,17 +139,22 @@ fn rename_hidden_joins(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree usi
   let mut now = self;
   let mut at = 0;
   while at < now.steps.len() {
-    match now.steps.at(at) {
-      StLet(name, made, bound) => {
-        if bound.joins_bytes() and now.steps.binds_after(at + 1, &name) {
-          let fresh = name ++ fresh_join_suffix();
-          let renames: OrderedMap@std/collections/ordered_map[string, string] = empty_ordered_map@std/collections/ordered_map();
-          let later = Term@compiler/ir/tree(steps: now.steps.slice(at + 1, now.steps.len()), result: now.result).rename@compiler/ir/tree(renames.with_entry(name, fresh), "", false).value;
-          let earlier = now.steps.truncate(at).push(StLet@compiler/ir/tree(name: fresh, made: made, value: bound));
-          now = Term@compiler/ir/tree(steps: earlier ++ later.steps, result: later.result);
-        }
-      },
-      StRun(_) | StFields(..) => {}
+    let hidden = match now.steps.at(at) {
+      StLet(name, _, bound) => bound.joins_bytes() and now.steps.binds_after(at + 1, &name),
+      StRun(_) | StFields(..) => false
+    };
+    if hidden {
+      let (name, made, bound) = match now.steps.at(at) {
+        StLet(name, made, bound) => (name.clone(), made, bound.clone()),
+        StRun(_) | StFields(..) => ("", false, now.result.clone())
+      };
+      let fresh = name.clone() ++ fresh_join_suffix();
+      let renames: OrderedMap@std/collections/ordered_map[string, string] = empty_ordered_map@std/collections/ordered_map();
+      let (earlier_steps, rest) = now.steps.split_off(at);
+      let tail = rest.without_first();
+      let later = Term@compiler/ir/tree(steps: tail, result: now.result).rename@compiler/ir/tree(renames.with_entry(name, fresh.clone()), "", false).value;
+      let earlier = earlier_steps.push(StLet@compiler/ir/tree(name: fresh, made: made, value: bound));
+      now = Term@compiler/ir/tree(steps: earlier ++ later.steps, result: later.result);
     }
     at = at + 1;
   }
@@ -138,25 +162,33 @@ fn rename_hidden_joins(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree usi
 }
 
 fn ending_in_its_last_join(self: Term@compiler/ir/tree) -> Term@compiler/ir/tree {
-  match self.result.copy_atom() {
-    None() => self,
+  let matches_last = match self.result.copy_atom() {
+    None() => false,
     Some(read) => match self.steps.last() {
-      None() => self,
+      None() => false,
       Some(last) => match last {
-        StLet(name, _, bound) =>
-          if name == read and bound.joins_bytes() { Term@compiler/ir/tree(steps: self.steps.without_last(), result: bound) } else { self },
-        StRun(_) | StFields(..) => self
+        StLet(name, _, bound) => name == read and bound.joins_bytes(),
+        StRun(_) | StFields(..) => false
       }
+    }
+  };
+  if not matches_last { self } else {
+    match self.steps.pop() {
+      VecItem(last, rest) => match last {
+        StLet(_, _, bound) => Term@compiler/ir/tree(steps: rest, result: bound),
+        StRun(_) | StFields(..) => Term@compiler/ir/tree(steps: rest, result: self.result)
+      },
+      VecEmpty() => Term@compiler/ir/tree(steps: empty_vec(), result: self.result)
     }
   }
 }
 
 record JoinedBlock { name: string, made: bool, body: Term@compiler/ir/tree }
 
-fn joined_block(self: Step@compiler/ir/tree, pieces: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[JoinedBlock] {
+fn joined_block(self: &Step@compiler/ir/tree, pieces: &OrderedMap@std/collections/ordered_map[string, bool]) -> Option[JoinedBlock] {
   match self {
     StLet(name, made, bound) => match bound.block_body() {
-      Some(body) => if body.result.joins_bytes() and pieces.is_set@compiler/ir/tree(&name) { Some(value: JoinedBlock(name: name, made: made, body: body)) } else { None() },
+      Some(body) => if body.result.joins_bytes() and pieces.is_set@compiler/ir/tree(&name) { Some(value: JoinedBlock(name: name.clone(), made: made, body: body.clone())) } else { None() },
       None() => None()
     },
     StRun(_) | StFields(..) => None()
@@ -171,39 +203,48 @@ fn holds_still(self: &Atom@compiler/ir/tree, facts: &JoinFacts) -> bool {
 }
 
 fn joined_later(self: &Vec[Step@compiler/ir/tree], start: i64, result: &Value@compiler/ir/tree, name: &string) -> bool {
-  let joins: fn(Value@compiler/ir/tree) -> bool = |v| v.joins_bytes() and v.mentions@compiler/ir/tree(name);
+  let joins: fn(&Value@compiler/ir/tree) -> bool = |v| v.joins_bytes() and v.mentions@compiler/ir/tree(name);
   let mut at = start;
-  while at < self.len() and not joins(self.at(at).value_in()) { at = at + 1; }
+  while at < self.len() and not joins(&self.at(at).value_in()) { at = at + 1; }
   at < self.len() or joins(result)
 }
 
-fn waits_for_its_join(self: Value@compiler/ir/tree, name: &string, steps: &Vec[Step@compiler/ir/tree], start: i64, result: &Value@compiler/ir/tree,
+fn waits_for_its_join(self: &Value@compiler/ir/tree, name: &string, steps: &Vec[Step@compiler/ir/tree], start: i64, result: &Value@compiler/ir/tree,
   facts: &JoinFacts) -> bool {
   match self.join_pieces() {
     None() => false,
     Some(pieces) => pieces.0.holds_still(facts) and pieces.1.holds_still(facts) and facts.once.is_set@compiler/ir/tree(name)
-      and facts.reads.value_of(&name) == Some(value: &1) and steps.joined_later(start, result, name)
+      and facts.reads.value_of(name) == Some(value: &1) and steps.joined_later(start, result, name)
   }
 }
 
-fn with_joins_waiting(self: &Term@compiler/ir/tree, facts: &JoinFacts) -> Term@compiler/ir/tree {
-  let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
-  for i in 0..self.steps.len() {
-    let now = self.steps.at(i).map_parts[Term@compiler/ir/tree](|t| t.with_joins_waiting(facts));
-    steps = steps.push(match now {
-      StLet(name, made, bound) =>
-        StLet@compiler/ir/tree(name: name, made: made or bound.waits_for_its_join(&name, &self.steps, i + 1, &self.result, facts), value: bound),
-      StRun(_) | StFields(..) => now
+fn with_joins_waiting(self: Term@compiler/ir/tree, facts: &JoinFacts) -> Term@compiler/ir/tree {
+  let count = self.steps.len();
+  let mut waits: Vec[bool] = vec_with_capacity(count);
+  for i in 0..count {
+    waits = waits.push(match self.steps.at(i) {
+      StLet(name, made, bound) => made or bound.waits_for_its_join(&name, &self.steps, i + 1, &self.result, facts),
+      StRun(_) | StFields(..) => false
     });
   }
+  let wait_flags = waits;
+  let steps = self.steps.into_iter().enumerate().map(|pair| {
+    let (i, step) = pair;
+    let now = step.map_parts[Term@compiler/ir/tree](|t| t.with_joins_waiting(facts));
+    match now {
+      StLet(name, _, bound) => StLet@compiler/ir/tree(name: name, made: wait_flags.at(i), value: bound),
+      StRun(_) | StFields(..) => now
+    }
+  }).collect();
   Term@compiler/ir/tree(steps: steps, result: self.result.map_parts[Term@compiler/ir/tree](|t| t.with_joins_waiting(facts)))
 }
 
 fn fuse_joins(self: IrFunc@compiler/ir/tree) -> IrFunc@compiler/ir/tree {
   if self.body.fold_parts[Value@compiler/ir/tree](0, |n, v| v.join_count(n)) < 2 or self.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.writes_memory()) { self }
   else {
+    let pieces = self.body.fold_parts[Value@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |found, v| v.piece_names(found));
     let spliced = with mut joins_next = 0 {
-      let mut updated = self; updated.body = updated.body.splice_joins(updated.body.fold_parts[Value@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |found, v| v.piece_names(found))); updated
+      let mut updated = self; updated.body = updated.body.splice_joins(&pieces); updated
     };
     let facts = JoinFacts(once: spliced.names_bound_once(), reads: spliced.body.fold_parts[Atom@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |found, a| a.read_counts(found)),
       addressed: spliced.body.fold_parts[Value@compiler/ir/tree](empty_ordered_map@std/collections/ordered_map(), |found, v| v.address_names(found)));

@@ -7,36 +7,46 @@ pub fn divide_by_multiplying(self: IrProgram@compiler/ir/tree) -> IrProgram@comp
   })
 }
 
-fn divided_by_numbers(self: Value@compiler/ir/tree, before: Vec[Atom@compiler/ir/tree]) -> Vec[Atom@compiler/ir/tree] {
+fn divided_by_numbers(self: &Value@compiler/ir/tree, before: Vec[Atom@compiler/ir/tree]) -> Vec[Atom@compiler/ir/tree] {
   match self.kind {
-    VBinary(op, _, left, right) => if op.is_division() and right.written_number() != None() { before.push(left) } else { before },
+    VBinary(op, _, left, right) => if op.is_division() and right.written_number() != None() { before.push(left.clone()) } else { before },
     others => self.kind.fold_parts[Value@compiler/ir/tree](before, |found, v| v.divided_by_numbers(found))
   }
 }
 
 fn keep_values(self: Term@compiler/ir/tree, divided: &Vec[Atom@compiler/ir/tree]) -> Term@compiler/ir/tree {
-  let names = divided.map(|a| a.kind);
-  Term@compiler/ir/tree(steps: self.steps.map(|s| match s {
-    StLet(name, is_read_once, value) => StLet@compiler/ir/tree(name: name, made: is_read_once and not names.contains(&AVar@compiler/ir/tree(name: name)), value: value.keep_values_in(divided)),
+  let names = divided.map(|a| a.kind.clone());
+  let steps = self.steps.into_iter().map(|s| match s {
+    StLet(name, is_read_once, value) => {
+      let kept_once = is_read_once and not names.contains(&AVar@compiler/ir/tree(name: name.clone()));
+      StLet@compiler/ir/tree(name: name, made: kept_once, value: value.keep_values_in(divided))
+    },
     StRun(value) => StRun@compiler/ir/tree(value: value.keep_values_in(divided)),
     StFields(fields, vectors, value) => StFields@compiler/ir/tree(names: fields, vectors: vectors, value: value.keep_values_in(divided))
-  }), result: self.result.keep_values_in(divided))
+  }).collect();
+  Term@compiler/ir/tree(steps: steps, result: self.result.keep_values_in(divided))
 }
 test keep_values_no_longer_reads_a_divided_value_only_once {
   let at = Pos@compiler/source(file: "", line: 0, col: 0);
-  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name));
+  let named: fn(string) -> Atom@compiler/ir/tree = |name| Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: name));
   let value = Value@compiler/ir/tree(at: at, kind: box(VAtom@compiler/ir/tree(a: named("x"))));
-  let sum: fn(bool) -> Step@compiler/ir/tree = |is_read_once| StLet@compiler/ir/tree(name: "sum", made: is_read_once, value: value);
-  let other = StLet@compiler/ir/tree(name: "other", made: true, value: value);
-  Term@compiler/ir/tree(steps: [sum(true), other].to_vec(), result: value).keep_values(&[named("sum")].to_vec())
+  let sum: fn(bool) -> Step@compiler/ir/tree = |is_read_once| StLet@compiler/ir/tree(name: "sum", made: is_read_once, value: value.clone());
+  let other = StLet@compiler/ir/tree(name: "other", made: true, value: value.clone());
+  Term@compiler/ir/tree(steps: [sum(true), other.clone()].to_vec(), result: value.clone()).keep_values(&[named("sum")].to_vec())
     == Term@compiler/ir/tree(steps: [sum(false), other].to_vec(), result: value)
 }
 
 fn keep_values_in(self: Value@compiler/ir/tree, divided: &Vec[Atom@compiler/ir/tree]) -> Value@compiler/ir/tree {
-  self.with_kind(self.kind.map_parts[Term@compiler/ir/tree](|inside| inside.keep_values(divided)))
+  Value@compiler/ir/tree(at: self.at, kind: box(self.kind.map_parts[Term@compiler/ir/tree](|inside| inside.keep_values(divided))))
 }
 
-fn is_division(self: ArithOp@compiler/check/checked) -> bool { self == ArithDiv@compiler/check/checked() or self == ArithMod@compiler/check/checked() }
+fn is_division(self: ArithOp@compiler/check/checked) -> bool {
+  match self {
+    ArithDiv() | ArithMod() => true,
+    ArithAdd() | ArithSub() | ArithMul() | ArithAppend() | ArithAnd() | ArithOr() | ArithBitAnd() | ArithBitOr()
+      | ArithBitXor() | ArithShiftLeft() | ArithShiftRight() | ArithShiftRightZero() => false
+  }
+}
 
 fn written_number(self: &Atom@compiler/ir/tree) -> Option[i64] {
   match self.kind {
@@ -52,59 +62,66 @@ record DividedValue { steps: Vec[Step@compiler/ir/tree], value: Value@compiler/i
 fn divide_in_term(self: Term@compiler/ir/tree, first: i64) -> DividedTerm {
   let mut steps: Vec[Step@compiler/ir/tree] = vec_with_capacity(self.steps.len());
   let mut next = first;
-  for step in self.steps {
-    let divided = step.value_in().divide_in_value(next);
-    for before in divided.steps { steps = steps.push(before); }
-    steps = steps.push(step.with_value(divided.value));
-    next = divided.next;
+  for step in self.steps.into_iter() {
+    let cur = next;
+    let changed = step.change_value(|v| {
+      let d = v.divide_in_value(cur);
+      Part(value: d.value, state: (d.steps, d.next))
+    });
+    steps = steps.extend(changed.state.0.into_iter()).push(changed.value);
+    next = changed.state.1;
   }
   let last = self.result.divide_in_value(next);
-  for before in last.steps { steps = steps.push(before); }
+  steps = steps.extend(last.steps.into_iter());
   DividedTerm(term: Term@compiler/ir/tree(steps: steps, result: last.value), next: last.next)
 }
 
 fn divide_in_value(self: Value@compiler/ir/tree, next: i64) -> DividedValue {
+  let at = self.at;
   match self.kind {
     VBinary(op, kind, left, right) => match right.written_number() {
-      Some(divisor) => if op.is_division() { self.divided_by(kind, left, divisor, op == ArithMod@compiler/check/checked(), next) } else { self.left_alone(next) },
-      None() => self.left_alone(next)
+      Some(divisor) => if op.is_division() {
+        Value@compiler/ir/tree(at: at, kind: box(VBinary@compiler/ir/tree(op: op, kind: kind, left: left.clone(), right: right))).divided_by(kind, left, divisor, op == ArithMod@compiler/check/checked(), next)
+      } else { Value@compiler/ir/tree(at: at, kind: box(VBinary@compiler/ir/tree(op: op, kind: kind, left: left, right: right))).left_alone(next) },
+      None() => Value@compiler/ir/tree(at: at, kind: box(VBinary@compiler/ir/tree(op: op, kind: kind, left: left, right: right))).left_alone(next)
     },
     VIf(cond, then_term, else_term) => {
       let first = then_term.divide_in_term(next);
       let second = else_term.divide_in_term(first.next);
-      self.with_kind(VIf@compiler/ir/tree(cond: cond, then_term: first.term, else_term: second.term)).left_alone(second.next)
+      VIf@compiler/ir/tree(cond: cond, then_term: first.term, else_term: second.term).made_at(at).left_alone(second.next)
     },
     VSwitch(scrutinee, arms) => {
       let mut after = next;
       let mut done: Vec[IrArm@compiler/ir/tree] = vec_with_capacity(arms.len());
-      for arm in arms {
+      for arm in arms.into_iter() {
         let body = arm.body.divide_in_term(after);
         after = body.next;
         done = done.push(IrArm@compiler/ir/tree(cases: arm.cases, body: body.term));
       }
-      self.with_kind(VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: done)).left_alone(after)
+      VSwitch@compiler/ir/tree(scrutinee: scrutinee, arms: done).made_at(at).left_alone(after)
     },
     VShort(op, left, right) => {
       let later = right.divide_in_term(next);
-      self.with_kind(VShort@compiler/ir/tree(op: op, left: left, right: later.term)).left_alone(later.next)
+      VShort@compiler/ir/tree(op: op, left: left, right: later.term).made_at(at).left_alone(later.next)
     },
     VBlock(body) => {
       let inside = body.divide_in_term(next);
-      self.with_kind(VBlock@compiler/ir/tree(body: inside.term)).left_alone(inside.next)
+      VBlock@compiler/ir/tree(body: inside.term).made_at(at).left_alone(inside.next)
     },
     VRegion(body, kept, loose) => {
       let inside = body.divide_in_term(next);
-      self.with_kind(VRegion@compiler/ir/tree(body: inside.term, kept: kept, loose: loose)).left_alone(inside.next)
+      VRegion@compiler/ir/tree(body: inside.term, kept: kept, loose: loose).made_at(at).left_alone(inside.next)
     },
-    VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VGet(..) => self.left_alone(next)
+    VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VCompare(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..) | VGet(..) =>
+      Value@compiler/ir/tree(at: at, kind: self.kind).left_alone(next)
   }
 }
 
 test divide_in_value_keeps_a_product_that_is_read_twice_and_leaves_what_cannot_be_multiplied {
   let at = Pos@compiler/source(file: "", line: 0, col: 0);
-  let x = Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: "x"));
+  let x = Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: "x"));
   let quotient: fn(IntKind@compiler/source, i64) -> Value@compiler/ir/tree = |kind, divisor|
-    Value@compiler/ir/tree(at: at, kind: box(VBinary@compiler/ir/tree(op: ArithDiv@compiler/check/checked(), kind: kind, left: x, right: x.whole(divisor))));
+    Value@compiler/ir/tree(at: at.clone(), kind: box(VBinary@compiler/ir/tree(op: ArithDiv@compiler/check/checked(), kind: kind, left: x.clone(), right: x.whole(divisor))));
   let by_seven = quotient(IkU64@compiler/source(), 7).divide_in_value(4);
   quotient(IkI64@compiler/source(), 0).divide_in_value(4).steps.is_empty() and quotient(IkI64@compiler/source(), -1).divide_in_value(4).steps.is_empty()
     and quotient(IkU64@compiler/source(), 10).divide_in_value(4).next == 5 and by_seven.next == 8
@@ -119,27 +136,28 @@ fn then(self: DividedValue, make: fn(Atom@compiler/ir/tree) -> ValueKind@compile
 fn then_keeping(self: DividedValue, make: fn(Atom@compiler/ir/tree) -> ValueKind@compiler/ir/tree) -> DividedValue { self.name_value(false, make) }
 
 fn name_value(self: DividedValue, is_read_once: bool, make: fn(Atom@compiler/ir/tree) -> ValueKind@compiler/ir/tree) -> DividedValue {
-  let found = temporary(self.value.at, self.next);
+  let at = self.value.at.clone();
+  let found = temporary(at.clone(), self.next);
   DividedValue(steps: self.steps.push(StLet@compiler/ir/tree(name: temporary_mark ++ self.next.to_text(), made: is_read_once, value: self.value)),
-    value: self.value.with_kind(make(found)), next: self.next + 1)
+    value: Value@compiler/ir/tree(at: at, kind: box(make(found))), next: self.next + 1)
 }
 
 fn temporary(at: Pos@compiler/source, number: i64) -> Atom@compiler/ir/tree {
   Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: temporary_mark ++ number.to_text()))
 }
 
-fn whole(self: Atom@compiler/ir/tree, value: i64) -> Atom@compiler/ir/tree { Atom@compiler/ir/tree(at: self.at, kind: AInt@compiler/ir/tree(value: value)) }
+fn whole(self: &Atom@compiler/ir/tree, value: i64) -> Atom@compiler/ir/tree { Atom@compiler/ir/tree(at: self.at.clone(), kind: AInt@compiler/ir/tree(value: value)) }
 
 fn work_out(op: ArithOp@compiler/check/checked, left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree) -> ValueKind@compiler/ir/tree {
   VBinary@compiler/ir/tree(op: op, kind: IkI64@compiler/source(), left: left, right: right)
 }
 
 fn shift_right(self: Atom@compiler/ir/tree, count: i64) -> ValueKind@compiler/ir/tree {
-  if count == 0 { VAtom@compiler/ir/tree(a: self) } else { work_out(ArithShiftRight@compiler/check/checked(), self, self.whole(count)) }
+  if count == 0 { VAtom@compiler/ir/tree(a: self) } else { let w = self.whole(count); work_out(ArithShiftRight@compiler/check/checked(), self, w) }
 }
 
 fn shift_right_zero(self: Atom@compiler/ir/tree, count: i64) -> ValueKind@compiler/ir/tree {
-  if count == 0 { VAtom@compiler/ir/tree(a: self) } else { work_out(ArithShiftRightZero@compiler/check/checked(), self, self.whole(count)) }
+  if count == 0 { VAtom@compiler/ir/tree(a: self) } else { let w = self.whole(count); work_out(ArithShiftRightZero@compiler/check/checked(), self, w) }
 }
 
 fn plus(self: Atom@compiler/ir/tree, other: Atom@compiler/ir/tree) -> ValueKind@compiler/ir/tree { work_out(ArithAdd@compiler/check/checked(), self, other) }
@@ -147,7 +165,8 @@ fn plus(self: Atom@compiler/ir/tree, other: Atom@compiler/ir/tree) -> ValueKind@
 fn minus(self: Atom@compiler/ir/tree, other: Atom@compiler/ir/tree) -> ValueKind@compiler/ir/tree { work_out(ArithSub@compiler/check/checked(), self, other) }
 
 fn high_product(self: Atom@compiler/ir/tree, width: IntKind@compiler/source, factor: u64) -> ValueKind@compiler/ir/tree {
-  VBuiltin@compiler/ir/tree(which: MMulHigh@compiler/check/builtins(width: width), args: [self, self.whole(i64(factor))].to_vec())
+  let w = self.whole(i64(factor));
+  VBuiltin@compiler/ir/tree(which: MMulHigh@compiler/check/builtins(width: width), args: [self, w].to_vec())
 }
 
 fn begin(self: Value@compiler/ir/tree, kind: ValueKind@compiler/ir/tree, next: i64) -> DividedValue { self.with_kind(kind).left_alone(next) }
@@ -158,7 +177,7 @@ fn divided_by(self: Value@compiler/ir/tree, kind: IntKind@compiler/source, x: At
     let size = if divisor < 0 { u64(0) - u64(divisor) } else { u64(divisor) };
     if size.is_power_of_two() { self.halved_signed(x, size, divisor < 0, wants_rest, next) }
     else {
-      let quotient = self.signed_quotient(kind, x, size, next);
+      let quotient = self.signed_quotient(kind, x.clone(), size, next);
       if wants_rest { quotient.rest_of(&x, i64(size)) }
       else if divisor < 0 { quotient.then(|q| VNeg@compiler/ir/tree(kind: IkI64@compiler/source(), operand: q)) }
       else { quotient }
@@ -167,16 +186,17 @@ fn divided_by(self: Value@compiler/ir/tree, kind: IntKind@compiler/source, x: At
   else {
     let size = u64(divisor);
     if size.is_power_of_two() {
-      self.begin(if wants_rest { work_out(ArithBitAnd@compiler/check/checked(), x, x.whole(divisor - 1)) } else { x.shift_right_zero(size.zeros_below()) }, next)
+      let mask = x.whole(divisor - 1);
+      self.begin(if wants_rest { work_out(ArithBitAnd@compiler/check/checked(), x, mask) } else { x.shift_right_zero(size.zeros_below()) }, next)
     } else {
-      let quotient = self.unsigned_quotient(kind, x, size, next);
+      let quotient = self.unsigned_quotient(kind, x.clone(), size, next);
       if wants_rest { quotient.rest_of(&x, divisor) } else { quotient }
     }
   }
 }
 
 fn rest_of(self: DividedValue, x: &Atom@compiler/ir/tree, divisor: i64) -> DividedValue {
-  self.then(|q| work_out(ArithMul@compiler/check/checked(), q, q.whole(divisor))).then(|product| x.minus(product))
+  self.then(|q| { let w = q.whole(divisor); work_out(ArithMul@compiler/check/checked(), q, w) }).then(|product| x.clone().minus(product))
 }
 
 fn halved_signed(self: Value@compiler/ir/tree, x: Atom@compiler/ir/tree, size: u64, is_negative: bool, wants_rest: bool, next: i64) -> DividedValue {
@@ -184,9 +204,9 @@ fn halved_signed(self: Value@compiler/ir/tree, x: Atom@compiler/ir/tree, size: u
   if count == 0 { self.begin(VAtom@compiler/ir/tree(a: if wants_rest { x.whole(0) } else { x }), next) }
   else {
     let top = word_bits@std/arch - 1;
-    let sum = (if count == 1 { self.begin(x.shift_right_zero(top), next) }
-      else { self.begin(x.shift_right(top), next).then(|sign| sign.shift_right_zero(word_bits@std/arch - count)) }).then(|added| x.plus(added));
-    if wants_rest { sum.then(|s| work_out(ArithBitAnd@compiler/check/checked(), s, s.whole(i64(0 - size)))).then(|even| x.minus(even)) }
+    let sum = (if count == 1 { self.begin(x.clone().shift_right_zero(top), next) }
+      else { self.begin(x.clone().shift_right(top), next).then(|sign| sign.shift_right_zero(word_bits@std/arch - count)) }).then(|added| x.clone().plus(added));
+    if wants_rest { sum.then(|s| { let w = s.whole(i64(0 - size)); work_out(ArithBitAnd@compiler/check/checked(), s, w) }).then(|even| x.clone().minus(even)) }
     else {
       let quotient = sum.then(|s| s.shift_right(count));
       if is_negative { quotient.then(|q| VNeg@compiler/ir/tree(kind: IkI64@compiler/source(), operand: q)) } else { quotient }
@@ -198,14 +218,15 @@ fn signed_quotient(self: Value@compiler/ir/tree, kind: IntKind@compiler/source, 
   let signed = IkI64@compiler/source();
   let bits = size.size_bits();
   let short = size.reciprocal_of(word_bits@std/arch + bits - 2);
-  let scaled = if kind.int_bits() < word_bits@std/arch { self.begin(x.high_product(signed, size.reciprocal_of(word_bits@std/arch).factor), next) }
-    else if short.excess <= size.half_of_size() { self.begin(x.high_product(signed, short.factor), next).then(|high| high.shift_right(bits - 2)) }
+  let at = self.at.clone();
+  let scaled = if kind.int_bits() < word_bits@std/arch { self.begin(x.clone().high_product(signed, size.reciprocal_of(word_bits@std/arch).factor), next) }
+    else if short.excess <= size.half_of_size() { self.begin(x.clone().high_product(signed, short.factor), next).then(|high| high.shift_right(bits - 2)) }
     else {
-      self.begin(x.high_product(signed, size.reciprocal_of(word_bits@std/arch + bits - 1).factor), next)
-        .then(|high| high.plus(x)).then(|sum| sum.shift_right(bits - 1))
+      self.begin(x.clone().high_product(signed, size.reciprocal_of(word_bits@std/arch + bits - 1).factor), next)
+        .then(|high| high.plus(x.clone())).then(|sum| sum.shift_right(bits - 1))
     };
-  let below = temporary(self.at, scaled.next);
-  scaled.then_keeping(|_| x.shift_right(word_bits@std/arch - 1)).then(|sign| below.minus(sign))
+  let below = temporary(at, scaled.next);
+  scaled.then_keeping(|_| x.clone().shift_right(word_bits@std/arch - 1)).then(|sign| below.clone().minus(sign))
 }
 
 fn unsigned_quotient(self: Value@compiler/ir/tree, kind: IntKind@compiler/source, x: Atom@compiler/ir/tree, size: u64, next: i64) -> DividedValue {
@@ -221,9 +242,9 @@ fn unsigned_quotient(self: Value@compiler/ir/tree, kind: IntKind@compiler/source
       .then(|high| high.shift_right_zero(odd.size_bits() - 1))
   }
   else {
-    let high = temporary(self.at, next);
-    self.begin(x.high_product(unsigned, size.reciprocal_of(word_bits@std/arch + bits).factor), next)
-      .then_keeping(|product| x.minus(product)).then(|left| left.shift_right_zero(1))
-      .then(|half| half.plus(high)).then(|sum| sum.shift_right_zero(bits - 1))
+    let high = temporary(self.at.clone(), next);
+    self.begin(x.clone().high_product(unsigned, size.reciprocal_of(word_bits@std/arch + bits).factor), next)
+      .then_keeping(|product| x.clone().minus(product)).then(|left| left.shift_right_zero(1))
+      .then(|half| half.plus(high.clone())).then(|sum| sum.shift_right_zero(bits - 1))
   }
 }

@@ -4,7 +4,7 @@ const argument_suffix: string = "$arg"
 
 fn calls_self(self: &Term@compiler/ir/tree, own: &string) -> Option[Vec[Atom@compiler/ir/tree]] {
   match self.result.kind {
-    VCall(name, type_args, args) => if name.instance_label@compiler/source(&type_args) == own { Some(value: args) } else { None() },
+    VCall(name, type_args, args) => if name.instance_label@compiler/source(&type_args) == own { Some(value: args.clone()) } else { None() },
     VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..)
       | VCompare(..) | VIf(..) | VCallIndirect(..) | VBuiltin(..)
       | VMake(..) | VBlock(_) | VGet(..) | VRegion(..)
@@ -61,16 +61,16 @@ fn loop_of(self: &Term@compiler/ir/tree, own: &string) -> Option[Vec[Atom@compil
   if self.steps.is_empty() or not self.steps.all_keep_registers() { None() } else { self.calls_self(own) }
 }
 
-fn shape_of(self: IrFunc@compiler/ir/tree, hands_back_fields: bool) -> Option[LoopShape] {
+fn shape_of(self: &IrFunc@compiler/ir/tree, hands_back_fields: bool) -> Option[LoopShape] {
   match self.body.result.kind {
     VIf(cond, then_term, else_term) =>
       match else_term.loop_of(&self.name) {
         Some(args) => if then_term.is_exit(hands_back_fields) {
-          Some(value: LoopShape(cond: cond, exit: then_term, body: else_term, args: args, loops_when_true: false))
+          Some(value: LoopShape(cond: cond.clone(), exit: then_term.clone(), body: else_term.clone(), args: args, loops_when_true: false))
         } else { None() },
         None() => match then_term.loop_of(&self.name) {
           Some(args) => if else_term.is_exit(hands_back_fields) {
-            Some(value: LoopShape(cond: cond, exit: else_term, body: then_term, args: args, loops_when_true: true))
+            Some(value: LoopShape(cond: cond.clone(), exit: else_term.clone(), body: then_term.clone(), args: args, loops_when_true: true))
           } else { None() },
           None() => None()
         }
@@ -88,16 +88,17 @@ fn pass(self: &Vec[string], args: &Vec[Atom@compiler/ir/tree]) -> Passing {
   let mut passing = Passing(renames: empty_ordered_map@std/collections/ordered_map(), steps: empty_vec(), made_args: empty_ordered_map@std/collections/ordered_map());
   let mut at = 0;
   for param in self {
-    let arg = args.at(at);
+    let arg = &args.at(at);
     match arg.kind {
       AVar(name) => {
-        passing.renames = passing.renames.with_entry(param, name);
-        if name.is_made_name@compiler/ir/tree() { passing.made_args = passing.made_args.with_entry(name, true); }
+        passing.renames = passing.renames.with_entry(param.clone(), name.clone());
+        if name.is_made_name@compiler/ir/tree() { passing.made_args = passing.made_args.with_entry(name.clone(), true); }
       },
       AInt(_) | ABool(_) | ABytes(_) | AFn(_) => {
-        passing.renames = passing.renames.with_entry(param, param ++ argument_suffix);
-        passing.steps = passing.steps.push(StLet@compiler/ir/tree(name: param ++ argument_suffix, made: false,
-          value: Value@compiler/ir/tree(at: arg.at, kind: box(VAtom@compiler/ir/tree(a: arg)))));
+        let arg_name = param ++ argument_suffix;
+        passing.renames = passing.renames.with_entry(param.clone(), arg_name.clone());
+        passing.steps = passing.steps.push(StLet@compiler/ir/tree(name: arg_name, made: false,
+          value: Value@compiler/ir/tree(at: arg.at.clone(), kind: box(VAtom@compiler/ir/tree(a: arg.clone())))));
       }
     }
     at = at + 1;
@@ -105,52 +106,61 @@ fn pass(self: &Vec[string], args: &Vec[Atom@compiler/ir/tree]) -> Passing {
   passing
 }
 
-fn unmade(self: &Vec[Step@compiler/ir/tree], names: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[Step@compiler/ir/tree] {
-  self.map(|step| match step {
-    StLet(name, made, bound) => StLet@compiler/ir/tree(name: name, made: made and not names.is_set@compiler/ir/tree(&name), value: bound),
+fn unmade(self: Vec[Step@compiler/ir/tree], names: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[Step@compiler/ir/tree] {
+  self.into_iter().map(|step| match step {
+    StLet(name, made, bound) => {
+      let kept = made and not names.is_set@compiler/ir/tree(&name);
+      StLet@compiler/ir/tree(name: name, made: kept, value: bound)
+    },
     StRun(_) | StFields(..) => step
-  })
+  }).collect()
 }
 
-fn branching(self: LoopShape, at: Pos@compiler/source, exit: Term@compiler/ir/tree, looping: Term@compiler/ir/tree) -> Value@compiler/ir/tree {
-  Value@compiler/ir/tree(at: at, kind: box(if self.loops_when_true { VIf@compiler/ir/tree(cond: self.cond, then_term: looping, else_term: exit) }
-    else { VIf@compiler/ir/tree(cond: self.cond, then_term: exit, else_term: looping) }))
+fn branching(self: &LoopShape, at: Pos@compiler/source, exit: Term@compiler/ir/tree, looping: Term@compiler/ir/tree) -> Value@compiler/ir/tree {
+  Value@compiler/ir/tree(at: at, kind: box(if self.loops_when_true { VIf@compiler/ir/tree(cond: self.cond.clone(), then_term: looping, else_term: exit) }
+    else { VIf@compiler/ir/tree(cond: self.cond.clone(), then_term: exit, else_term: looping) }))
 }
 
 fn rotate(self: IrFunc@compiler/ir/tree, shape: LoopShape, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[IrFunc@compiler/ir/tree] {
-  let at = self.body.result.at;
-  let loop_name = self.name ++ "$loop";
-  let header = self.body.steps;
-  let carried = header.names_bound@compiler/ir/tree([]).reverse().filter(|name| shape.body.mentions@compiler/ir/tree(name)).to_vec();
+  let at = self.body.result.at.clone();
+  let loop_name = self.name.clone() ++ "$loop";
+  let header = self.body.steps.clone();
+  let carried = header.names_bound@compiler/ir/tree([]).reverse().to_vec().into_iter().filter(|name| shape.body.mentions@compiler/ir/tree(name)).collect();
   let vectors = self.vector_names(ret_ymm);
-  let into_loop = Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at,
-    kind: box(VCall@compiler/ir/tree(name: loop_name, type_args: empty_vec(), args: (self.params ++ carried).name_atoms@compiler/ir/tree(&at)))));
-  let entry = { let mut updated = self; updated.body = Term@compiler/ir/tree(steps: header, result: shape.branching(at, shape.exit, into_loop)); updated };
+  let loop_params = self.params.clone() ++ carried.clone();
+  let into_loop = Term@compiler/ir/tree(steps: empty_vec(), result: Value@compiler/ir/tree(at: at.clone(),
+    kind: box(VCall@compiler/ir/tree(name: loop_name.clone(), type_args: empty_vec(), args: loop_params.name_atoms@compiler/ir/tree(&at)))));
   let passing_args = self.params.pass(&shape.args);
-  let bottom = Term@compiler/ir/tree(steps: header, result: shape.branching(at, shape.exit, into_loop))
+  let bottom = Term@compiler/ir/tree(steps: header.clone(), result: shape.branching(at.clone(), shape.exit.clone(), into_loop.clone()))
     .rename@compiler/ir/tree(passing_args.renames, &header_suffix, true).value;
-  let looped = IrFunc@compiler/ir/tree(name: loop_name, params: self.params ++ carried, param_ymm: self.param_ymm ++ carried.map(|name| vectors.contains(&name)),
-    ret_ymm: self.ret_ymm, ret_places: self.ret_places,
+  let carried_ymm = carried.map(|name| vectors.contains(name));
+  let loop_param_ymm = self.param_ymm.clone() ++ carried_ymm;
+  let loop_ret_ymm = self.ret_ymm;
+  let loop_ret_places = self.ret_places.clone();
+  let entry = { let mut updated = self; updated.body = Term@compiler/ir/tree(steps: header, result: shape.branching(at, shape.exit, into_loop)); updated };
+  let looped = IrFunc@compiler/ir/tree(name: loop_name, params: loop_params, param_ymm: loop_param_ymm,
+    ret_ymm: loop_ret_ymm, ret_places: loop_ret_places,
     body: Term@compiler/ir/tree(steps: shape.body.steps.unmade(&passing_args.made_args) ++ passing_args.steps ++ bottom.steps, result: bottom.result));
   [entry, looped].to_vec()
 }
 
 fn rotate_or_kept(self: IrFunc@compiler/ir/tree, hands_back_fields: bool, ret_ymm: &OrderedMap@std/collections/ordered_map[string, bool]) -> Vec[IrFunc@compiler/ir/tree] {
-  let candidate = { let mut updated = self; updated.body = updated.body.unwrap(); updated };
-  let header = candidate.body.steps;
-  if not header.all_flat@compiler/ir/tree() or self.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.has_region()) { [self].to_vec() } else {
-    let once = self.names_bound_once();
-    match candidate.shape_of(hands_back_fields) {
-      None() => [self].to_vec(),
-      Some(shape) => if header.names_bound@compiler/ir/tree([].bind_names@compiler/source(&self.params)).all(|name| once.is_set@compiler/ir/tree(name)) {
-        candidate.rotate(shape, ret_ymm)
-      } else { [self].to_vec() }
+  if self.body.fold_parts[Value@compiler/ir/tree](false, |seen, v| seen or v.has_region()) { [self].to_vec() } else {
+    let candidate = { let mut updated = self; updated.body = updated.body.unwrap(); updated };
+    if not candidate.body.steps.all_flat@compiler/ir/tree() { [candidate].to_vec() } else {
+      let once = candidate.names_bound_once();
+      match candidate.shape_of(hands_back_fields) {
+        None() => [candidate].to_vec(),
+        Some(shape) => if candidate.body.steps.names_bound@compiler/ir/tree([].bind_names@compiler/source(&candidate.params)).all(|name| once.is_set@compiler/ir/tree(name)) {
+          candidate.rotate(shape, ret_ymm)
+        } else { [candidate].to_vec() }
+      }
     }
   }
 }
 
 pub fn rotate_loops(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
   let vectors = self.program_funcs().vector_returns@compiler/ir/tree();
-  let fields = self.program_fields();
-  self.split_funcs(|f| f.rotate_or_kept(fields.contains(&f.name), &vectors))
+  let fields = self.program_fields().clone();
+  self.split_funcs(|f| { let has_fields = fields.contains(&f.name); f.rotate_or_kept(has_fields, &vectors) })
 }
