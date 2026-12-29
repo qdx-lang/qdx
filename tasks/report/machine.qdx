@@ -1,0 +1,250 @@
+const mebibyte: i64 = 1024 * 1024
+
+const gibibyte: i64 = 1024 * mebibyte
+
+const fallback_memory_total: i64 = 8 * gibibyte
+
+const fallback_memory_available: i64 = 4 * gibibyte
+
+const memory_reserve_divisor: i64 = 8
+
+const memory_reserve_least: i64 = 512 * mebibyte
+
+const smallest_memory_budget: i64 = 128 * mebibyte
+
+#[derive(Equal, Show, Report)]
+pub record Machine {
+  cpus: i64,
+  load_milli: i64,
+  memory_total: i64,
+  memory_available: i64,
+  inotify_limit: i64,
+  inotify_used: i64,
+  inotify_free: i64
+}
+
+#[derive(Equal, Show, Report)]
+pub record JobLoad { memory_bytes: i64, cpus: i64, inotify_instances: i64 }
+
+#[derive(Equal, Show, Report)]
+pub record Budgets { max_jobs: i64, memory_bytes: i64, cpus: i64, inotify_instances: i64 }
+
+fn optional_text(path: &string) -> Option[string] using (io) {
+  match read_text_up_to@std/os(path, 65536) {
+    Ok(text) => Some(value: text),
+    Err(_) => None()
+  }
+}
+
+fn parsed_int(text: &string) -> Option[i64] {
+  let parsed: Result[i64, ParseError] = text.trim().parse();
+  match parsed {
+    Ok(value) => Some(value: value),
+    Err(_) => None()
+  }
+}
+
+fn first_word(self: &string) -> string {
+  self.trim().split(" ").first_where(|word| word.len() > 0).unwrap_or("")
+}
+
+fn meminfo_value(text: &string, key: &string) -> Option[i64] {
+  let mut found: Option[i64] = None();
+  for line in text.split("\n") {
+    if found == None() and line.starts_with(key) {
+      let word = line.slice(key.len(), line.len()).first_word();
+      match parsed_int(&word) {
+        Some(kilobytes) => found = Some(value: kilobytes * 1024),
+        None() => {}
+      }
+    }
+  }
+  found
+}
+test meminfo_value_reads_a_line_in_bytes {
+  let text = "MemTotal:       16233432 kB\nMemAvailable:   14886792 kB\n";
+  meminfo_value(&text, "MemTotal:") == Some(value: 16233432 * 1024)
+    and meminfo_value(&text, "MemAvailable:") == Some(value: 14886792 * 1024)
+    and meminfo_value(&text, "Missing:") == None()
+}
+
+fn load_milli_of(text: &string) -> i64 {
+  let word = text.first_word();
+  let dot = word.index_of(".", 0);
+  let whole_text = match &dot {
+    Some(at) => word.slice(0, at),
+    None() => word.clone()
+  };
+  let whole = parsed_int(&whole_text).unwrap_or(0);
+  let fraction = match dot {
+    None() => 0,
+    Some(at) => {
+      let rest = word.slice(at + 1, word.len());
+      let digits = rest.len().min(3);
+      let number = parsed_int(&rest.slice(0, digits)).unwrap_or(0);
+      if digits == 1 { number * 100 } else if digits == 2 { number * 10 } else { number }
+    }
+  };
+  whole * 1000 + fraction
+}
+test load_milli_of_reads_the_first_decimal {
+  load_milli_of("0.25 1.78 1.97 1/488 69967") == 250
+    and load_milli_of("12.5 1.0 2.0 1/1 1") == 12500
+    and load_milli_of("0.00 0.0 0.0 1/1 1") == 0
+    and load_milli_of("3 1 1 1/1 1") == 3000
+}
+
+fn cgroup_memory_left() -> Option[i64] using (io) {
+  match optional_text("/sys/fs/cgroup/memory.max") {
+    None() => None(),
+    Some(text) => {
+      let limit_text = text.trim();
+      if limit_text == "max" { None() }
+      else {
+        match parsed_int(&limit_text) {
+          None() => None(),
+          Some(limit) => match optional_text("/sys/fs/cgroup/memory.current") {
+            Some(current_text) => Some(value: (limit - parsed_int(&current_text.trim()).unwrap_or(0)).max(0)),
+            None() => Some(value: limit)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn cgroup_cpu_limit() -> Option[i64] using (io) {
+  match optional_text("/sys/fs/cgroup/cpu.max") {
+    None() => None(),
+    Some(text) => {
+      let words = text.trim().split(" ");
+      if words.len() < 2 or words.at(0) == "max" { None() }
+      else {
+        match parsed_int(&words.at(0)) {
+          None() => None(),
+          Some(quota) => match parsed_int(&words.at(1)) {
+            None() => None(),
+            Some(period) => if quota <= 0 or period <= 0 { None() } else { Some(value: (quota + period - 1) / period) }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn inotify_used_count() -> i64 using (io) {
+  let mut count = 0;
+  match file_names@std/os("/proc") {
+    Err(_) => 0,
+    Ok(entries) => {
+      for entry in entries {
+        let parsed: Result[i64, ParseError] = entry.parse();
+        match parsed {
+          Err(_) => {},
+          Ok(_) => {
+            let directory = "/proc/" ++ entry ++ "/fdinfo";
+            match file_names@std/os(&directory) {
+              Err(_) => {},
+              Ok(names) => {
+                for name in names {
+                  match read_text_up_to@std/os(&(directory ++ "/" ++ name), 4096) {
+                    Err(_) => {},
+                    Ok(text) => if text.split("\n").any(|line| line.starts_with("inotify")) { count = count + 1; }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      count
+    }
+  }
+}
+
+pub fn machine_now() -> Machine using (io) {
+  let all_cpus = available_cpus@std/os().max(1);
+  let cpus = match cgroup_cpu_limit() {
+    Some(limit) => all_cpus.min(limit.max(1)),
+    None() => all_cpus
+  };
+  let memory = optional_text("/proc/meminfo");
+  let total = match &memory {
+    Some(text) => meminfo_value(&text, "MemTotal:").unwrap_or(fallback_memory_total),
+    None() => fallback_memory_total
+  };
+  let free_before_cgroup = match &memory {
+    Some(text) => meminfo_value(&text, "MemAvailable:").unwrap_or(meminfo_value(&text, "MemFree:").unwrap_or(fallback_memory_available)),
+    None() => fallback_memory_available
+  };
+  let available = match cgroup_memory_left() {
+    Some(left) => free_before_cgroup.min(left),
+    None() => free_before_cgroup
+  }.min(total);
+  let load_milli = match optional_text("/proc/loadavg") {
+    Some(text) => load_milli_of(&text),
+    None() => 0
+  };
+  let inotify_limit = match optional_text("/proc/sys/fs/inotify/max_user_instances") {
+    Some(text) => parsed_int(&text).unwrap_or(0),
+    None() => 0
+  };
+  let inotify_used = if inotify_limit > 0 { inotify_used_count() } else { 0 };
+  let inotify_free = if inotify_limit > 0 { (inotify_limit - inotify_used).max(0) } else { 0 };
+  Machine(cpus: cpus, load_milli: load_milli, memory_total: total, memory_available: available,
+    inotify_limit: inotify_limit, inotify_used: inotify_used, inotify_free: inotify_free)
+}
+
+pub fn budgets_of(machine: &Machine, width: i64) -> Budgets {
+  let available = if machine.memory_available > 0 { machine.memory_available } else { fallback_memory_available };
+  let reserve = (available / memory_reserve_divisor).max(memory_reserve_least);
+  let memory_budget = (available - reserve).max(smallest_memory_budget);
+  let cpus = machine.cpus.max(1);
+  let busy = ((machine.load_milli + 999) / 1000).max(0).min(cpus - 1);
+  let cpu_budget = (cpus - busy).max(1);
+  let max_jobs = clamp_width(width).min(cpu_budget).max(1);
+  let inotify_budget = if machine.inotify_limit <= 0 { max_jobs } else {
+    let free = machine.inotify_free.max(0);
+    let keep = (free / 4).max(4);
+    if free > keep { free - keep } else { 1 }
+  };
+  Budgets(max_jobs: max_jobs, memory_bytes: memory_budget, cpus: cpu_budget, inotify_instances: inotify_budget)
+}
+test budgets_of_reserves_memory_cpus_and_inotify_headroom {
+  let roomy = Machine(cpus: 24, load_milli: 250, memory_total: 16 * gibibyte, memory_available: 14 * gibibyte,
+    inotify_limit: 298, inotify_used: 9, inotify_free: 289);
+  budgets_of(&roomy, 24) == Budgets(max_jobs: 23, memory_bytes: 14 * gibibyte - (14 * gibibyte / 8), cpus: 23, inotify_instances: 289 - 289 / 4)
+    and budgets_of(&roomy, 8) == Budgets(max_jobs: 8, memory_bytes: 14 * gibibyte - (14 * gibibyte / 8), cpus: 23, inotify_instances: 289 - 289 / 4);
+  let tight_watches = Machine(cpus: 4, load_milli: 500, memory_total: 2 * gibibyte, memory_available: 1 * gibibyte,
+    inotify_limit: 20, inotify_used: 15, inotify_free: 5);
+  budgets_of(&tight_watches, 10) == Budgets(max_jobs: 3, memory_bytes: 1 * gibibyte - 512 * mebibyte, cpus: 3, inotify_instances: 1);
+  let small = Machine(cpus: 1, load_milli: 0, memory_total: 200 * mebibyte, memory_available: 100 * mebibyte,
+    inotify_limit: 0, inotify_used: 0, inotify_free: 0);
+  budgets_of(&small, 3) == Budgets(max_jobs: 1, memory_bytes: 128 * mebibyte, cpus: 1, inotify_instances: 1)
+}
+
+pub fn test_workers_for(machine: &Machine) -> i64 {
+  let budgets = budgets_of(machine, machine.cpus);
+  (budgets.cpus - 1).max(1)
+}
+
+pub fn small_compile_load(source_bytes: i64) -> JobLoad {
+  JobLoad(memory_bytes: 112 * mebibyte + source_bytes.max(0) * 128, cpus: 1, inotify_instances: 1)
+}
+
+pub fn compiler_build_load() -> JobLoad {
+  JobLoad(memory_bytes: 2500 * mebibyte, cpus: 1, inotify_instances: 1)
+}
+
+pub fn tests_load(workers: i64) -> JobLoad {
+  let width = workers.max(1);
+  JobLoad(memory_bytes: 512 * mebibyte + width * 192 * mebibyte, cpus: width, inotify_instances: width)
+}
+
+pub fn fuzz_load() -> JobLoad {
+  JobLoad(memory_bytes: 2300 * mebibyte, cpus: 4, inotify_instances: 4)
+}
+
+pub fn fuzz_seed_load() -> JobLoad {
+  JobLoad(memory_bytes: 256 * mebibyte, cpus: 1, inotify_instances: 1)
+}

@@ -94,21 +94,58 @@ pub fn doc_pages_under(self: string, prefix: string) -> Vec[string] using (io) {
   found
 }
 
-pub record CommandJob[Meta] { meta: Meta, cmd: Command@std/os/exec }
+pub record CommandJob[Meta] { meta: Meta, cmd: Command@std/os/exec, load: JobLoad }
 
 pub record CommandResult[Meta] { meta: Meta, status: ExitStatus@std/os/exec }
 
-record ActiveJob[Meta] { index: i64, child: Child@std/os/exec, meta: Meta }
+record ActiveJob[Meta] { index: i64, child: Child@std/os/exec, meta: Meta, load: JobLoad }
 
-record PoolState[Meta] { waiting: i64, running: Vec[ActiveJob[Meta]] }
+record PoolState[Meta] { waiting: Vec[i64], running: Vec[ActiveJob[Meta]] }
 
-fn fill_pool[Meta](self: PoolState[Meta], jobs: Vec[CommandJob[Meta]], width: i64) -> PoolState[Meta] using (io) {
+fn all_indices(count: i64) -> Vec[i64] {
+  let mut indices = empty_vec();
+  for index in 0..count { indices = indices.push(index); }
+  indices
+}
+
+fn used_load[Meta](running: &Vec[ActiveJob[Meta]]) -> JobLoad {
+  running.fold(JobLoad(memory_bytes: 0, cpus: 0, inotify_instances: 0), |used, active|
+    JobLoad(memory_bytes: used.memory_bytes + active.load.memory_bytes, cpus: used.cpus + active.load.cpus,
+      inotify_instances: used.inotify_instances + active.load.inotify_instances))
+}
+
+fn fits_load(used: &JobLoad, load: &JobLoad, budgets: &Budgets, running_empty: bool) -> bool {
+  running_empty
+    or (used.memory_bytes + load.memory_bytes <= budgets.memory_bytes
+      and used.cpus + load.cpus <= budgets.cpus
+      and used.inotify_instances + load.inotify_instances <= budgets.inotify_instances)
+}
+
+fn first_fitting[Meta](jobs: &Vec[CommandJob[Meta]], waiting: &Vec[i64], used: &JobLoad, budgets: &Budgets, running_empty: bool) -> Option[i64] {
+  let mut found: Option[i64] = None();
+  let mut position = 0;
+  while position < waiting.len() and found == None() {
+    let load = jobs.at(waiting.at(position)).load;
+    if fits_load(used, &load, budgets, running_empty) { found = Some(value: position); }
+    position = position + 1;
+  }
+  found
+}
+
+fn fill_pool[Meta](self: PoolState[Meta], jobs: Vec[CommandJob[Meta]], budgets: &Budgets) -> PoolState[Meta] using (io) {
   let mut waiting = self.waiting;
   let mut running = self.running;
-  while running.len() < width and waiting < jobs.len() {
-    let job = jobs.at(waiting);
-    running = running.push(ActiveJob(index: waiting, child: job.cmd.spawn().unwrap(), meta: job.meta));
-    waiting = waiting + 1;
+  while running.len() < budgets.max_jobs and not waiting.is_empty() {
+    let used = used_load(&running);
+    match first_fitting(&jobs, &waiting, &used, budgets, running.is_empty()) {
+      None() => { break; },
+      Some(position) => {
+        let job_index = waiting.at(position);
+        let job = jobs.at(job_index);
+        running = running.push(ActiveJob(index: job_index, child: job.cmd.spawn().unwrap(), meta: job.meta, load: job.load));
+        waiting = waiting.without_item(position);
+      }
+    }
   }
   PoolState(waiting: waiting, running: running)
 }
@@ -136,15 +173,20 @@ test clamp_width_bounds_pool_size_to_valid_range {
 
 record Finished[Meta] { index: i64, result: CommandResult[Meta] }
 
-pub fn run_commands[Meta](jobs: Vec[CommandJob[Meta]], width: i64) -> Vec[CommandResult[Meta]] using (io) {
-  let most = clamp_width(width);
-  let mut pool = PoolState(waiting: 0, running: empty_vec()).fill_pool(jobs, most);
+fn run_with_budgets[Meta](jobs: Vec[CommandJob[Meta]], budgets: &Budgets) -> Vec[CommandResult[Meta]] using (io) {
+  let mut pool = PoolState(waiting: all_indices(jobs.len()), running: empty_vec()).fill_pool(jobs, budgets);
   let mut done: Vec[Finished[Meta]] = empty_vec();
   while not pool.running.is_empty() {
     let (at, status) = wait_any@std/os/exec(&pool.running.map(|j| j.child)).unwrap();
     let ended = pool.running.at(at);
     done = done.push(Finished(index: ended.index, result: CommandResult(meta: ended.meta, status: status)));
-    pool = PoolState(waiting: pool.waiting, running: pool.running.without_item(at)).fill_pool(jobs, most);
+    pool = PoolState(waiting: pool.waiting, running: pool.running.without_item(at)).fill_pool(jobs, budgets);
   }
   done.sort_by(|e| e.index).map(|e| e.result)
+}
+
+pub fn run_commands[Meta](jobs: Vec[CommandJob[Meta]], width: i64) -> Vec[CommandResult[Meta]] using (io) {
+  let machine = region { machine_now() };
+  let budgets = budgets_of(&machine, width);
+  run_with_budgets(jobs, &budgets)
 }

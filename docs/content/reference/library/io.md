@@ -115,6 +115,8 @@ pub union IoError {
 | --- | --- | --- |
 | `read_text@std/os(path: &string)` | `Result[string, IoError@std/os]` | The whole content of a file that holds text. Anything but valid UTF-8 gives `NotText` with the first wrong position. |
 | `read_file@std/os(path: &string)` | `Result[bytes, IoError@std/os]` | The whole content of a file. |
+| `read_file_up_to@std/os(path: &string, limit: i64)` | `Result[bytes, IoError@std/os]` | At most `limit` bytes from the start of a file, including special files such as `/proc/meminfo` whose size is reported as 0. |
+| `read_text_up_to@std/os(path: &string, limit: i64)` | `Result[string, IoError@std/os]` | As `read_file_up_to`, as text. |
 | `read_stdin@std/os()` | `Result[bytes, IoError@std/os]` | All bytes from standard input until end of input. |
 | `read_stdin_line@std/os()` | `Result[Option[string], IoError@std/os]` | The next line from standard input without its trailing `\n`, or `None()` at end of input. A line that is not valid UTF-8 gives `NotText`. |
 | `stdin_is_terminal@std/os()`, `stdout_is_terminal@std/os()`, `stderr_is_terminal@std/os()` | `bool` | Whether the stream is a terminal and not a file or a pipe, as a program asks before it writes colours. On Windows a terminal is a console. |
@@ -177,7 +179,7 @@ The arguments a program was started with are in `std/os/arguments.qdx` and writt
 | `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: i64)` | `string` | The argument at `index`. `arg(0)` is the program's name. Stops the program with `arg: index is outside the arguments` if `index` is outside them. |
 
-The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`. A `command` describes a program or in-memory `Image` to run, its arguments, optional working `directory`, `stdin`/`stdout`/`stderr` (`Stdio`: `Inherit()`, `Null()`, `File(path)`, `Piped()`, `MergeWithStdout()`), environment (`EnvMode`: `InheritEnv()` or `ClearEnv()`, `env: List[EnvVar]`, `env_remove: List[bytes]`) and optional `timeout_ms`.
+The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`. A `command` describes a program or in-memory `Image` to run, its arguments, optional working `directory`, `stdin`/`stdout`/`stderr` (`Stdio`: `Inherit()`, `Null()`, `File(path)`, `Piped()`, `MergeWithStdout()`), environment (`EnvMode@std/env`: `InheritEnv()` or `ClearEnv()`, `env: List[EnvVar@std/env]`, `env_remove: List[string]`) and optional `timeout_ms`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -214,15 +216,15 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 | `current_directory@std/os()` | `Result[string, IoError@std/os]` | This program's current working directory. |
 | `set_current_directory@std/os(path: &string)` | `Result[(), IoError@std/os]` | Changes this program's current working directory to `path`. |
 | `exit@std/os(code: i64)` | `never` | Exits this program immediately with `code`. |
-| `environment_variable@std/os(name: &string)` | `Option[string]` | The value of the environment variable `name`, or `None()`. |
-| `environment_variables@std/os()` | `Vec[EnvVar@std/os]` | Every environment variable this program was started with. |
+| `environment_variable@std/os(name: &string)` | `Option[string]` | The value of the environment variable `name`, or `None()`. Stops the program if the value is not UTF-8; `variable@std/env` returns a `Result` instead. |
+| `environment_variables@std/os()` | `Vec[EnvVar@std/env]` | Every environment variable this program was started with. Stops the program if a name or value is not UTF-8; `current@std/env` returns a `Result` instead. |
 | `available_cpus@std/os()` | `i64` | The number of CPU cores available to this process. |
 | `pin_to_cpu@std/os(core: i64)` | `Result[(), IoError@std/os]` | Pins this process to `core`. |
 
 ```text
 union Stdio { Inherit(), Null(), File(path: string), Piped(), MergeWithStdout() }
-union EnvMode { InheritEnv(), ClearEnv() }
-record EnvVar { name: string, value: string }
+union EnvMode@std/env { InheritEnv(), ClearEnv() }
+record EnvVar@std/env { name: string, value: string }
 union ExitStatus { Exited(code: i64), Signaled(signal: i64) }
 union WaitOutcome { Completed(status: ExitStatus), TimedOut(), Interrupted() }
 record CommandOutput { status: ExitStatus, stdout: bytes, stderr: bytes }
