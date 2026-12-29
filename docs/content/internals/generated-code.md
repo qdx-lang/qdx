@@ -111,8 +111,9 @@ A shared block is copied once, and blocks below the mark are never touched. The 
 | `r13 - 16` | the address of the lowest counter, or 0 without `--profile` |
 | `r13 - 24` | the lowest address of the stack `main` runs on, its guard page included, or 0 on Windows |
 | `r13 - 32` to `r13 - 128` | the words after the eleventh that a function returns, which the caller reads right after the call |
-| `r13 - 136` to `r13 - 184` | with `--profile` and in `qdx bench`, the counts of instructions, pushes and pops, memory accesses, branches, calls, divisions and repeated string instructions, at the words `counted_instructions_word` to `counted_repeats_word` in `std/runtime`, which the code generator and `std/test/bench` both use |
-| below `r13 - 184` | with `--profile`, two counters for each function, its instructions and its calls, and then four for each region and each place that makes a record on the heap |
+| `r13 - 136` to `r13 - 144` | the number of heap allocations and the bytes allocated through the runtime allocator, at `alloc_count_word` and `alloc_bytes_word` in `std/runtime`; `alloc_code_counted` updates them in a program that reads them, as `--stats` does |
+| `r13 - 152` to `r13 - 200` | with `--profile` and in `qdx bench`, the counts of instructions, pushes and pops, memory accesses, branches, calls, divisions and repeated string instructions, at the words `counted_instructions_word` to `counted_repeats_word` in `std/runtime`, which the code generator and `std/test/bench` both use |
+| below `r13 - 200` | with `--profile`, two counters for each function, its instructions and its calls, and then four for each region, each place that makes a record on the heap and each place that calls `.clone()` |
 
 **The stack.** `main` does not run on the stack the OS gave the program. The start routine reserves one of 64 MB, `stack_bytes` in `compiler/runtime/start`, which never moves and never grows. The size is the same on every machine, so a program stops at the same depth everywhere. On Linux it is one `mmap` with `MAP_NORESERVE` and `MAP_STACK`. Pages cost memory only once they are touched. When the kernel has no room for it, the program writes `error: the system has no room for a stack of 64 MB` and exits with 1.
 

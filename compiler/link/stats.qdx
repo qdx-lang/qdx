@@ -2,38 +2,63 @@ const nanoseconds_in_second: f64 = 1000000000.0
 
 const bytes_in_megabyte: f64 = 1000000.0
 
-record Moment { nanoseconds: i64, peak_memory: i64 }
+record Moment { nanoseconds: i64, peak_memory: i64, heap_used: i64, allocations: i64, allocated_bytes: i64 }
 
 fn moment_now() -> Moment using (io) {
-  Moment(nanoseconds: monotonic_nanoseconds@std/os/sys/clock(), peak_memory: own_peak_memory@std/os())
+  Moment(nanoseconds: monotonic_nanoseconds@std/os/sys/clock(), peak_memory: own_peak_memory@std/os(), heap_used: heap_size(),
+    allocations: raw_count(alloc_count_word@std/runtime), allocated_bytes: raw_count(alloc_bytes_word@std/runtime))
 }
 
-pub record Phase { name: string, nanoseconds: i64, peak_memory: i64, steps: Vec[Phase] }
+pub record Phase { name: string, nanoseconds: i64, peak_memory: i64, heap_used: i64,
+  allocations: i64, allocated_bytes: i64, functions: i64, values: i64, stored: i64, steps: Vec[Phase] }
 
 pub record BuildStats { phases: Vec[Phase], copies: i64 }
 
 fn phase(name: string, from: &Moment, to: &Moment) -> Phase {
-  Phase(name: name, nanoseconds: to.nanoseconds - from.nanoseconds, peak_memory: to.peak_memory, steps: empty_vec())
+  Phase(name: name, nanoseconds: to.nanoseconds - from.nanoseconds, peak_memory: to.peak_memory, heap_used: to.heap_used,
+    allocations: (to.allocations - from.allocations).max(0), allocated_bytes: (to.allocated_bytes - from.allocated_bytes).max(0),
+    functions: 0, values: 0, stored: 0, steps: empty_vec())
 }
 
-fn cost_line(name: &string, nanoseconds: i64, peak_memory: i64) -> string {
-  format("{name} {:.3} s, {:.0} MB\n", f64(nanoseconds) / nanoseconds_in_second, f64(peak_memory) / bytes_in_megabyte)
+pub fn with_ir_size(self: Phase, size: &IrSize@compiler/ir/tree) -> Phase {
+  let mut updated = self;
+  updated.functions = size.functions;
+  updated.values = size.values;
+  updated.stored = size.stored;
+  updated
+}
+
+fn alloc_text(allocations: i64, allocated_bytes: i64) -> string {
+  format("alloc {} ({:.0} MB)", allocations, f64(allocated_bytes) / bytes_in_megabyte)
+}
+
+fn cost_line(name: &string, nanoseconds: i64, peak_memory: i64, heap_used: i64, allocations: i64, allocated_bytes: i64) -> string {
+  format("{name} {:.3} s, {:.0} MB, heap {:.0} MB, ", f64(nanoseconds) / nanoseconds_in_second, f64(peak_memory) / bytes_in_megabyte,
+    f64(heap_used) / bytes_in_megabyte) ++ alloc_text(allocations, allocated_bytes)
+}
+
+fn ir_text(self: &Phase) -> string {
+  if self.functions == 0 and self.values == 0 and self.stored == 0 { "" }
+  else { format(", ir {} fn, {} values, {} stored", self.functions, self.values, self.stored) }
 }
 
 fn phase_lines(self: &Phase) -> string {
-  cost_line(&self.name, self.nanoseconds, self.peak_memory) ++ self.steps.map(|s| "  " ++ s.phase_lines()).join("")
+  cost_line(&self.name, self.nanoseconds, self.peak_memory, self.heap_used, self.allocations, self.allocated_bytes)
+    ++ self.ir_text() ++ "\n" ++ self.steps.map(|s| "  " ++ s.phase_lines()).join("")
 }
 
 pub fn stats_text(self: &BuildStats) -> string {
   self.phases.map(|p| p.phase_lines()).join("")
-    ++ cost_line("total", self.phases.fold(0, |sum, p| sum + p.nanoseconds), self.phases.fold(0, |most, p| most.max(p.peak_memory)))
-    ++ format("copies {}\n", self.copies)
+    ++ cost_line("total", self.phases.fold(0, |sum, p| sum + p.nanoseconds), self.phases.fold(0, |most, p| most.max(p.peak_memory)),
+      self.phases.fold(0, |_, p| p.heap_used), self.phases.fold(0, |sum, p| sum + p.allocations), self.phases.fold(0, |sum, p| sum + p.allocated_bytes))
+    ++ "\n" ++ format("copies {}\n", self.copies)
 }
 test stats_text_gives_each_phase_its_steps_and_the_total {
-  let start = Moment(nanoseconds: 10, peak_memory: 1000000);
-  let read = Moment(nanoseconds: 250000010, peak_memory: 80400000);
-  let inlined = Moment(nanoseconds: 750000010, peak_memory: 890400000);
-  let optimise = { let mut updated = phase("optimise", &read, &inlined); updated.steps = [phase("inline", &read, &inlined)].to_vec(); updated };
+  let start = Moment(nanoseconds: 10, peak_memory: 1000000, heap_used: 0, allocations: 0, allocated_bytes: 0);
+  let read = Moment(nanoseconds: 250000010, peak_memory: 80400000, heap_used: 5000000, allocations: 3, allocated_bytes: 1000000);
+  let inlined = Moment(nanoseconds: 750000010, peak_memory: 890400000, heap_used: 30000000, allocations: 8, allocated_bytes: 5000000);
+  let inline = phase("inline", &read, &inlined).with_ir_size(&IrSize@compiler/ir/tree(functions: 2, values: 30, stored: 1));
+  let optimise = { let mut updated = phase("optimise", &read, &inlined); updated.steps = [inline].to_vec(); updated };
   BuildStats(phases: [phase("read", &start, &read), optimise].to_vec(), copies: 12).stats_text()
-    == "read 0.250 s, 80 MB\noptimise 0.500 s, 890 MB\n  inline 0.500 s, 890 MB\ntotal 0.750 s, 890 MB\ncopies 12\n"
+    == "read 0.250 s, 80 MB, heap 5 MB, alloc 3 (1 MB)\noptimise 0.500 s, 890 MB, heap 30 MB, alloc 5 (4 MB)\n  inline 0.500 s, 890 MB, heap 30 MB, alloc 5 (4 MB), ir 2 fn, 30 values, 1 stored\ntotal 0.750 s, 890 MB, heap 30 MB, alloc 8 (5 MB)\ncopies 12\n"
 }

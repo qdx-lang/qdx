@@ -40,7 +40,7 @@ Windows starts a program only from a file, so for `x86_64-windows` the result is
 bootstrap/qdx run <program> --profile [-- <argument>...]
 ```
 
-The program runs as it would without `--profile`, only more slowly. When it ends, `qdx` writes to standard error how many machine instructions each function ran, which places in the source put records on the heap, and how much memory each [region]({{< relref "/reference/language/regions" >}}) used, the largest first:
+The program runs as it would without `--profile`, only more slowly. When it ends, `qdx` writes to standard error how many machine instructions each function ran, which places in the source put records on the heap, which `.clone()` calls ran, and how much memory each [region]({{< relref "/reference/language/regions" >}}) used, the largest first:
 
 ```text
 instructions 3782
@@ -55,6 +55,8 @@ functions
   0.5% @scan Ints, instructions 20, calls 2
 blocks
   game.qdx:4:40 made 162, bytes used 2592
+clones
+  game.qdx:8:17 ran 3 times, bytes 48
 regions
   game.qdx:16:14 runs 1, bytes used 1632, most at once 1632, kept 32
   game.qdx:9:5 runs 3, bytes used 960, most at once 480, kept 0
@@ -65,6 +67,8 @@ regions
 **A function** counts the instructions in its own code and not those of the functions it calls. When the optimiser copies a function into its caller, its work counts for the caller. Each copy of a generic function has a line of its own. A name that starts with `@` is a routine of the runtime, such as `@alloc`, which makes room on the heap, and `@bytes_order`, which compares two texts. `calls` does not count a function that calls itself last, since that is a jump.
 
 **A block** is a record, a tuple or a case of a union on the heap. It is counted at the place in the source that makes it, and what a region gives back later is counted too. A record the optimiser keeps in registers makes no block. Text, `Vec`s and closures are not in this list.
+
+**A clone** is named by the position of the `.clone()` call in the source. `bytes` is the heap memory allocated while that clone ran, including everything the implementation of `Clone` allocated. A clone of a copied value shows zero bytes.
 
 **A region** is named by the position of its `region` keyword. `bytes used` is the sum of all its runs, and `kept` is what its values took out of it. What an inner region keeps counts toward the outer region's use, while what it freed does not. A region whose `kept` is close to its `bytes used` copies most of what it makes, and may not be worth having.
 
@@ -108,21 +112,21 @@ A build without the flag holds no symbol table and writes no database, so the co
 bootstrap/qdx build <program> [-o <output>] --stats
 ```
 
-`--stats` may be given with any other option, and the executable is the same as without it. When the build is done, the compiler writes to standard error how long each phase took, the most memory the compiler had used at once by the end of it, and how many copies of generic functions it made. This shortened report leaves out most of the optimiser's steps:
+`--stats` may be given with any other option, and the executable is the same as without it. When the build is done, the compiler writes to standard error how long each phase took, the most memory the compiler had used at once by the end of it, how much heap was in use when the phase ended, how much heap it allocated in all, the size of the IR after an optimiser step, and how many copies of generic functions it made. This shortened report leaves out most of the optimiser's steps:
 
 ```text
-read 0.031 s, 41 MB
-check 0.044 s, 66 MB
-other systems 0.052 s, 78 MB
-optimise 0.012 s, 78 MB
-  lower 0.001 s, 78 MB
-  inline 0.002 s, 78 MB
-generate 0.009 s, 78 MB
-total 0.148 s, 78 MB
+read 0.031 s, 41 MB, heap 5 MB, alloc 120 (1 MB)
+check 0.044 s, 66 MB, heap 12 MB, alloc 520 (4 MB)
+other systems 0.052 s, 78 MB, heap 12 MB, alloc 140 (1 MB)
+optimise 0.012 s, 78 MB, heap 30 MB, alloc 400 (2 MB)
+  lower 0.001 s, 78 MB, heap 18 MB, alloc 40 (0 MB), ir 2 fn, 3 values, 0 stored
+  inline 0.002 s, 78 MB, heap 30 MB, alloc 110 (1 MB), ir 2 fn, 3 values, 0 stored
+generate 0.009 s, 78 MB, heap 34 MB, alloc 220 (2 MB)
+total 0.148 s, 78 MB, heap 34 MB, alloc 1400 (10 MB)
 copies 63
 ```
 
-The memory never goes down from one line to the next, so the phase that needs the most is the last one where it rises.
+The memory number (`MB` before `heap`) is the most memory the process had used at once by the end of the phase, so it never goes down from one line to the next. `heap` is the heap in use when the phase ended: it rises when a phase leaves more behind and falls when a region gives its temporary memory back, so a large gap between the two is work a region or a move no longer keeps. `alloc` is how many heap allocations the phase made and the total bytes it allocated, including memory a region gave back, so it shows churn that `heap` does not. `ir` gives the functions, values and stored blocks left in the optimised program after that step.
 
 - **`read`** loads and parses the source and finds what each name means.
 - **`check`** finds the types, makes the copies of generic functions and runs the macros.
@@ -130,6 +134,15 @@ The memory never goes down from one line to the next, so the phase that needs th
 - **`optimise`** runs the optimiser. The lines below it are its steps, in the order they run.
 - **`generate`** writes the machine code and the executable.
 - **`copies`** counts each generic function once for every set of type arguments and every closure it is given. It includes copies that only macros run and copies that end up inside their callers, so it says how much work the build was and not how large the program is.
+
+### Inspect the IR
+
+```sh
+bootstrap/qdx build <program> --verify --dump-ir --only-function <name>
+bootstrap/qdx build <program> --print-after <step> --only-function <name>
+```
+
+`--verify` checks after lowering and after every optimiser step that every name in the IR is made before it is read and does not hide another, and stops the build with the step and function named when one is not. `--dump-ir` writes the final IR to standard error before code generation, and `--print-after <step>` writes it after the named step, or after every step with `all`; `lower` names the lowered IR before the optimiser. `--only-function <name>` keeps only the named function out of either dump, which makes the output of a large program manageable.
 
 ## Test executables
 

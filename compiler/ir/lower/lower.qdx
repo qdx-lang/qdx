@@ -49,7 +49,7 @@ test with_left_union_adds_a_union_of_a_value_and_an_answer {
   cases.map(|c| c.fields.param_types@compiler/source()) == [[t_i64@compiler/source()].to_vec(), [TBool@compiler/source()].to_vec()].to_vec()
 }
 
-record LowerEnv { hashes: FunctionHashes@compiler/check/hash, shapes: Shapes@compiler/check/checked }
+record LowerEnv { hashes: FunctionHashes@compiler/check/hash, shapes: Shapes@compiler/check/checked, profile_clones: bool }
 
 ambient mut lower_next: i64
 
@@ -517,8 +517,11 @@ fn lower_value(self: Expr@compiler/check/checked, env: &LowerEnv, in_tail: bool,
         }
       }
     },
-    KCall(name, type_args, args) =>
-      Value@compiler/ir/tree(at: at, kind: box(VCall@compiler/ir/tree(name: name, type_args: type_args, args: args.lower_atoms(env)))),
+    KCall(name, type_args, args) => {
+      let clone_site = env.profile_clones and name.starts_with(&clone_label_prefix);
+      let call = Value@compiler/ir/tree(at: at.clone(), kind: box(VCall@compiler/ir/tree(name: name, type_args: type_args, args: args.lower_atoms(env))));
+      if clone_site { profiled_clone(call, &at) } else { call }
+    },
     KCallPoly(..) => panic("a polymorphic function call reached lowering"),
     KCallIndirect(callee, args, _, ret) => {
       let c = callee.lower_atom(env);
@@ -557,7 +560,7 @@ fn lower_value(self: Expr@compiler/check/checked, env: &LowerEnv, in_tail: bool,
         RoPointerWord() => Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MRaw(op: RoWord()), args: args.lower_atoms(env)))),
         RoStoredVec(elem) => Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MRaw(op: RoStoredVec(elem: env.shapes.storage_type(elem))), args: args.lower_atoms(env)))),
         RoAlloc() | RoAddr() | RoPeek() | RoPoke() | RoWord() | RoKernelCall() | RoPages() | RoPagesFreed() | RoCounted() | RoArgs()
-          | RoStore() | RoCopy() | RoStored(_) =>
+          | RoStore() | RoCopy() | RoStored(_) | RoClone() =>
           Value@compiler/ir/tree(at: at, kind: box(VBuiltin@compiler/ir/tree(which: MRaw@compiler/check/builtins(op: family_op), args: args.lower_atoms(env))))
       },
       MHalt() | MStop() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte() | MOpaque(_)
@@ -828,9 +831,42 @@ fn lower_funcs(self: Vec[Func@compiler/check/checked], env: &LowerEnv) -> Vec[Ir
   funcs
 }
 
-pub fn lower(self: Program@compiler/check/checked, hashes: FunctionHashes@compiler/check/hash) -> IrProgram@compiler/ir/tree {
+const clone_label_prefix: string = "clone@std/clone"
+
+fn alloc_bytes_read(at: &Pos@compiler/source) -> Value@compiler/ir/tree {
+  let word_atom = Atom@compiler/ir/tree(at: at.clone(), kind: AInt@compiler/ir/tree(value: alloc_bytes_word@std/runtime));
+  Value@compiler/ir/tree(at: at.clone(), kind: box(VBuiltin@compiler/ir/tree(
+    which: MRaw@compiler/check/builtins(op: RoCounted@compiler/check/builtins()),
+    args: [word_atom].to_vec())))
+}
+
+fn var_atom(name: &string, at: &Pos@compiler/source) -> Atom@compiler/ir/tree {
+  Atom@compiler/ir/tree(at: at.clone(), kind: AVar@compiler/ir/tree(name: name.clone()))
+}
+
+fn profiled_clone(call: Value@compiler/ir/tree, at: &Pos@compiler/source) -> Value@compiler/ir/tree {
+  let before = fresh_lower_name();
+  let result = fresh_lower_name();
+  let after = fresh_lower_name();
+  let delta = fresh_lower_name();
+  let before_step = StLet@compiler/ir/tree(name: before.clone(), made: false, value: alloc_bytes_read(at));
+  let call_step = StLet@compiler/ir/tree(name: result.clone(), made: false, value: call);
+  let after_step = StLet@compiler/ir/tree(name: after.clone(), made: false, value: alloc_bytes_read(at));
+  let sub = Value@compiler/ir/tree(at: at.clone(), kind: box(VBinary@compiler/ir/tree(op: ArithSub@compiler/check/checked(), kind: IkI64@compiler/source(),
+    left: var_atom(&after, at), right: var_atom(&before, at))));
+  let delta_step = StLet@compiler/ir/tree(name: delta.clone(), made: false, value: sub);
+  let mark = Value@compiler/ir/tree(at: at.clone(), kind: box(VBuiltin@compiler/ir/tree(
+    which: MRaw@compiler/check/builtins(op: RoClone@compiler/check/builtins()),
+    args: [var_atom(&delta, at)].to_vec())));
+  let marks = StRun@compiler/ir/tree(value: mark);
+  let body = Term@compiler/ir/tree(steps: [before_step, call_step, after_step, delta_step, marks].to_vec(),
+    result: Value@compiler/ir/tree(at: at.clone(), kind: box(VAtom@compiler/ir/tree(a: var_atom(&result, at)))));
+  Value@compiler/ir/tree(at: at.clone(), kind: box(VBlock@compiler/ir/tree(body: body)))
+}
+
+pub fn lower(self: Program@compiler/check/checked, hashes: FunctionHashes@compiler/check/hash, profile_clones: bool) -> IrProgram@compiler/ir/tree {
   let shapes = self.shapes.with_left_union();
-  let env = LowerEnv(hashes: hashes, shapes: shapes);
+  let env = LowerEnv(hashes: hashes, shapes: shapes, profile_clones: profile_clones);
   let funcs = self.funcs.lower_funcs(&env);
   ir_program_of@compiler/ir/tree(env.shapes, funcs, self.root, empty_ordered_map@std/collections/ordered_map(), env.hashes)
 }
