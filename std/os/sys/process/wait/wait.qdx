@@ -195,6 +195,30 @@ target os {
       }
     }
 
+    fn wait_any_usage_loop(children: &[Child@std/os/sys/process/types], status: &bytes, usage: &bytes)
+      -> Result[(i64, ChildUsage@std/os/sys/process/types), OsFailure@std/os/sys/fs] using (io) {
+      let r = raw_kernel_call@std/os/syscall/linux(sys_wait4@std/os/syscall/linux, -1, raw_number_of(raw_addr(status)), 0,
+        raw_number_of(raw_addr(usage)), 0, 0);
+      match usage_from(r, status, usage) {
+        Err(error) => Err(error: error),
+        Ok(child_usage) => match find_child_index(children, r, 0) {
+          Some(idx) => Ok(value: (idx, child_usage)),
+          None() => wait_any_usage_loop(children, status, usage)
+        }
+      }
+    }
+
+    pub fn wait_any_usage_exit(children: &[Child@std/os/sys/process/types])
+      -> Result[(i64, ChildUsage@std/os/sys/process/types), OsFailure@std/os/sys/fs] using (io) {
+      if children.len() == 0 { Err(error: OtherFailure@std/os/sys/fs(code: error_no_child)) } else {
+        region {
+          let status = raw_alloc(word_size@std/arch);
+          let usage = raw_alloc(usage_size@std/os/syscall/linux);
+          wait_any_usage_loop(children, &status, &usage)
+        }
+      }
+    }
+
     pub fn wait_and_watch(self: &Child@std/os/sys/process/types, timeout_ms: Option[i64])
       -> Result[WatchEnd@std/os/sys/process/types, OsFailure@std/os/sys/fs] using (io) {
       let pid = self.id;
@@ -503,6 +527,30 @@ target os {
           match info {
             Err(e) => Err(error: e),
             Ok(p) => Ok(value: (idx, Exited@std/os/sys/process/types(code: i64(u32(raw_word(p.offset(basic_exit_status_at@std/os/syscall/windows)))))))
+          }
+        }
+      }
+    }
+
+    pub fn wait_any_usage_exit(children: &[Child@std/os/sys/process/types])
+      -> Result[(i64, ChildUsage@std/os/sys/process/types), OsFailure@std/os/sys/fs] using (io) {
+      let count = children.len();
+      if count == 0 or count > max_wait_objects {
+        Err(error: OtherFailure@std/os/sys/fs(code: error_invalid_parameter_win))
+      } else {
+        let handles = raw_alloc(count * word_size@std/arch);
+        fill_handles(raw_addr(handles), children);
+        let r = WaitForMultipleObjects@std/os/syscall/windows(u32(count), raw_addr(handles), u32(0), u32(wait_infinite_win));
+        if r == u32(wait_failed_win) or i64(r) >= count {
+          Err(error: failure_of_error@std/os/sys/process/types(RtlGetLastWin32Error@std/os/syscall/windows()))
+        } else {
+          let idx = i64(r);
+          let child = &children.at(idx);
+          let usage = child.end_usage_once();
+          close(child.handle);
+          match usage {
+            Err(error) => Err(error: error),
+            Ok(value) => Ok(value: (idx, value))
           }
         }
       }

@@ -127,6 +127,7 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `c.wait_exit()` | `Result[ExitStatus, OsFailure@std/os/sys/fs]` | Waits for a child and gives `Exited(code)` or `Signaled(signal)`. |
 | `c.try_wait_exit()` | `Result[Option[ExitStatus], OsFailure@std/os/sys/fs]` | Checks without blocking whether a child has exited. |
 | `wait_any_exit(children: &[Child])` | `Result[(i64, ExitStatus), OsFailure@std/os/sys/fs]` | Waits until any child in `children` exits and returns its index and status. |
+| `wait_any_usage_exit(children: &[Child])` | `Result[(i64, ChildUsage), OsFailure@std/os/sys/fs]` | Waits until any child in `children` exits and returns its index, status, processor time and peak memory. |
 | `c.wait_usage()` | `Result[ChildUsage, OsFailure@std/os/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
 | `c.wait_and_watch(timeout_ms: Option[i64])` | `Result[WatchEnd, OsFailure@std/os/sys/fs]` | Waits for a child, giving `WatchCompleted(status)`, or killing it and giving `WatchTimedOut()` after the time or `WatchInterrupted()` when this program is interrupted. |
 | `c.kill_child()` | `Result[(), OsFailure@std/os/sys/fs]` | Sends `SIGKILL` (or `NtTerminateProcess`) to `c`. |

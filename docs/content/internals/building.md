@@ -51,6 +51,9 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 | `tasks/fuzz/` | The runs of the compiler's fuzzer. |
 | `tasks/docs/` | The checks of the code blocks on these pages and of the names in the library pages. |
 | `tasks/floors/` | The check that every page states the processor level and each OS floor `compiler/target` records, that the reasons page states each floor, and that `std/os/syscall/linux` keeps the compiler's Linux floor. |
+| `tasks/report/` | The job pool: CPU, memory and inotify budgets, measured job durations and the learned schedule saved in the user cache. |
+
+The pool in `tasks/report/` measures each job's wall time, peak memory and processor time when it finishes. The first run for a machine and compiler is conservative; its results are written to `tasks/state.json` under the user cache directory (`$XDG_CACHE_HOME/qdx` or `~/.cache/qdx` on Linux, `%LOCALAPPDATA%\qdx` on Windows, or `$QDX_CACHE_DIR` when set). Later runs start the longest measured jobs first, fit shorter jobs into the spare resources, size the test workers from the live CPU budget, and update that file. `QDX_NO_TASKS_STATE=1` turns the saved state off.
 
 ## The compiler's fuzzer
 

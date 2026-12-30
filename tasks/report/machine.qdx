@@ -12,6 +12,19 @@ const memory_reserve_least: i64 = 512 * mebibyte
 
 const smallest_memory_budget: i64 = 128 * mebibyte
 
+const first_run_numerator: i64 = 3
+
+const first_run_denominator: i64 = 4
+
+target os {
+  linux => {
+    fn wait_capacity() -> i64 { 1_000_000 }
+  },
+  windows => {
+    fn wait_capacity() -> i64 { 64 }
+  }
+}
+
 #[derive(Equal, Show, Report)]
 pub record Machine {
   cpus: i64,
@@ -25,6 +38,15 @@ pub record Machine {
 
 #[derive(Equal, Show, Report)]
 pub record JobLoad { memory_bytes: i64, cpus: i64, inotify_instances: i64 }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union JobKind {
+  Compile(source_bytes: i64),
+  CompilerBuild(),
+  Tests(workers: i64),
+  Fuzz(),
+  FuzzSeed()
+}
 
 #[derive(Equal, Show, Report)]
 pub record Budgets { max_jobs: i64, memory_bytes: i64, cpus: i64, inotify_instances: i64 }
@@ -223,28 +245,57 @@ test budgets_of_reserves_memory_cpus_and_inotify_headroom {
   budgets_of(&small, 3) == Budgets(max_jobs: 1, memory_bytes: 128 * mebibyte, cpus: 1, inotify_instances: 1)
 }
 
-pub fn test_workers_for(machine: &Machine) -> i64 {
-  let budgets = budgets_of(machine, machine.cpus);
-  (budgets.cpus - 1).max(1)
+fn conservative_budgets(base: &Budgets) -> Budgets {
+  Budgets(
+    max_jobs: (base.max_jobs * first_run_numerator / first_run_denominator).max(1),
+    memory_bytes: (base.memory_bytes * first_run_numerator / first_run_denominator).max(smallest_memory_budget),
+    cpus: (base.cpus * first_run_numerator / first_run_denominator).max(1),
+    inotify_instances: (base.inotify_instances * first_run_numerator / first_run_denominator).max(1))
 }
 
-pub fn small_compile_load(source_bytes: i64) -> JobLoad {
-  JobLoad(memory_bytes: 112 * mebibyte + source_bytes.max(0) * 128, cpus: 1, inotify_instances: 1)
+pub fn budgets_for(machine: &Machine, width: i64, fresh: bool) -> Budgets {
+  let base = budgets_of(machine, width);
+  if fresh { conservative_budgets(&base) } else { base }
+}
+test budgets_for_keeps_a_margin_on_the_first_run {
+  let roomy = Machine(cpus: 24, load_milli: 250, memory_total: 16 * gibibyte, memory_available: 14 * gibibyte,
+    inotify_limit: 298, inotify_used: 9, inotify_free: 289);
+  let base = budgets_of(&roomy, 24);
+  budgets_for(&roomy, 24, false) == base
+    and budgets_for(&roomy, 24, true) == Budgets(
+      max_jobs: base.max_jobs * 3 / 4,
+      memory_bytes: base.memory_bytes * 3 / 4,
+      cpus: base.cpus * 3 / 4,
+      inotify_instances: base.inotify_instances * 3 / 4)
 }
 
-pub fn compiler_build_load() -> JobLoad {
-  JobLoad(memory_bytes: 2500 * mebibyte, cpus: 1, inotify_instances: 1)
+pub fn test_workers_for(budgets: &Budgets) -> i64 {
+  let cpus = budgets.cpus.max(1);
+  let headroom = (cpus / 4).max(1);
+  (cpus - headroom).max(1)
+}
+test test_workers_leave_a_share_of_the_cpu_budget_for_other_jobs {
+  test_workers_for(&Budgets(max_jobs: 23, memory_bytes: 0, cpus: 23, inotify_instances: 23)) == 18
+    and test_workers_for(&Budgets(max_jobs: 17, memory_bytes: 0, cpus: 17, inotify_instances: 17)) == 13
+    and test_workers_for(&Budgets(max_jobs: 1, memory_bytes: 0, cpus: 1, inotify_instances: 1)) == 1
 }
 
-pub fn tests_load(workers: i64) -> JobLoad {
-  let width = workers.max(1);
-  JobLoad(memory_bytes: 512 * mebibyte + width * 192 * mebibyte, cpus: width, inotify_instances: width)
+pub fn static_load(kind: &JobKind) -> JobLoad {
+  match kind {
+    Compile(source_bytes) => JobLoad(memory_bytes: 112 * mebibyte + source_bytes.max(0) * 128, cpus: 1, inotify_instances: 1),
+    CompilerBuild() => JobLoad(memory_bytes: 2500 * mebibyte, cpus: 1, inotify_instances: 1),
+    Tests(workers) => {
+      let width = workers.max(1);
+      JobLoad(memory_bytes: 512 * mebibyte + width * 192 * mebibyte, cpus: width, inotify_instances: width)
+    },
+    Fuzz() => JobLoad(memory_bytes: 2304 * mebibyte, cpus: 2, inotify_instances: 2),
+    FuzzSeed() => JobLoad(memory_bytes: 768 * mebibyte, cpus: 1, inotify_instances: 1)
+  }
 }
-
-pub fn fuzz_load() -> JobLoad {
-  JobLoad(memory_bytes: 2300 * mebibyte, cpus: 4, inotify_instances: 4)
-}
-
-pub fn fuzz_seed_load() -> JobLoad {
-  JobLoad(memory_bytes: 256 * mebibyte, cpus: 1, inotify_instances: 1)
+test static_load_names_a_conservative_estimate_for_each_kind {
+  static_load(&Compile(source_bytes: 1000)).memory_bytes == 112 * mebibyte + 128000
+    and static_load(&CompilerBuild()) == JobLoad(memory_bytes: 2500 * mebibyte, cpus: 1, inotify_instances: 1)
+    and static_load(&Tests(workers: 4)) == JobLoad(memory_bytes: 512 * mebibyte + 4 * 192 * mebibyte, cpus: 4, inotify_instances: 4)
+    and static_load(&Fuzz()) == JobLoad(memory_bytes: 2304 * mebibyte, cpus: 2, inotify_instances: 2)
+    and static_load(&FuzzSeed()) == JobLoad(memory_bytes: 768 * mebibyte, cpus: 1, inotify_instances: 1)
 }

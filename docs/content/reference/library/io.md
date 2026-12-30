@@ -196,6 +196,7 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 | `child.wait_and_watch()` | `Result[WaitOutcome@std/os/exec, IoError@std/os]` | Waits for `child` while honoring its `timeout_ms` and interrupt signals. |
 | `child.try_wait()` | `Result[Option[ExitStatus@std/os/exec], IoError@std/os]` | Checks without blocking whether `child` has finished. |
 | `wait_any@std/os/exec(children: &[Child@std/os/exec])` | `Result[(i64, ExitStatus@std/os/exec), IoError@std/os]` | Blocks until any child in `children` finishes and returns its index and `ExitStatus`. |
+| `wait_any_usage@std/os/exec(children: &[Child@std/os/exec])` | `Result[(i64, ProgramUsage@std/os/exec), IoError@std/os]` | Blocks until any child in `children` finishes and returns its index and resource usage, including its exit status and peak memory. |
 | `child.kill()` | `Result[(), IoError@std/os]` | Force-kills `child` (`SIGKILL` on Linux, `NtTerminateProcess` on Windows). |
 | `child.terminate()` | `Result[(), IoError@std/os]` | Requests graceful termination of `child` (`SIGTERM` on Linux, `NtTerminateProcess` on Windows). |
 | `child.wait_usage()` | `Result[ProgramUsage@std/os/exec, IoError@std/os]` | Waits for `child` and returns its resource usage. |
