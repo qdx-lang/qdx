@@ -51,12 +51,23 @@ test storage_from_ymm_gives_a_float_its_own_size {
     and TSimd@compiler/source(elem: LkInt@compiler/source(kind: IkU8@compiler/source())).storage_from_ymm().storage_size() == 32
 }
 
-pub fn storage_of(self: &Shapes, t: Ty@compiler/source) -> StoredAs {
-  if t.lives_in_ymm() { t.storage_from_ymm() } else { number_storage(self.storage_type(t).storage_kind()) }
+pub fn storage_of(self: &Shapes, t: &Ty@compiler/source) -> StoredAs {
+  if t.lives_in_ymm() { t.storage_from_ymm() } else {
+    let kind = match t {
+      TUnion(name, args) => if self.is_case_number(t) and self.numbering_of(&name, &args).past_numbers() <= byte_values@std/arch { IkU8@compiler/source() } else { t.storage_kind() },
+      TRecord(..) | TTuple(_) => match self.stored_as_item(t) {
+        Some(found) => found.storage_kind(),
+        None() => t.storage_kind()
+      },
+      others => t.storage_kind()
+    };
+    number_storage(kind)
+  }
 }
+
 test storage_of_keeps_a_vector_whole {
-  no_shapes().storage_of(TSimd@compiler/source(elem: LkInt@compiler/source(kind: IkU32@compiler/source()))) == AsVector()
-    and no_shapes().storage_of(TBool@compiler/source()) == AsU8()
+  no_shapes().storage_of(&TSimd@compiler/source(elem: LkInt@compiler/source(kind: IkU32@compiler/source()))) == AsVector()
+    and no_shapes().storage_of(&TBool@compiler/source()) == AsU8()
 }
 
 pub fn storage_kind(self: &Ty@compiler/source) -> IntKind@compiler/source {
@@ -90,7 +101,7 @@ test item_size_is_the_size_of_the_type {
     and TFloat@compiler/source(kind: FkF128@compiler/source()).item_size() == 16
 }
 
-pub fn is_case_number(self: &Shapes, t: Ty@compiler/source) -> bool {
+pub fn is_case_number(self: &Shapes, t: &Ty@compiler/source) -> bool {
   match t {
     TUnion(name, args) => match self.unions.value_of(&name) {
       Some(_) => self.numbering_of(&name, &args).holds_no_block(),
@@ -102,37 +113,49 @@ pub fn is_case_number(self: &Shapes, t: Ty@compiler/source) -> bool {
 }
 
 pub fn storage_type(self: &Shapes, t: Ty@compiler/source) -> Ty@compiler/source {
-  match t {
+  match &t {
     TUnion(name, args) =>
-      if self.is_case_number(t) and self.numbering_of(&name, &args).past_numbers() <= byte_values@std/arch {
+      if self.is_case_number(&t) and self.numbering_of(&name, &args).past_numbers() <= byte_values@std/arch {
         TInt@compiler/source(kind: IkU8@compiler/source())
       } else { t },
-    TRecord(..) | TTuple(_) => self.stored_as_item(t).unwrap_or(t),
+    TRecord(..) | TTuple(_) => match self.stored_as_item(&t) {
+      Some(found) => found,
+      None() => t
+    },
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_)
       | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) => t
   }
 }
 
-fn pack_layout(self: &Shapes, types: &[Ty@compiler/source], start: i64) -> BlockLayout {
-  types.laid_out(&types.map(|t| self.storage_of(t)).pack_places(start), start)
+fn pack_layout(self: &Shapes, types: Vec[Ty@compiler/source], start: i64) -> BlockLayout {
+  let places = types.map(|t| self.storage_of(t)).pack_places(start);
+  types.laid_out(&places, start)
 }
 
-fn word_layout(self: &Shapes, types: &[Ty@compiler/source], start: i64) -> BlockLayout {
-  types.laid_out(&types.map(|t| self.storage_of(t)).word_places(start), start)
+fn word_layout(self: &Shapes, types: Vec[Ty@compiler/source], start: i64) -> BlockLayout {
+  let places = types.map(|t| self.storage_of(t)).word_places(start);
+  types.laid_out(&places, start)
 }
 
-fn laid_out(self: &[Ty@compiler/source], places: &Vec[FieldPlace], start: i64) -> BlockLayout {
+fn laid_out(self: Vec[Ty@compiler/source], places: &Vec[FieldPlace], start: i64) -> BlockLayout {
   BlockLayout(size: places.place_size(start), fields: self.with_places(places))
 }
 
-fn with_places(self: &[Ty@compiler/source], places: &Vec[FieldPlace]) -> Vec[FieldLayout] {
-  let mut fields: Vec[FieldLayout] = vec_with_capacity(places.len());
-  for type in self { fields = fields.push(FieldLayout(type: type, place: places.at(fields.len()))); }
+fn with_places(self: Vec[Ty@compiler/source], places: &Vec[FieldPlace]) -> Vec[FieldLayout] {
+  let mut fields: Vec[FieldLayout] = vec_with_capacity(self.len());
+  let mut at = 0;
+  for ty in self.into_iter() {
+    fields = fields.push(FieldLayout(type: ty, place: places.at(at)));
+    at = at + 1;
+  }
   fields
 }
 
 pub fn record_block_layout(self: &Shapes, name: &string, args: &Vec[Ty@compiler/source]) -> BlockLayout {
-  self.pack_layout(&self.fields_of(name, args).param_types@compiler/source(), 0)
+  let fields = self.fields_of(name, args);
+  let mut types = vec_with_capacity(fields.len());
+  for field in fields.into_iter() { types = types.push(field.type); }
+  self.pack_layout(types, 0)
 }
 test record_block_layout_packs_a_record {
   let small = [TBool@compiler/source(), t_i64@compiler/source(), TBool@compiler/source()].to_vec().fields_of_types();
@@ -141,10 +164,10 @@ test record_block_layout_packs_a_record {
     and plain.record_block_layout("r", &empty_vec()).size == 16
 }
 
-pub fn tuple_block_layout(self: &Shapes, items: &[Ty@compiler/source]) -> BlockLayout { self.pack_layout(&self.tuple_words(items.to_vec()), 0) }
+pub fn tuple_block_layout(self: &Shapes, items: &[Ty@compiler/source]) -> BlockLayout { self.pack_layout(self.tuple_words(items.to_vec()), 0) }
 
 pub fn case_block_layout(self: &Shapes, form: &BlockForm, fields: &[Param@compiler/source]) -> BlockLayout {
-  self.pack_layout(&fields.param_types@compiler/source(), form.tag_bytes())
+  self.pack_layout(fields.param_types@compiler/source(), form.tag_bytes())
 }
 test case_block_layout_places_fields_after_the_number_if_there_is_one {
   let fields = [t_i64@compiler/source(), TBool@compiler/source()].to_vec().fields_of_types();
@@ -155,11 +178,11 @@ test case_block_layout_places_fields_after_the_number_if_there_is_one {
 #[derive(Clone)]
 pub record MadeBlock { form: BlockForm, number: i64, layout: BlockLayout }
 
-pub fn case_block(self: &Shapes, cases: &[CaseDecl@compiler/source], numbered: Numbering, case_index: i64) -> MadeBlock {
-  let c = numbered.cases.at(case_index);
+pub fn case_block(self: &Shapes, cases: &[CaseDecl@compiler/source], numbered: &Numbering, case_index: i64) -> MadeBlock {
   let form = numbered.form_of(case_index);
-  let fields = cases.fields_of_case(case_index);
-  match c.kind {
+  let c = &numbered.cases.at(case_index);
+  let fields = &cases.at(case_index).fields;
+  match &c.kind {
     PackedCase(places) => MadeBlock(form: form, number: c.first,
       layout: BlockLayout(size: 0, fields: fields.param_types@compiler/source().with_places(&places))),
     NestedCase(..) => MadeBlock(form: form, number: c.first,
@@ -167,16 +190,19 @@ pub fn case_block(self: &Shapes, cases: &[CaseDecl@compiler/source], numbered: N
     AddressCase(_) => MadeBlock(form: form, number: c.first,
       layout: BlockLayout(size: 0, fields: fields.param_types@compiler/source().with_places(&[FieldPlace(offset: 0, stored: AsAddress())].to_vec()))),
     NumberCase() => MadeBlock(form: form, number: c.first, layout: BlockLayout(size: 0, fields: empty_vec())),
-    BlockCase() => MadeBlock(form: form, number: c.first, layout: self.case_block_layout(&form, &fields))
+    BlockCase() => {
+      let layout = self.case_block_layout(&form, fields);
+      MadeBlock(form: form, number: c.first, layout: layout)
+    }
   }
 }
 test case_block_gives_a_packed_case_its_number_and_no_block {
   let shapes = kind_shapes(3);
   let cases = [case_of("a", &[t_i64@compiler/source()].to_vec()), case_of("b", &[find_kind("kind")].to_vec()), case_of("c", &empty_vec())].to_vec();
   let numbered = shapes.number_cases(&cases.to_vec()).alone();
-  let packed = shapes.case_block(&cases.to_vec(), numbered, 1);
-  let after = shapes.case_block(&cases.to_vec(), numbered, 2);
-  let first = shapes.case_block(&cases, numbered, 0);
+  let packed = shapes.case_block(&cases.to_vec(), &numbered, 1);
+  let after = shapes.case_block(&cases.to_vec(), &numbered, 2);
+  let first = shapes.case_block(&cases, &numbered, 0);
   packed.number == 1 and packed.layout.size == 0 and not packed.form.has_block()
     and packed.layout.places() == [FieldPlace(offset: 0, stored: AsLoneBits(first: 1))].to_vec()
     and after.number == 5 and after.form == NumberForm()
@@ -187,7 +213,11 @@ pub fn made_block_of(self: &Shapes, of: Ty@compiler/source, case_index: i64) -> 
   match of {
     TRecord(name, args) => MadeBlock(form: RecordForm(), number: 0, layout: self.record_block_layout(&name, &args)),
     TTuple(items) => MadeBlock(form: RecordForm(), number: 0, layout: self.tuple_block_layout(&items)),
-    TUnion(name, args) => self.case_block(&self.cases_of(&name, &args), self.numbering_of(&name, &args), case_index),
+    TUnion(name, args) => {
+      let cases = self.cases_of(&name, &args);
+      let numbered = self.numbering_of(&name, &args);
+      self.case_block(&cases, &numbered, case_index)
+    },
     TFn(captures, _, _) | TPolyFn(_, _, captures, _, _) => MadeBlock(form: RecordForm(), number: 0, layout: self.closure_block_layout(&captures)),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TVec(_)
       | TSimd(_) => panic("only a record, a tuple, a union case or a closure has fields")
@@ -195,7 +225,7 @@ pub fn made_block_of(self: &Shapes, of: Ty@compiler/source, case_index: i64) -> 
 }
 
 pub fn closure_block_layout(self: &Shapes, captures: &[Ty@compiler/source]) -> BlockLayout {
-  self.word_layout(&self.tuple_words(captures.to_vec()), closure_header_bytes)
+  self.word_layout(self.tuple_words(captures.to_vec()), closure_header_bytes)
 }
 test closure_block_layout_places_captures_after_the_header {
   no_shapes().closure_block_layout(&[TBool@compiler/source(), TBool@compiler/source()].to_vec()).places()
@@ -259,7 +289,7 @@ fn no_shapes() -> Shapes { empty_vec[RecordDecl@compiler/source]().shapes_of(&em
 fn scalar_types(count: i64) -> Vec[Ty@compiler/source] { vec_repeat(t_i64@compiler/source(), count) }
 
 fn fields_of_types(self: &[Ty@compiler/source]) -> Vec[Param@compiler/source] {
-  self.to_vec().map(|t| plain_param@compiler/source("f", t))
+  self.to_vec().map(|t| plain_param@compiler/source("f", t.clone()))
 }
 
 fn find_record(name: string) -> Ty@compiler/source { TRecord@compiler/source(name: name, args: empty_vec()) }

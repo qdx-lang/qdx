@@ -26,10 +26,11 @@ fn value_count(self: &Shapes, t: &Ty@compiler/source) -> Option[i64] {
   match t {
     TBool() => Some(value: 2),
     TUnion(name, args) => if self.is_fieldless_union(&name) { Some(value: self.cases_of(&name, &args).len()) } else { None() },
-    TInt(_) | TFloat(_) | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TParam(_)
-      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
+    others => t.no_count()
   }
 }
+
+fn no_count(self: &Ty@compiler/source) -> Option[i64] { None() }
 
 fn bits_for(count: i64) -> i64 { if count <= 1 { 0 } else { 1 + bits_for((count + 1) / 2) } }
 test bits_for_gives_the_bits_a_count_of_values_needs {
@@ -56,7 +57,10 @@ fn with_made(self: Counting, first: i64, count: i64, kind: CaseKind) -> Counting
   let mut updated = self; updated.next = first + count; updated.made = updated.made.push(NumberedCase(first: first, count: count, kind: kind)); updated
 }
 
-fn with_block(self: Counting) -> Counting { self.with_made(self.next, 1, BlockCase()) }
+fn with_block(self: Counting) -> Counting {
+  let next = self.next;
+  self.with_made(next, 1, BlockCase())
+}
 
 fn always_needs_a_block(self: &Shapes, c: &CaseDecl@compiler/source) -> bool {
   c.fields.any(|f| self.value_count(&f.type) == None()) and not (c.fields.len() == 1 and c.fields.at(0).type.is_union_type())
@@ -68,27 +72,38 @@ fn is_address(self: &Shapes, t: &Ty@compiler/source) -> bool {
     TRecord(name, args) => not self.fields_of(&name, &args).is_empty(),
     TTuple(items) => not items.is_empty(),
     TUnion(name, args) => self.unions.contains(&name) and self.cases_of(&name, &args).all(|c| self.always_needs_a_block(c)),
-    TInt(_) | TFloat(_) | TBool() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TSimd(_) => false
+    others => t.no_arm()
   }
 }
 test is_address_leaves_out_a_union_that_can_be_a_number {
   let text = TString@compiler/source();
-  let shapes = empty_vec[RecordDecl@compiler/source]().shapes_of(&[kind_test_union("blocks", [case_of("a", &[text, text].to_vec()), case_of("b", &[t_i64@compiler/source()].to_vec())].to_vec()),
+  let shapes = empty_vec[RecordDecl@compiler/source]().shapes_of(&[kind_test_union("blocks", [case_of("a", &[text.clone(), text.clone()].to_vec()), case_of("b", &[t_i64@compiler/source()].to_vec())].to_vec()),
     kind_test_union("mixed", [case_of("a", &empty_vec()), case_of("b", &[text].to_vec())].to_vec()),
     kind_test_union("around", [case_of("a", &[find_kind("mixed")].to_vec())].to_vec())].to_vec(), empty_map());
   shapes.is_address(&find_kind("blocks")) and not shapes.is_address(&find_kind("mixed")) and not shapes.is_address(&find_kind("around"))
 }
 
 fn with_fields(self: Counting, shapes: &Shapes, fields: &[Param@compiler/source]) -> Counting {
-  if fields.len() == 1 and shapes.is_address(&fields.at(0).type) { self.with_made(self.next, 1, AddressCase(held: fields.at(0).type)) } else { self.with_block() }
+  if fields.len() == 1 and shapes.is_address(&fields.at(0).type) {
+    let next = self.next;
+    self.with_made(next, 1, AddressCase(held: fields.at(0).type.clone()))
+  } else { self.with_block() }
 }
 
-fn as_blocks(self: &Vec[NumberedCase]) -> Vec[NumberedCase] {
-  self.map(|c| match c.kind {
-    AddressCase(_) => { let mut updated = c; updated.kind = BlockCase(); updated },
-    NestedCase(inner, cases) => { let mut updated = c; updated.kind = NestedCase(inner: inner, cases: cases.as_blocks()); updated },
-    NumberCase() | PackedCase(_) | BlockCase() => c
-  })
+fn as_blocks(self: Vec[NumberedCase]) -> Vec[NumberedCase] {
+  let mut out = vec_with_capacity(self.len());
+  for c in self.into_iter() {
+    let mut updated = c;
+    updated.kind = match updated.kind {
+      AddressCase(_) => BlockCase(),
+      NestedCase(inner, cases) => NestedCase(inner: inner, cases: cases.as_blocks()),
+      NumberCase() => NumberCase(),
+      PackedCase(places) => PackedCase(places: places),
+      BlockCase() => BlockCase()
+    };
+    out = out.push(updated);
+  }
+  out
 }
 
 fn has_one_block(self: &Vec[NumberedCase]) -> bool { self.flat().filter(|c| c.has_block()).len() == 1 }
@@ -106,7 +121,10 @@ fn with_widths(self: Counting, widths: &Vec[i64]) -> Counting {
 fn with_case(self: Counting, shapes: &Shapes, c: &CaseDecl@compiler/source) -> Counting {
   if self.full { self.with_fields(shapes, &c.fields) }
   else if c.fields.is_empty() {
-    if self.next < lowest_address { self.with_made(self.next, 1, NumberCase()) } else { ({ let mut updated = self; updated.full = true; updated }).with_block() }
+    if self.next < lowest_address {
+      let next = self.next;
+      self.with_made(next, 1, NumberCase())
+    } else { ({ let mut updated = self; updated.full = true; updated }).with_block() }
   } else {
     match shapes.field_widths(&c.fields) {
       None() => self.with_fields(shapes, &c.fields),
@@ -120,14 +138,16 @@ pub fn number_cases(self: &Shapes, cases: &[CaseDecl@compiler/source]) -> Vec[Nu
 }
 
 pub fn alone(self: Vec[NumberedCase]) -> Numbering {
-  Numbering(cases: if self.has_one_block() { self } else { self.as_blocks() }, tags: self.flat().filter(|c| c.has_block()).form_of_blocks())
+  let tags = self.flat().filter(|c| c.has_block()).form_of_blocks();
+  let cases = if self.has_one_block() { self } else { self.as_blocks() };
+  Numbering(cases: cases, tags: tags)
 }
 
 pub fn held_address(self: &Numbering) -> Option[Ty@compiler/source] {
   match self.cases.flat().first_where(|c| c.has_block()) {
     None() => None(),
     Some(c) => match c.kind {
-      AddressCase(held) => Some(value: held),
+      AddressCase(held) => Some(value: held.clone()),
       NumberCase() | PackedCase(_) | BlockCase() | NestedCase(..) => None()
     }
   }
@@ -136,17 +156,17 @@ test held_address_is_what_the_only_block_of_a_union_holds {
   let shapes = kind_shapes(3);
   let text = TString@compiler/source();
   let numbered: fn(Vec[CaseDecl@compiler/source]) -> Numbering = |cases| shapes.number_cases(&cases).alone();
-  numbered([case_of("none", &empty_vec()), case_of("some", &[text].to_vec())].to_vec()).held_address() == Some(value: text)
-    and numbered([case_of("one", &[text].to_vec()), case_of("other", &[text].to_vec())].to_vec()).held_address() == None()
-    and numbered([case_of("two", &[text, text].to_vec())].to_vec()).held_address() == None()
+  numbered([case_of("none", &empty_vec()), case_of("some", &[text.clone()].to_vec())].to_vec()).held_address() == Some(value: text.clone())
+    and numbered([case_of("one", &[text.clone()].to_vec()), case_of("other", &[text.clone()].to_vec())].to_vec()).held_address() == None()
+    and numbered([case_of("two", &[text.clone(), text.clone()].to_vec())].to_vec()).held_address() == None()
     and numbered([case_of("number", &[t_i64@compiler/source()].to_vec())].to_vec()).held_address() == None()
     and numbered([case_of("empty", &[TTuple@compiler/source(items: empty_vec())].to_vec())].to_vec()).held_address() == None()
 }
 
 pub fn numbering_of(self: &Shapes, name: &string, args: &Vec[Ty@compiler/source]) -> Numbering {
-  match self.numberings.value_of(&TUnion@compiler/source(name: name, args: args).type_name()) {
-    Some(numbered) => numbered,
-    None() => self.number_cases(&self.cases_of(&name, &args)).alone()
+  match self.numberings.value_of(&type_name_of_named@compiler/source(name, args)) {
+    Some(numbered) => numbered.clone(),
+    None() => self.number_cases(&self.cases_of(name, args)).alone()
   }
 }
 test numbering_of_numbers_a_union_with_type_parameters_for_its_arguments {
@@ -177,18 +197,18 @@ pub fn has_block(self: &NumberedCase) -> bool {
 pub fn flat(self: &Vec[NumberedCase]) -> Vec[NumberedCase] {
   self.fold(empty_vec(), |all, c| match c.kind {
     NestedCase(_, cases) => all ++ cases.flat(),
-    NumberCase() | PackedCase(_) | BlockCase() | AddressCase(_) => all.push(c)
+    NumberCase() | PackedCase(_) | BlockCase() | AddressCase(_) => all.push(c.clone())
   })
 }
 
-pub fn form_of(self: Numbering, index: i64) -> BlockForm {
-  let c = self.cases.at(index);
-  match c.kind {
+pub fn form_of(self: &Numbering, index: i64) -> BlockForm {
+  let c = &self.cases.at(index);
+  match &c.kind {
     NumberCase() => NumberForm(),
     PackedCase(_) => PackedCaseForm(numbers: c.count),
     NestedCase(_, cases) => NestedCaseForm(numbers: c.count,
       read: if cases.flat().any(|each| each.has_block()) { Some(value: self.number_read_of()) } else { None() }),
-    BlockCase() => self.tags,
+    BlockCase() => self.tags.clone(),
     AddressCase(_) => AddressCaseForm()
   }
 }
@@ -265,10 +285,11 @@ pub fn claim_key(outer: &string, index: i64) -> string { outer ++ "#" ++ index.t
 pub fn union_cases_of(self: &Shapes, t: &Ty@compiler/source) -> Vec[CaseDecl@compiler/source] {
   match t {
     TUnion(name, args) => self.cases_of(&name, &args),
-    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
-      | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => panic("only a union is numbered")
+    others => t.not_union()
   }
 }
+
+fn not_union(self: &Ty@compiler/source) -> Vec[CaseDecl@compiler/source] { panic("only a union is numbered") }
 
 fn count_cases(self: &Shapes, cases: &[CaseDecl@compiler/source], key: &string, index: i64, nests: &Map[string, Ty@compiler/source], done: Counted) -> Counted {
   match cases {
@@ -282,7 +303,8 @@ fn count_cases(self: &Shapes, cases: &[CaseDecl@compiler/source], key: &string, 
           let within = self.count_cases(&self.union_cases_of(inner), &inner_key, 0, nests,
             Counted(at: Counting(next: start, full: done.at.full, made: empty_vec()), found: done.found));
           let inner_cases = within.at.made;
-          Counted(at: ({ let mut updated = done.at; updated.full = within.at.full; updated }).with_made(start, within.at.next - start, NestedCase(inner: inner, cases: inner_cases)),
+          let nested = inner_cases.clone();
+          Counted(at: ({ let mut updated = done.at; updated.full = within.at.full; updated }).with_made(start, within.at.next - start, NestedCase(inner: inner.clone(), cases: nested)),
             found: within.found.with_entry(inner_key, inner_cases))
         }
       };
@@ -291,21 +313,25 @@ fn count_cases(self: &Shapes, cases: &[CaseDecl@compiler/source], key: &string, 
   }
 }
 
-pub fn space_numberings(self: &Shapes, root: Ty@compiler/source, nests: &Map[string, Ty@compiler/source], into: Map[string, Numbering]) -> Map[string, Numbering] {
+pub fn space_numberings(self: &Shapes, root: &Ty@compiler/source, nests: &Map[string, Ty@compiler/source], into: Map[string, Numbering]) -> Map[string, Numbering] {
   let key = root.type_name();
-  let space = self.count_cases(&self.union_cases_of(&root), &key, 0, nests,
+  let space = self.count_cases(&self.union_cases_of(root), &key, 0, nests,
     Counted(at: Counting(next: 0, full: false, made: empty_vec()), found: empty_map()));
   let own = space.at.made;
   let tags = own.flat().filter(|c| c.has_block()).form_of_blocks();
   let holds_address = own.has_one_block();
-  space.found.with_entry(key, own).entries().fold(into, |all, e|
-    all.with_entry(e.key, Numbering(cases: if holds_address { e.value } else { e.value.as_blocks() }, tags: tags)))
+  let mut all = into;
+  for e in space.found.with_entry(key, own).into_entries().into_iter() {
+    let cases = if holds_address { e.value } else { e.value.as_blocks() };
+    all = all.with_entry(e.key, Numbering(cases: cases, tags: tags.clone()));
+  }
+  all
 }
 test space_numberings_give_an_inner_union_a_run_inside_its_outer_and_one_tag_rule {
   let inner = kind_test_union("inner", [case_of("i0", &empty_vec()), case_of("i1", &[t_i64@compiler/source()].to_vec())].to_vec());
   let outer = kind_test_union("outer", [case_of("o0", &empty_vec()), case_of("o1", &[find_kind("inner")].to_vec()), case_of("o2", &[TString@compiler/source()].to_vec())].to_vec());
   let shapes = empty_vec[RecordDecl@compiler/source]().shapes_of(&[inner, outer].to_vec(), empty_map());
-  let made = shapes.space_numberings(find_kind("outer"), &empty_map[string, Ty@compiler/source]().with_entry(claim_key("outer", 1), find_kind("inner")), empty_map());
+  let made = shapes.space_numberings(&find_kind("outer"), &empty_map[string, Ty@compiler/source]().with_entry(claim_key("outer", 1), find_kind("inner")), empty_map());
   let outer_numbers = made.value_of("outer").unwrap();
   let inner_numbers = made.value_of("inner").unwrap();
   outer_numbers.cases.map(|c| (c.first, c.count)) == [(0, 1), (1, 2), (3, 1)].to_vec()
@@ -323,7 +349,7 @@ fn kind_test_union(name: string, cases: Vec[CaseDecl@compiler/source]) -> UnionD
 fn numbering_at() -> Pos@compiler/source { Pos@compiler/source(file: "a.qdx", line: 1, col: 1) }
 
 fn case_of(name: string, types: &[Ty@compiler/source]) -> CaseDecl@compiler/source {
-  CaseDecl@compiler/source(at: numbering_at(), name: name, fields: types.to_vec().map(|t| plain_param@compiler/source("f", t)), notes: empty_vec())
+  CaseDecl@compiler/source(at: numbering_at(), name: name, fields: types.to_vec().map(|t| plain_param@compiler/source("f", t.clone())), notes: empty_vec())
 }
 
 fn fieldless_cases(count: i64) -> Vec[CaseDecl@compiler/source] {
@@ -348,7 +374,8 @@ test numbered_cases_reads_a_lone_packed_field_by_its_distance_from_the_first_num
 }
 test numbered_cases_starts_a_case_of_several_fields_at_a_multiple_of_its_count {
   let cases = [case_of("a", &empty_vec()), case_of("b", &[TBool@compiler/source(), find_kind("kind")].to_vec())].to_vec();
-  let b = kind_shapes(3).number_cases(&cases).at(1);
+  let numbered = kind_shapes(3).number_cases(&cases);
+  let b = &numbered.at(1);
   b.first == 8 and b.count == 8
     and b.kind == PackedCase(places: [FieldPlace(offset: 0, stored: AsBits(width: 1)), FieldPlace(offset: 1, stored: AsBits(width: 2))].to_vec())
 }

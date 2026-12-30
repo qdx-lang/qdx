@@ -1,22 +1,25 @@
-record Wrappers { shapes: Shapes, names: Map[string, bool], box_maker: string }
+record Wrappers['a] { shapes: &'a Shapes, names: Map[string, bool], box_maker: string }
 
-fn names_held(self: &Shapes, t: Ty@compiler/source, found: Map[string, bool]) -> Map[string, bool] {
+fn names_held(self: &Shapes, t: &Ty@compiler/source, found: Map[string, bool]) -> Map[string, bool] {
   match t {
-    TRecord(name, args) => self.names_in_decl(name, &self.records.value_of(&name).map(|r| r.fields).unwrap_or(empty_vec()), &args, found),
-    TUnion(name, args) => self.names_in_decl(name, &self.unions.value_of(&name).map(|u| u.cases.fold(empty_vec(), |all, c| all ++ c.fields)).unwrap_or(empty_vec()), &args, found),
+    TRecord(name, args) => self.names_in_decl(&name, &self.records.value_of(&name).map(|r| r.fields.clone()).unwrap_or(empty_vec()), &args, found),
+    TUnion(name, args) => self.names_in_decl(&name, &self.unions.value_of(&name).map(|u| u.cases.fold(empty_vec(), |all, c| all ++ c.fields.clone())).unwrap_or(empty_vec()), &args, found),
     others => t.fold_parts[Ty@compiler/source](found, |names, part| self.names_held(part, names))
   }
 }
 
-fn names_in_decl(self: &Shapes, name: string, fields: &[Param@compiler/source], args: &Vec[Ty@compiler/source], found: Map[string, bool]) -> Map[string, bool] {
+fn names_in_decl(self: &Shapes, name: &string, fields: &[Param@compiler/source], args: &Vec[Ty@compiler/source], found: Map[string, bool]) -> Map[string, bool] {
   let given = args.fold(found, |names, t| self.names_held(t, names));
-  if given.contains(&name) { given } else { fields.fold(given.with_entry(name, true), |names, field| self.names_held(field.type, names)) }
+  if given.contains(name) { given } else {
+    fields.fold(given.with_entry(name.clone(), true), |names, field| self.names_held(&field.type, names))
+  }
 }
 
-fn wrappers(self: Shapes, box_maker: string) -> Wrappers {
+fn wrappers(self: &Shapes, box_maker: string) -> Wrappers {
   let names = region {
     self.records.entries().fold(empty_map(), |found, r|
-      if r.value.fields.len() != 1 or self.names_held(r.value.fields.at(0).type, empty_map()).contains(&r.key) { found } else { found.with_entry(r.key, true) })
+      if r.value.fields.len() != 1 or self.names_held(&r.value.fields.at(0).type, empty_map()).contains(r.key) { found }
+      else { found.with_entry(r.key.clone(), true) })
   };
   Wrappers(shapes: self, names: names, box_maker: box_maker)
 }
@@ -24,7 +27,7 @@ test wrappers_are_the_records_of_one_field_that_do_not_hold_themselves {
   let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
   let record_type: fn(string) -> Ty@compiler/source = |name| TRecord@compiler/source(name: name, args: empty_vec());
   let decl: fn(string, Vec[Ty@compiler/source]) -> RecordDecl@compiler/source = |name, types|
-    RecordDecl@compiler/source(at: at, name: name, params: empty_vec(), fields: types.map(|t| plain_param@compiler/source("f", t)),
+    RecordDecl@compiler/source(at: at, name: name, params: empty_vec(), fields: types.map(|t| plain_param@compiler/source("f", t.clone())),
       hidden: Hiding@compiler/source(opaque: false, view: None()), notes: empty_vec());
   let shapes = [decl("one", [t_i64@compiler/source()].to_vec()), decl("two", [t_i64@compiler/source(), t_i64@compiler/source()].to_vec()), decl("none", empty_vec()),
     decl("around", [record_type("one")].to_vec()), decl("loop", [TVec@compiler/source(elem: box(record_type("loop")))].to_vec())].to_vec().shapes_of(&empty_vec(), empty_map());
@@ -35,50 +38,79 @@ test wrappers_are_the_records_of_one_field_that_do_not_hold_themselves {
 
 fn type_held(self: &Ty@compiler/source, w: &Wrappers) -> Option[Ty@compiler/source] {
   match self {
-    TRecord(name, args) => if w.names.contains(&name) { Some(value: w.shapes.fields_of(&name, &args).at(0).type) } else { None() },
+    TRecord(name, args) => if w.names.contains(&name) {
+      match w.shapes.records.value_of(&name) {
+        Some(decl) => {
+          let ty = decl.fields.at(0).type.clone();
+          Some(value: ty.substitute_in(&decl.params.bindings_of@compiler/source(&args)))
+        },
+        None() => None()
+      }
+    } else { None() },
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_) | TFn(..)
       | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
   }
 }
 
+fn has_wrapper(self: &Ty@compiler/source, w: &Wrappers) -> bool {
+  self.type_held(w) != None() or self.fold_parts[Ty@compiler/source](false, |found, part| found or part.has_wrapper(w))
+}
+
 fn type_unwrapped(self: &Ty@compiler/source, w: &Wrappers) -> Ty@compiler/source {
   match self.type_held(w) {
     Some(held) => held.type_unwrapped(w),
-    None() => self.map_parts[Ty@compiler/source](|t| t.type_unwrapped(w))
+    None() => if self.fold_parts[Ty@compiler/source](false, |found, part| found or part.has_wrapper(w)) { self.clone().map_parts[Ty@compiler/source](|t| t.type_unwrapped(w)) } else { self.clone() }
   }
 }
 
 fn value_unwrapped(self: Expr, w: &Wrappers) -> Expr {
   match self.kind {
-    KMake(of, _, fields) => if of.type_held(w) != None() { fields.at(0).value.value_unwrapped(w) } else { self.parts_unwrapped(w) },
-    KGet(target, _, of) => if of.type_held(w) != None() { target.value_unwrapped(w) } else { self.parts_unwrapped(w) },
-    KCall(name, type_args, args) => if name == w.box_maker { args.at(0).value_unwrapped(w) } else {
-      self.with_kind(KCall(name: name.instance_label@compiler/source(&type_args), type_args: empty_vec(), args: args)).parts_unwrapped(w)
+    KMake(of, case_index, fields) => if of.type_held(w) != None() {
+      let mut pieces = fields.into_iter(); pieces.next().unwrap().value.value_unwrapped(w)
+    } else {
+      mk_expr(self.at, KMake(of: of, case_index: case_index, fields: fields)).parts_unwrapped(w)
+    },
+    KGet(target, index, of) => if of.type_held(w) != None() { target.value_unwrapped(w) } else {
+      mk_expr(self.at, KGet(target: target, index: index, of: of)).parts_unwrapped(w)
+    },
+    KCall(name, type_args, args) => if name == w.box_maker {
+      let mut pieces = args.into_iter(); pieces.next().unwrap().value_unwrapped(w)
+    } else {
+      mk_expr(self.at, KCall(name: name.instance_label@compiler/source(&type_args), type_args: empty_vec(), args: args)).parts_unwrapped(w)
     },
     KFn(name, type_args, fn_type, captures) =>
-      self.with_kind(KFn(name: name.instance_label@compiler/source(&type_args), type_args: empty_vec(), fn_type: fn_type, captures: captures)).parts_unwrapped(w),
+      mk_expr(self.at, KFn(name: name.instance_label@compiler/source(&type_args), type_args: empty_vec(), fn_type: fn_type, captures: captures)).parts_unwrapped(w),
     others => self.parts_unwrapped(w)
   }
 }
 
-fn parts_unwrapped(self: &Expr, w: &Wrappers) -> Expr { self.map_parts[Expr](|e| e.value_unwrapped(w)) }
+fn parts_unwrapped(self: Expr, w: &Wrappers) -> Expr { self.map_parts[Expr](|e| e.value_unwrapped(w)) }
 
 fn types_unwrapped(self: Map[string, Ty@compiler/source], w: &Wrappers) -> Map[string, Ty@compiler/source] {
-  self.entries().fold(self, |all, e| all.with_entry(e.key, e.value.type_unwrapped(w)))
+  if self.is_empty() or not self.entries().any(|e| e.value.has_wrapper(w)) { self }
+  else {
+    let mut all = empty_map();
+    for e in self.into_entries().into_iter() { all = all.with_entry(e.key, e.value.type_unwrapped(w)); }
+    all
+  }
 }
 
 fn func_unwrapped(self: Func, w: &Wrappers) -> Func {
   let mut updated = self;
   updated.param_types = updated.param_types.map(|t| t.type_unwrapped(w));
-  updated.ret = self.ret.type_unwrapped(w);
-  updated.bindings = self.bindings.types_unwrapped(w);
-  updated.assigned_types = self.assigned_types.types_unwrapped(w);
-  updated.body = self.body.map_parts[Expr](|e| e.value_unwrapped(w)).map_parts[Ty@compiler/source](|t| t.type_unwrapped(w));
+  updated.ret = updated.ret.type_unwrapped(w);
+  updated.bindings = updated.bindings.types_unwrapped(w);
+  updated.assigned_types = updated.assigned_types.types_unwrapped(w);
+  let mut body = updated.body.map_parts[Expr](|e| e.value_unwrapped(w));
+  if body.fold_parts[Ty@compiler/source](false, |found, t| found or t.has_wrapper(w)) {
+    body = body.map_parts[Ty@compiler/source](|t| t.type_unwrapped(w));
+  }
+  updated.body = body;
   updated
 }
 
 fn params_unwrapped(self: &Vec[Param@compiler/source], w: &Wrappers) -> Vec[Param@compiler/source] {
-  self.map(|p| { let mut updated = p; updated.type = updated.type.type_unwrapped(w); updated })
+  self.map(|p| { let mut updated = p.clone(); updated.type = updated.type.type_unwrapped(w); updated })
 }
 
 pub record Unwrapped { shapes: Shapes, funcs: Vec[Func] }
@@ -87,19 +119,18 @@ pub fn without_wrappers(self: Shapes, funcs: Vec[Func], box_maker: string) -> Un
   let w = self.wrappers(box_maker);
   if w.names.is_empty() { Unwrapped(shapes: self, funcs: funcs) }
   else {
-    let records = self.records.entries().fold(self.records, |all, e| {
-      let mut updated = e.value;
-      updated.fields = updated.fields.params_unwrapped(&w);
-      all.with_entry(e.key, updated)
-    });
-    let unions = self.unions.entries().fold(self.unions, |all, e| {
-      let mut updated = e.value;
-      updated.cases = updated.cases.map(|c| { let mut changed = c; changed.fields = changed.fields.params_unwrapped(&w); changed });
-      all.with_entry(e.key, updated)
-    });
+    let records = self.records.entries().fold(empty_map(), |all, e|
+      all.with_entry(e.key.clone(), RecordDecl@compiler/source(at: cheap_pos(), name: e.value.name.clone(),
+        params: e.value.params.clone(), fields: e.value.fields.params_unwrapped(&w), hidden: e.value.hidden.clone(), notes: e.value.notes.clone())));
+    let unions = self.unions.entries().fold(empty_map(), |all, e|
+      all.with_entry(e.key.clone(), UnionDecl@compiler/source(at: cheap_pos(), name: e.value.name.clone(),
+        params: e.value.params.clone(), cases: e.value.cases.map(|c| CaseDecl@compiler/source(at: cheap_pos(), name: c.name.clone(),
+          fields: c.fields.params_unwrapped(&w), notes: c.notes.clone())), hidden: e.value.hidden.clone(), notes: e.value.notes.clone())));
+    let mut mapped = vec_with_capacity(funcs.len());
+    for f in funcs.into_iter() { mapped = mapped.push(region { f.func_unwrapped(&w) }); }
     let mut shapes = self;
     shapes.records = records;
     shapes.unions = unions;
-    Unwrapped(shapes: shapes, funcs: funcs.map(|f| region { f.func_unwrapped(&w) }))
+    Unwrapped(shapes: shapes, funcs: mapped)
   }
 }
