@@ -75,7 +75,7 @@ impl Sink for Digest@std/crypto/blake3 {
 impl Hasher for SccBuf {
   fn mix(self: SccBuf, value: i64) -> SccBuf { SccBuf(cur: self.cur.push(value.to_le_bytes()), pieces: self.pieces) }
 
-  fn mix_bytes(self: SccBuf, data: &bytes) -> SccBuf { SccBuf(cur: self.cur.push(data.len().to_le_bytes()).push(data), pieces: self.pieces) }
+  fn mix_bytes(self: SccBuf, data: &bytes) -> SccBuf { SccBuf(cur: self.cur.push(data.len().to_le_bytes()).push(data.clone()), pieces: self.pieces) }
 }
 
 impl Sink for SccBuf {
@@ -90,39 +90,42 @@ union RefMode {
   RmOrdered(pos: OrderedMap@std/collections/ordered_map[string, i64])
 }
 
-record HashCtx {
-  shapes: Shapes@compiler/check/checked,
-  funcs: Map[string, Func@compiler/check/checked],
-  type_hashes: OrderedMap@std/collections/ordered_map[string, bytes],
+record HashCtx['a] {
+  shapes: &'a Shapes@compiler/check/checked,
+  funcs: &'a Map[string, Func@compiler/check/checked],
+  type_hashes: &'a OrderedMap@std/collections/ordered_map[string, bytes],
   done: OrderedMap@std/collections/ordered_map[string, bytes]
 }
 
-fn root_types(self: Expr@compiler/check/checked, acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
+fn root_types(self: &Expr@compiler/check/checked, acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
   match self.kind {
     KFn(_, _, fn_type, captures) =>
-      captures.fold_parts[Expr@compiler/check/checked](acc.push_types(&captures.capture_types@compiler/check/checked()).push(fn_type), |found, e| e.root_types(found)),
-    KCompare(_, compared, left, right) => right.root_types(left.root_types(acc.push(compared))),
-    KRegion(body, kept) => body.fold_parts[Expr@compiler/check/checked](acc.push(kept), |found, e| e.root_types(found)),
+      captures.fold_parts[Expr@compiler/check/checked](acc.push_types(&captures.capture_types@compiler/check/checked()).push(fn_type.clone()), |found, e| e.root_types(found)),
+    KCompare(_, compared, left, right) => right.root_types(left.root_types(acc.push(compared.clone()))),
+    KRegion(body, kept) => body.fold_parts[Expr@compiler/check/checked](acc.push(kept.clone()), |found, e| e.root_types(found)),
     KTry(operand, shape) => operand.root_types(
-      acc.push(TUnion@compiler/source(name: shape.ret_union, args: empty_vec())).push(shape.error_type)),
+      acc.push(TUnion@compiler/source(name: shape.ret_union.clone(), args: empty_vec())).push(shape.error_type.clone())),
     KShape(_, types, args) => args.fold(acc.push_types(&types), |found, e| e.root_types(found)),
     KCallPoly(callee, _, types, args, _) => args.fold(callee.root_types(acc.push_types(&types)), |found, e| e.root_types(found)),
-    KMutArg(_, _, type) => acc.push(type),
-    KByType(of, machine, other) => other.root_types(machine.root_types(acc.push(of))),
+    KMutArg(_, _, type) => acc.push(type.clone()),
+    KByType(of, machine, other) => other.root_types(machine.root_types(acc.push(of.clone()))),
     others => self.kind.fold_parts[Expr@compiler/check/checked](acc, |found, e| e.root_types(found))
   }
 }
 
-fn push_types(self: Vec[Ty@compiler/source], types: &Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] { types.fold(self, |all, t| all.push(t)) }
+fn push_types(self: Vec[Ty@compiler/source], types: &Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] { types.fold(self, |all, t| all.push(t.clone())) }
 
-fn func_root_types(self: Func@compiler/check/checked, acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
-  self.body.fold_parts[Expr@compiler/check/checked](acc.push_types(&self.concrete_param_types()).push(self.concrete_ret()), |found, e| e.root_types(found))
+fn func_root_types(self: &Func@compiler/check/checked, acc: Vec[Ty@compiler/source]) -> Vec[Ty@compiler/source] {
+  let ret = self.ret.clone().substitute(self.bindings.clone());
+  self.body.fold_parts[Expr@compiler/check/checked](acc.push_types(&self.concrete_param_types()).push(ret), |found, e| e.root_types(found))
 }
 
-fn deps(self: Expr@compiler/check/checked, acc: Vec[Called]) -> Vec[Called] {
+fn deps(self: &Expr@compiler/check/checked, acc: Vec[Called]) -> Vec[Called] {
   match self.kind {
-    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](acc.push(Called(name: name, type_args: type_args)), |found, e| e.deps(found)),
-    KCall(name, type_args, args) => args.fold(acc.push(Called(name: name, type_args: type_args)), |found, e| e.deps(found)),
+    KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](
+      acc.push(Called(name: name.clone(), type_args: type_args.clone())), |found, e| e.deps(found)),
+    KCall(name, type_args, args) => args.fold(
+      acc.push(Called(name: name.clone(), type_args: type_args.clone())), |found, e| e.deps(found)),
     KBuiltin(which, args) => args.fold(match which.builtin_label() {
       Some(label) => acc.push(Called(name: label, type_args: empty_vec())),
       None() => acc
@@ -131,8 +134,8 @@ fn deps(self: Expr@compiler/check/checked, acc: Vec[Called]) -> Vec[Called] {
   }
 }
 
-pub fn func_deps(self: Func@compiler/check/checked, shapes: &Shapes@compiler/check/checked) -> Vec[Called] {
-  let views = reachable_views(&self.func_root_types(empty_vec()), shapes).map(|v| v.called);
+pub fn func_deps(self: &Func@compiler/check/checked, shapes: &Shapes@compiler/check/checked) -> Vec[Called] {
+  let views = reachable_views(&self.func_root_types(empty_vec()), shapes).map(|v| v.called.clone());
   self.body.fold_parts[Expr@compiler/check/checked](views, |found, e| e.deps(found))
 }
 
@@ -174,7 +177,7 @@ fn overflow_op_tag(self: OverflowOp@compiler/check/builtins) -> i64 {
   }
 }
 
-fn encode_machine_op[H: Hasher](d: H, op: MachineOp@compiler/check/builtins) -> H {
+fn encode_machine_op[H: Hasher](d: H, op: &MachineOp@compiler/check/builtins) -> H {
   match op {
     MHalt() => d.mix(1),
     MStop() => d.mix(99),
@@ -285,7 +288,7 @@ fn encode_machine_op[H: Hasher](d: H, op: MachineOp@compiler/check/builtins) -> 
 
 fn builtin_label(self: &MachineOp@compiler/check/builtins) -> Option[string] {
   match self {
-    MFnCaseOf(label) | MClosure(label) => Some(value: label),
+    MFnCaseOf(label) | MClosure(label) => Some(value: label.clone()),
     MHalt() | MStop() | MLen() | MRaw(_) | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte() | MOpaque(_)
       | MByteAt() | MByteAtUnchecked() | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_)
       | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_) | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex()
@@ -337,134 +340,180 @@ fn encode_fn_ref[S: Sink](d: S, ctx: &HashCtx, label: string, mode: &RefMode) ->
   }
 }
 
-fn arm_first_key(self: &Vec[CaseMatch@compiler/check/checked]) -> i64 { if self.is_empty() { 0 } else { self.at(0).case_index } }
-
-fn sort_arms(self: &Vec[Arm@compiler/check/checked]) -> Vec[Arm@compiler/check/checked] {
-  self.map(|arm| { let mut updated = arm; updated.cases = updated.cases.sort_by(|c| c.case_index); updated }).sort_by(|arm| arm.cases.arm_first_key())
+fn case_order(self: &Vec[CaseMatch@compiler/check/checked]) -> Vec[i64] {
+  let mut order: Vec[i64] = vec_from(self.len(), |at| at);
+  order.sort_by(|at| self.at(at).case_index)
 }
 
-fn canonical_arm_binders(self: &Vec[CaseMatch@compiler/check/checked]) -> Vec[string] {
-  if self.is_empty() { empty_vec() } else { self.at(0).binders.non_ignored@compiler/source() }
+fn arm_first_key(self: &Arm@compiler/check/checked) -> i64 {
+  if self.cases.is_empty() { 0 } else {
+    self.cases.fold(self.cases.at(0).case_index, |least, c| least.min(c.case_index))
+  }
+}
+
+fn arm_order(self: &Vec[Arm@compiler/check/checked]) -> Vec[i64] {
+  let mut order: Vec[i64] = vec_from(self.len(), |at| at);
+  order.sort_by(|at| self.at(at).arm_first_key())
+}
+
+fn canonical_arm_binders(self: &Arm@compiler/check/checked) -> Vec[string] {
+  if self.cases.is_empty() { empty_vec() } else {
+    let mut least = 0;
+    let mut at = 1;
+    while at < self.cases.len() {
+      if self.cases.at(at).case_index < self.cases.at(least).case_index { least = at; }
+      at = at + 1;
+    }
+    self.cases.at(least).binders.non_ignored@compiler/source()
+  }
 }
 
 fn encode_case_binders[H: Hasher](d: H, binders: &[string], canonical: &Vec[string]) -> H {
   binders.fold(d, |d, name| {
     let slot = if name == ignored_field@compiler/source { -1 }
-      else { canonical.index_of(&name).unwrap_or(-1) };
+      else { canonical.index_of(name).unwrap_or(-1) };
     d.mix(slot)
   })
 }
 
 fn encode_arm_cases[H: Hasher](d: H, cases: &Vec[CaseMatch@compiler/check/checked], canonical: &Vec[string]) -> H {
-  cases.fold(d, |sink, c| encode_case_binders(sink.mix(c.case_index).mix(c.binders.len()), &c.binders, canonical))
+  let order = cases.case_order();
+  let mut sink = d;
+  for at in order {
+    let c = &cases.at(at);
+    sink = encode_case_binders(sink.mix(c.case_index).mix(c.binders.len()), &c.binders, canonical);
+  }
+  sink
 }
 
-fn encode_arms[S: Sink](d: S, ctx: &HashCtx, arms: &Vec[Arm@compiler/check/checked],
-  env: List[string], mode: &RefMode) -> S {
+record Scope { names: Vec[string] }
+
+fn scope_lookup(self: &Scope, at: i64, target: &string, index: i64) -> i64 {
+  if at < 0 { -1 }
+  else if self.names.at(at) == target { index }
+  else { self.scope_lookup(at - 1, target, index + 1) }
+}
+
+fn scope_index(self: &Scope, target: &string) -> i64 { self.scope_lookup(self.names.len() - 1, target, 0) }
+
+fn encode_arms[S: Sink](d: S, ctx: &HashCtx, arms: &Vec[Arm@compiler/check/checked], order: &Vec[i64],
+  env: &mut Scope, mode: &RefMode) -> S {
   let mut sink = d;
-  for arm in arms {
-    let canonical = arm.cases.canonical_arm_binders();
+  for at in order {
+    let arm = &arms.at(at);
+    let mark = env.names.len();
+    let canonical = arm.canonical_arm_binders();
     sink = encode_arm_cases(sink.mix(arm.cases.len()), &arm.cases, &canonical);
-    sink = encode_expr(sink, ctx, arm.body, env.bind_names@compiler/source(&canonical), mode);
+    for name in &canonical { env.names = env.names.push(name.clone()); }
+    sink = encode_expr(sink, ctx, &arm.body, &mut env, mode);
+    env.names = env.names.truncate(mark);
   }
   sink
 }
 
 fn encode_places[S: Sink](d: S, ctx: &HashCtx, fields: &Vec[Placed@compiler/check/checked],
-  env: List[string], mode: &RefMode) -> S {
+  env: &mut Scope, mode: &RefMode) -> S {
   let mut sink = d;
-  for f in fields { sink = encode_expr(sink.mix(f.slot), ctx, f.value, env, mode); }
+  for f in fields { sink = encode_expr(sink.mix(f.slot), ctx, &f.value, &mut env, mode); }
   sink
 }
 
 fn encode_exprs[S: Sink](d: S, ctx: &HashCtx, exprs: &Vec[Expr@compiler/check/checked],
-  env: &List[string], mode: &RefMode) -> S {
-  exprs.fold(d, |sink, e| encode_expr(sink, ctx, e, env, mode))
+  env: &mut Scope, mode: &RefMode) -> S {
+  let mut sink = d;
+  for e in exprs { sink = encode_expr(sink, ctx, &e, &mut env, mode); }
+  sink
 }
 
-fn encode_block[S: Sink](d: S, ctx: &HashCtx, b: Block@compiler/check/checked,
-  env: List[string], mode: &RefMode) -> S {
+fn encode_block[S: Sink](d: S, ctx: &HashCtx, b: &Block@compiler/check/checked,
+  env: &mut Scope, mode: &RefMode) -> S {
+  let mark = env.names.len();
   let mut mixed = d.mix(b.stmts.len());
-  let mut inside = env;
   for s in b.stmts {
     match s {
       SBind(name, value) => {
-        mixed = encode_expr(mixed.mix(1), ctx, value, inside, mode);
-        inside = Cons(head: name, tail: inside);
+        mixed = encode_expr(mixed.mix(1), ctx, &value, &mut env, mode);
+        env.names = env.names.push(name.clone());
       },
-      SRun(value) => { mixed = encode_expr(mixed.mix(2), ctx, value, inside, mode); }
+      SRun(value) => { mixed = encode_expr(mixed.mix(2), ctx, &value, &mut env, mode); }
     }
   }
-  encode_expr(mixed.mix(0), ctx, b.result, inside, mode)
+  let out = encode_expr(mixed.mix(0), ctx, &b.result, &mut env, mode);
+  env.names = env.names.truncate(mark);
+  out
 }
 
-fn encode_expr[S: Sink](d: S, ctx: &HashCtx, e: Expr@compiler/check/checked,
-  env: List[string], mode: &RefMode) -> S {
+fn encode_expr[S: Sink](d: S, ctx: &HashCtx, e: &Expr@compiler/check/checked,
+  env: &mut Scope, mode: &RefMode) -> S {
   match e.kind {
     KInt(value) => d.mix(tag_k_int).mix(value),
     KBool(value) => d.mix(tag_k_bool).mix(value.bool_bit()),
     KBytes(text) => d.mix(tag_k_bytes).mix_bytes(&text),
-    KVar(name) => match env.index_of_name(&name, 0) {
-      Some(idx) => d.mix(tag_k_var).mix(idx),
-      None() => d.mix(tag_k_var_free).mix_bytes(&name.to_bytes())
+    KVar(name) => {
+      let idx = env.scope_index(&name);
+      if idx >= 0 { d.mix(tag_k_var).mix(idx) }
+      else { d.mix(tag_k_var_free).mix_bytes(&name.to_bytes()) }
     },
     KFn(name, type_args, fn_type, captures) => {
       let label = name.instance_label@compiler/source(&type_args);
-      if captures.is_empty() { encode_concrete_ty(encode_fn_ref(d.mix(tag_k_fn), ctx, label, mode), fn_type, &ctx.type_hashes) } else {
-        let d1 = encode_concrete_ty(encode_fn_ref(d.mix(tag_k_closure), ctx, label, mode), fn_type, &ctx.type_hashes);
-        encode_exprs(d1.mix(captures.len()), ctx, &captures.capture_values@compiler/check/checked(), &env, mode)
+      if captures.is_empty() { encode_concrete_ty(encode_fn_ref(d.mix(tag_k_fn), ctx, label, mode), &fn_type, ctx.type_hashes) } else {
+        let d1 = encode_concrete_ty(encode_fn_ref(d.mix(tag_k_closure), ctx, label, mode), &fn_type, ctx.type_hashes);
+        encode_exprs(d1.mix(captures.len()), ctx, &captures.capture_values@compiler/check/checked(), &mut env, mode)
       }
     },
-    KNeg(kind, operand) => encode_expr(d.mix(tag_k_neg).mix(kind.int_kind_tag()), ctx, operand, env, mode),
-    KNot(operand) => encode_expr(d.mix(tag_k_not), ctx, operand, env, mode),
+    KNeg(kind, operand) => encode_expr(d.mix(tag_k_neg).mix(kind.int_kind_tag()), ctx, &operand, &mut env, mode),
+    KNot(operand) => encode_expr(d.mix(tag_k_not), ctx, &operand, &mut env, mode),
     KBinary(op, kind, left, right) => {
       let d1 = d.mix(tag_k_binary).mix(op.arith_op_tag()).mix(kind.int_kind_tag());
-      encode_expr(encode_expr(d1, ctx, left, env, mode), ctx, right, env, mode)
+      let after_left = encode_expr(d1, ctx, &left, &mut env, mode);
+      encode_expr(after_left, ctx, &right, &mut env, mode)
     },
     KCast(from, to, operand) =>
-      encode_expr(d.mix(tag_k_cast).mix(from.int_kind_tag()).mix(to.int_kind_tag()), ctx, operand, env, mode),
+      encode_expr(d.mix(tag_k_cast).mix(from.int_kind_tag()).mix(to.int_kind_tag()), ctx, &operand, &mut env, mode),
     KCompare(op, compared, left, right) => {
-      let d1 = encode_concrete_ty(d.mix(tag_k_compare).mix(op.compare_op_tag()), compared, &ctx.type_hashes);
-      encode_expr(encode_expr(d1, ctx, left, env, mode), ctx, right, env, mode)
+      let d1 = encode_concrete_ty(d.mix(tag_k_compare).mix(op.compare_op_tag()), &compared, ctx.type_hashes);
+      let after_left = encode_expr(d1, ctx, &left, &mut env, mode);
+      encode_expr(after_left, ctx, &right, &mut env, mode)
     },
     KIf(cond, then_block, else_block, _) => {
-      let d1 = encode_expr(d.mix(tag_k_if), ctx, cond, env, mode);
-      let d2 = encode_block(d1, ctx, then_block, env, mode);
-      encode_block(d2, ctx, else_block, env, mode)
+      let d1 = encode_expr(d.mix(tag_k_if), ctx, &cond, &mut env, mode);
+      let d2 = encode_block(d1, ctx, &then_block, &mut env, mode);
+      encode_block(d2, ctx, &else_block, &mut env, mode)
     },
     KCall(name, type_args, args) => {
       let label = name.instance_label@compiler/source(&type_args);
       let d1 = encode_fn_ref(d.mix(tag_k_call), ctx, label, mode).mix(args.len());
-      encode_exprs(d1, ctx, &args, &env, mode)
+      encode_exprs(d1, ctx, &args, &mut env, mode)
     },
     KCallPoly(callee, _, types, args, _) => {
-      let d1 = encode_concrete_tys(d.mix(tag_k_call_poly).mix(types.len()), &types, &ctx.type_hashes);
-      encode_exprs(encode_expr(d1, ctx, callee, env, mode).mix(args.len()), ctx, &args, &env, mode)
+      let d1 = encode_concrete_tys(d.mix(tag_k_call_poly).mix(types.len()), &types, ctx.type_hashes);
+      let callee_sink = encode_expr(d1, ctx, &callee, &mut env, mode);
+      encode_exprs(callee_sink.mix(args.len()), ctx, &args, &mut env, mode)
     },
     KCallIndirect(callee, args, _, _) => {
-      let d1 = encode_expr(d.mix(tag_k_call_indirect), ctx, callee, env, mode).mix(args.len());
-      encode_exprs(d1, ctx, &args, &env, mode)
+      let d1 = encode_expr(d.mix(tag_k_call_indirect), ctx, &callee, &mut env, mode).mix(args.len());
+      encode_exprs(d1, ctx, &args, &mut env, mode)
     },
     KBuiltin(which, args) => {
-      let d0 = encode_machine_op(d.mix(tag_k_builtin), which);
+      let d0 = encode_machine_op(d.mix(tag_k_builtin), &which);
       let d1 = match which.builtin_label() {
         Some(label) => encode_fn_ref(d0, ctx, label, mode),
         None() => d0
       };
-      encode_exprs(d1.mix(args.len()), ctx, &args, &env, mode)
+      encode_exprs(d1.mix(args.len()), ctx, &args, &mut env, mode)
     },
     KMake(of, case_index, fields) => {
       let d1 = d.mix(tag_k_make).mix(made_number(&of)).mix(case_index).mix(fields.len());
-      encode_places(d1, ctx, &fields, env, mode)
+      encode_places(d1, ctx, &fields, &mut env, mode)
     },
-    KBlock(body, _) => encode_block(d.mix(tag_k_block), ctx, body, env, mode),
-    KGet(target, index, _) => encode_expr(d.mix(tag_k_get).mix(index), ctx, target, env, mode),
+    KBlock(body, _) => encode_block(d.mix(tag_k_block), ctx, &body, &mut env, mode),
+    KGet(target, index, _) => encode_expr(d.mix(tag_k_get).mix(index), ctx, &target, &mut env, mode),
     KRegion(body, kept) =>
-      encode_block(encode_concrete_ty(d.mix(tag_k_region), kept, &ctx.type_hashes), ctx, body, env, mode),
+      encode_block(encode_concrete_ty(d.mix(tag_k_region), &kept, ctx.type_hashes), ctx, &body, &mut env, mode),
     KSwitch(scrutinee, arms, _, _) => {
-      let sorted = arms.sort_arms();
-      let d1 = encode_expr(d.mix(tag_k_switch), ctx, scrutinee, env, mode).mix(sorted.len());
-      encode_arms(d1, ctx, &sorted, env, mode)
+      let order = arms.arm_order();
+      let d1 = encode_expr(d.mix(tag_k_switch), ctx, &scrutinee, &mut env, mode).mix(order.len());
+      encode_arms(d1, ctx, &arms, &order, &mut env, mode)
     },
     KTry(operand, shape) => {
       let wrap_val = match shape.wrap_case {
@@ -473,49 +522,51 @@ fn encode_expr[S: Sink](d: S, ctx: &HashCtx, e: Expr@compiler/check/checked,
       };
       let d1 = d.mix(tag_k_try).mix(shape.ok_index).mix(shape.err_index)
         .mix(shape.has_error.bool_bit()).mix(wrap_val);
-      let d2 = encode_type_name(d1, &shape.ret_union, &empty_ordered_map@std/collections/ordered_map(), &ctx.type_hashes);
-      let d3 = encode_concrete_ty(d2, shape.error_type, &ctx.type_hashes);
-      encode_expr(d3, ctx, operand, env, mode)
+      let d2 = encode_type_name(d1, &shape.ret_union, &empty_ordered_map@std/collections/ordered_map(), ctx.type_hashes);
+      let d3 = encode_concrete_ty(d2, &shape.error_type, ctx.type_hashes);
+      encode_expr(d3, ctx, &operand, &mut env, mode)
     },
     KShape(name, types, args) => {
-      let d1 = encode_concrete_tys(d.mix(tag_k_shape).mix_bytes(&name.to_bytes()).mix(types.len()), &types, &ctx.type_hashes);
-      encode_exprs(d1.mix(args.len()), ctx, &args, &env, mode)
+      let d1 = encode_concrete_tys(d.mix(tag_k_shape).mix_bytes(&name.to_bytes()).mix(types.len()), &types, ctx.type_hashes);
+      encode_exprs(d1.mix(args.len()), ctx, &args, &mut env, mode)
     },
     KAmbient(name) => d.mix(tag_k_ambient).mix_bytes(&name.to_bytes()),
     KWith(bindings, body) => {
-      let begun = bindings.fold(d.mix(tag_k_with).mix(bindings.len()), |done, b| encode_expr(done.mix_bytes(&b.name.to_bytes()), ctx, b.value, env, mode));
-      encode_block(begun, ctx, body, env, mode)
+      let mut begun = d.mix(tag_k_with).mix(bindings.len());
+      for b in bindings { begun = encode_expr(begun.mix_bytes(&b.name.to_bytes()), ctx, &b.value, &mut env, mode); }
+      encode_block(begun, ctx, &body, &mut env, mode)
     },
-    KSet(name, is_ambient, value) => encode_expr(encode_place(d.mix(tag_k_set), &name, is_ambient, &env), ctx, value, env, mode),
-    KMutArg(name, is_ambient, type) => encode_concrete_ty(encode_place(d.mix(tag_k_mut_arg), &name, is_ambient, &env), type, &ctx.type_hashes),
-    KCode(body, _, _) => encode_block(d.mix(tag_k_code), ctx, body, env, mode),
-    KPut(value, _) => encode_expr(d.mix(tag_k_put), ctx, value, env, mode),
+    KSet(name, is_ambient, value) => encode_expr(encode_place(d.mix(tag_k_set), &name, is_ambient, &mut env), ctx, &value, &mut env, mode),
+    KMutArg(name, is_ambient, type) => encode_concrete_ty(encode_place(d.mix(tag_k_mut_arg), &name, is_ambient, &mut env), &type, ctx.type_hashes),
+    KCode(body, _, _) => encode_block(d.mix(tag_k_code), ctx, &body, &mut env, mode),
+    KPut(value, _) => encode_expr(d.mix(tag_k_put), ctx, &value, &mut env, mode),
     KLoop(cond, body, next, _) => {
-      let d1 = encode_expr(d.mix(tag_k_loop), ctx, cond, env, mode);
-      encode_block(encode_block(d1, ctx, body, env, mode), ctx, next, env, mode)
+      let d1 = encode_expr(d.mix(tag_k_loop), ctx, &cond, &mut env, mode);
+      encode_block(encode_block(d1, ctx, &body, &mut env, mode), ctx, &next, &mut env, mode)
     },
     KLeave(again) => d.mix(tag_k_leave).mix(if again { 1 } else { 0 }),
     KByType(of, machine, other) => {
-      let d1 = encode_concrete_ty(d.mix(tag_k_by_type), of, &ctx.type_hashes);
-      encode_expr(encode_expr(d1, ctx, machine, env, mode), ctx, other, env, mode)
+      let d1 = encode_concrete_ty(d.mix(tag_k_by_type), &of, ctx.type_hashes);
+      let after_machine = encode_expr(d1, ctx, &machine, &mut env, mode);
+      encode_expr(after_machine, ctx, &other, &mut env, mode)
     }
   }
 }
 
-fn encode_place[S: Sink](d: S, name: &string, is_ambient: bool, env: &List[string]) -> S {
-  if is_ambient { d.mix(1).mix_bytes(&name.to_bytes()) } else { d.mix(0).mix(env.index_of_name(&name, 0).unwrap_or(-1)) }
+fn encode_place[S: Sink](d: S, name: &string, is_ambient: bool, env: &mut Scope) -> S {
+  if is_ambient { d.mix(1).mix_bytes(&name.to_bytes()) } else { d.mix(0).mix(env.scope_index(name)) }
 }
 
 fn encode_views[S: Sink](d: S, ctx: &HashCtx, views: &Vec[NamedView], mode: &RefMode) -> S {
   views.fold(d, |sink, view| {
     let label = view.called.label();
-    let key = &view.type_key.to_bytes();
+    let key = view.type_key.clone().to_bytes();
     if ctx.funcs.contains(&label) { encode_fn_ref(sink.mix(tag_view_ref).mix_bytes(&key), ctx, label, mode) }
     else { sink.mix(tag_view_uninst).mix_bytes(&key).mix_bytes(&label.to_bytes()) }
   })
 }
 
-fn encode_func[S: Sink](d: S, ctx: &HashCtx, f: Func@compiler/check/checked,
+fn encode_func[S: Sink](d: S, ctx: &HashCtx, f: &Func@compiler/check/checked,
   mode: &RefMode) -> S {
   let d0 = match mode {
     RmWlStep(self_name, colors) => match colors.value_of(&self_name) {
@@ -525,9 +576,12 @@ fn encode_func[S: Sink](d: S, ctx: &HashCtx, f: Func@compiler/check/checked,
     RmSingleton(_) | RmRecord(_) | RmWlRound0(..) | RmOrdered(_) => d
   };
   let d1 = d0.mix(tag_func).mix(f.param_types.len());
-  let d2 = encode_concrete_tys(d1, &f.concrete_param_types(), &ctx.type_hashes);
-  let d3 = encode_concrete_ty(d2, f.concrete_ret(), &ctx.type_hashes);
-  let views = reachable_views(&f.func_root_types(empty_vec()), &ctx.shapes);
+  let d2 = encode_concrete_tys(d1, &f.concrete_param_types(), ctx.type_hashes);
+  let ret = f.ret.clone().substitute(f.bindings.clone());
+  let d3 = encode_concrete_ty(d2, &ret, ctx.type_hashes);
+  let views = reachable_views(&f.func_root_types(empty_vec()), ctx.shapes);
   let d4 = encode_views(d3.mix(views.len()), ctx, &views, mode);
-  encode_block(d4, ctx, f.body, [].bind_names@compiler/source(&f.params), mode)
+  let mut scope = Scope(names: empty_vec());
+  for p in &f.params { scope.names = scope.names.push(p.clone()); }
+  encode_block(d4, ctx, &f.body, &mut scope, mode)
 }
