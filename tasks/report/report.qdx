@@ -94,119 +94,21 @@ pub fn doc_pages_under(self: string, prefix: string) -> Vec[string] using (io) {
   found
 }
 
-pub record CommandJob[Meta] { meta: Meta, cmd: Command@std/os/exec, key: string, kind: JobKind }
+pub record CommandJob[Meta] { meta: Meta, cmd: Command@std/os/exec }
 
 pub record CommandResult[Meta] { meta: Meta, status: ExitStatus@std/os/exec }
 
-pub record Scheduler {
-  machine: Machine,
-  compiler: string,
-  state: SchedulerState,
-  budgets: Budgets
-}
+record ActiveJob[Meta] { index: i64, child: Child@std/os/exec, meta: Meta }
 
-pub fn scheduler_start(compiler_path: &string, width: i64) -> Scheduler using (io) {
-  let machine = region { machine_now() };
-  let compiler = compiler_fingerprint(compiler_path);
-  let loaded = load_state(&machine, &compiler);
-  let fresh = loaded.runs == 0;
-  let budgets = budgets_for(&machine, width, fresh);
-  Scheduler(machine: machine, compiler: compiler, state: loaded, budgets: budgets)
-}
+record PoolState[Meta] { waiting: i64, running: Vec[ActiveJob[Meta]] }
 
-pub fn scheduler_test_workers(scheduler: &Scheduler) -> i64 {
-  test_workers_for(&scheduler.budgets)
-}
-
-record ActiveJob[Meta] { index: i64, child: Child@std/os/exec, meta: Meta, load: JobLoad, started_at: i64 }
-
-record PoolState[Meta] { waiting: Vec[i64], running: Vec[ActiveJob[Meta]] }
-
-record PlannedJob { index: i64, duration_us: i64 }
-
-fn planned_indices[Meta](jobs: &Vec[CommandJob[Meta]], state: &SchedulerState) -> Vec[i64] {
-  region {
-    let mut planned: Vec[PlannedJob] = empty_vec();
-    let mut index = 0;
-    while index < jobs.len() {
-      let job = jobs.at(index);
-      planned = planned.push(PlannedJob(index: index, duration_us: predicted_duration_us(state, &job.key, &job.kind)));
-      index = index + 1;
-    }
-    planned.sort_by(|plan| -plan.duration_us).map(|plan| plan.index)
-  }
-}
-test planned_indices_puts_the_longest_predicted_jobs_first_and_keeps_ties {
-  let machine = Machine(cpus: 24, load_milli: 0, memory_total: 16 * gibibyte, memory_available: 14 * gibibyte,
-    inotify_limit: 298, inotify_used: 9, inotify_free: 289);
-  let state = empty_state(&machine, &"compiler");
-  let jobs = [
-    CommandJob(meta: 0, cmd: command_of@std/os/exec("a", &[]), key: "small-1", kind: Compile(source_bytes: 0)),
-    CommandJob(meta: 1, cmd: command_of@std/os/exec("a", &[]), key: "fuzz", kind: Fuzz()),
-    CommandJob(meta: 2, cmd: command_of@std/os/exec("a", &[]), key: "small-2", kind: Compile(source_bytes: 0)),
-    CommandJob(meta: 3, cmd: command_of@std/os/exec("a", &[]), key: "build", kind: CompilerBuild())
-  ].to_vec();
-  planned_indices(&jobs, &state) == [1, 3, 0, 2].to_vec()
-}
-test planned_indices_orders_measured_jobs_by_their_median_duration {
-  let machine = Machine(cpus: 24, load_milli: 0, memory_total: 16 * gibibyte, memory_available: 14 * gibibyte,
-    inotify_limit: 298, inotify_used: 9, inotify_free: 289);
-  let state = empty_state(&machine, &"compiler").next_run()
-    .recorded(&"short", &Compile(source_bytes: 0), 100, 1000, 10)
-    .recorded(&"long", &Compile(source_bytes: 0), 5000, 1000, 10)
-    .recorded(&"middle", &Compile(source_bytes: 0), 500, 1000, 10);
-  let jobs = [
-    CommandJob(meta: 0, cmd: command_of@std/os/exec("a", &[]), key: "short", kind: Compile(source_bytes: 0)),
-    CommandJob(meta: 1, cmd: command_of@std/os/exec("a", &[]), key: "middle", kind: Compile(source_bytes: 0)),
-    CommandJob(meta: 2, cmd: command_of@std/os/exec("a", &[]), key: "long", kind: Compile(source_bytes: 0))
-  ].to_vec();
-  planned_indices(&jobs, &state) == [2, 1, 0].to_vec()
-}
-
-fn used_load[Meta](running: &Vec[ActiveJob[Meta]]) -> JobLoad {
-  running.fold(JobLoad(memory_bytes: 0, cpus: 0, inotify_instances: 0), |used, active|
-    JobLoad(memory_bytes: used.memory_bytes + active.load.memory_bytes, cpus: used.cpus + active.load.cpus,
-      inotify_instances: used.inotify_instances + active.load.inotify_instances))
-}
-
-fn fits_load(used: &JobLoad, load: &JobLoad, budgets: &Budgets, running_empty: bool) -> bool {
-  running_empty
-    or (used.memory_bytes + load.memory_bytes <= budgets.memory_bytes
-      and used.cpus + load.cpus <= budgets.cpus
-      and used.inotify_instances + load.inotify_instances <= budgets.inotify_instances)
-}
-
-fn first_fitting[Meta](jobs: &Vec[CommandJob[Meta]], waiting: &Vec[i64], used: &JobLoad, budgets: &Budgets,
-  state: &SchedulerState, running_empty: bool) -> Option[i64] {
-  let mut found: Option[i64] = None();
-  let mut position = 0;
-  while position < waiting.len() and found == None() {
-    let job = jobs.at(waiting.at(position));
-    let load = predicted_load(state, &job.key, &job.kind);
-    if fits_load(used, &load, budgets, running_empty) { found = Some(value: position); }
-    position = position + 1;
-  }
-  found
-}
-
-fn fill_pool[Meta](self: PoolState[Meta], jobs: Vec[CommandJob[Meta]], budgets: &Budgets,
-  state: &SchedulerState) -> PoolState[Meta] using (io) {
+fn fill_pool[Meta](self: PoolState[Meta], jobs: Vec[CommandJob[Meta]], width: i64) -> PoolState[Meta] using (io) {
   let mut waiting = self.waiting;
   let mut running = self.running;
-  while running.len() < budgets.max_jobs and not waiting.is_empty() {
-    let used = used_load(&running);
-    match first_fitting(&jobs, &waiting, &used, budgets, state, running.is_empty()) {
-      None() => { break; },
-      Some(position) => {
-        let job_index = waiting.at(position);
-        let job = jobs.at(job_index);
-        let load = predicted_load(state, &job.key, &job.kind);
-        let started_at = monotonic_nanoseconds@std/os/sys/clock();
-        running = running.push(ActiveJob(index: job_index, child: job.cmd.spawn().unwrap(), meta: job.meta,
-          load: load, started_at: started_at));
-        waiting = waiting.without_item(position);
-      }
-    }
+  while running.len() < width and waiting < jobs.len() {
+    let job = jobs.at(waiting);
+    running = running.push(ActiveJob(index: waiting, child: job.cmd.spawn().unwrap(), meta: job.meta));
+    waiting = waiting + 1;
   }
   PoolState(waiting: waiting, running: running)
 }
@@ -217,56 +119,32 @@ test without_item_removes_only_the_chosen_one {
     and [10, 20, 30].to_vec().without_item(2) == [10, 20].to_vec()
 }
 
+const max_pool_width: i64 = 64
+
 fn clamp_width(width: i64) -> i64 {
-  if width <= 0 { 1 } else { width.min(wait_capacity()) }
+  if width <= 0 { 1 } else if width >= max_pool_width + 1 { max_pool_width } else { width }
 }
 test clamp_width_bounds_pool_size_to_valid_range {
   clamp_width(-5) == 1
     and clamp_width(0) == 1
     and clamp_width(1) == 1
-    and clamp_width(64) == 64.min(wait_capacity())
-    and clamp_width(65) == 65.min(wait_capacity())
-    and clamp_width(128) == 128.min(wait_capacity())
+    and clamp_width(63) == 63
+    and clamp_width(64) == 64
+    and clamp_width(65) == 64
+    and clamp_width(128) == 64
 }
 
 record Finished[Meta] { index: i64, result: CommandResult[Meta] }
 
-fn exit_status_of_code(code: i64) -> ExitStatus@std/os/exec {
-  if code >= status_of_signal_base@std/os/sys/process/types {
-    Signaled@std/os/exec(signal: code - status_of_signal_base@std/os/sys/process/types)
-  } else { Exited@std/os/exec(code: code) }
-}
-
-pub fn scheduler_run[Meta](scheduler: Scheduler, jobs: Vec[CommandJob[Meta]]) -> Vec[CommandResult[Meta]] using (io) {
-  if jobs.is_empty() {
-    let none: Vec[CommandResult[Meta]] = empty_vec();
-    none
-  }
-  else {
-    let machine = scheduler.machine;
-    let compiler = scheduler.compiler;
-    let budgets = scheduler.budgets;
-    let mut state = scheduler.state.next_run();
-    let order = planned_indices(&jobs, &state);
-    let mut pool = PoolState(waiting: order, running: empty_vec()).fill_pool(jobs, &budgets, &state);
-    let mut done: Vec[Finished[Meta]] = empty_vec();
-    while not pool.running.is_empty() {
-      let (at, usage) = region { wait_any_usage@std/os/exec(&pool.running.map(|j| j.child)).unwrap() };
-      let ended = pool.running.at(at);
-      let job = jobs.at(ended.index);
-      let now = monotonic_nanoseconds@std/os/sys/clock();
-      let elapsed_us = ((now - ended.started_at) / 1000).max(1);
-      state = state.recorded(&job.key, &job.kind, elapsed_us, usage.peak_memory_bytes, usage.cpu_microseconds);
-      let status = exit_status_of_code(usage.status);
-      done = done.push(Finished(index: ended.index, result: CommandResult(meta: ended.meta, status: status)));
-      pool = PoolState(waiting: pool.waiting, running: pool.running.without_item(at)).fill_pool(jobs, &budgets, &state);
-    }
-    save_state(&machine, &compiler, state.finalized());
-    done.sort_by(|e| e.index).map(|e| e.result)
-  }
-}
-
 pub fn run_commands[Meta](jobs: Vec[CommandJob[Meta]], width: i64) -> Vec[CommandResult[Meta]] using (io) {
-  let scheduler = scheduler_start(&built_compiler, width);
-  scheduler_run(scheduler, jobs)
+  let most = clamp_width(width);
+  let mut pool = PoolState(waiting: 0, running: empty_vec()).fill_pool(jobs, most);
+  let mut done: Vec[Finished[Meta]] = empty_vec();
+  while not pool.running.is_empty() {
+    let (at, status) = wait_any@std/os/exec(&pool.running.map(|j| j.child)).unwrap();
+    let ended = pool.running.at(at);
+    done = done.push(Finished(index: ended.index, result: CommandResult(meta: ended.meta, status: status)));
+    pool = PoolState(waiting: pool.waiting, running: pool.running.without_item(at)).fill_pool(jobs, most);
+  }
+  done.sort_by(|e| e.index).map(|e| e.result)
 }
