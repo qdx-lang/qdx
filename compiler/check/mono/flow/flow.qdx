@@ -11,6 +11,7 @@ pub record VariantCallInfo {
   params: Vec[FnParamUse]
 }
 
+#[derive(Clone)]
 pub record FlowVal {
   funcs: Map[string, bool],
   objs: Map[i64, bool]
@@ -59,26 +60,62 @@ fn single_obj_val(site: i64) -> FlowVal {
   FlowVal(funcs: empty_map(), objs: empty_map().with_entry(site, true))
 }
 
-fn merge_set[K: Equal + Hash](self: Map[K, bool], more: &Vec[MapEntry[K, bool]], changed: bool) -> SetMerge[K] {
+fn merge_set[K: Equal + Hash + Clone](self: Map[K, bool], more: &Vec[MapEntry[K, bool]], changed: bool) -> SetMerge[K] {
   let mut items = self;
   let mut grew = changed;
   for e in more {
-    if not items.contains(&e.key) { items = items.with_entry(e.key, true); grew = true; }
+    if not items.contains(&e.key) { items = items.with_entry(e.key.clone(), true); grew = true; }
   }
   SetMerge(items: items, changed: grew)
 }
 
-fn merge_val(self: FlowVal, other: FlowVal) -> ValMerge {
-  if other.is_empty_val() { ValMerge(value: self, changed: false) }
-  else if self.is_empty_val() { ValMerge(value: other, changed: true) }
+fn merged_from(self: &FlowVal, other: &FlowVal) -> Option[FlowVal] {
+  if other.is_empty_val() { None() }
+  else if self.is_empty_val() { Some(value: FlowVal(funcs: other.funcs.clone(), objs: other.objs.clone())) }
   else {
-    let f = self.funcs.merge_set(&other.funcs.entries(), false);
-    let o = self.objs.merge_set(&other.objs.entries(), f.changed);
-    ValMerge(value: FlowVal(funcs: f.items, objs: o.items), changed: o.changed)
+    let other_funcs = other.funcs.entries();
+    let other_objs = other.objs.entries();
+    let mut changed = false;
+    let mut at = 0;
+    while at < other_funcs.len() {
+      if not self.funcs.contains(&other_funcs.at(at).key) { changed = true; }
+      at = at + 1;
+    }
+    at = 0;
+    while at < other_objs.len() {
+      if not self.objs.contains(&other_objs.at(at).key) { changed = true; }
+      at = at + 1;
+    }
+    if not changed { None() }
+    else {
+      let mut funcs = self.funcs.clone();
+      at = 0;
+      while at < other_funcs.len() {
+        let key = &other_funcs.at(at).key;
+        if not funcs.contains(key) { funcs = funcs.with_entry(key.clone(), true); }
+        at = at + 1;
+      }
+      let mut objs = self.objs.clone();
+      at = 0;
+      while at < other_objs.len() {
+        let key = other_objs.at(at).key;
+        if not objs.contains(&key) { objs = objs.with_entry(key, true); }
+        at = at + 1;
+      }
+      Some(value: FlowVal(funcs: funcs, objs: objs))
+    }
   }
 }
 
-fn join_val(self: FlowVal, other: FlowVal) -> FlowVal { self.merge_val(other).value }
+fn join_val(self: FlowVal, other: &FlowVal) -> FlowVal {
+  if other.is_empty_val() { self }
+  else if self.is_empty_val() { FlowVal(funcs: other.funcs.clone(), objs: other.objs.clone()) }
+  else {
+    let f = self.funcs.merge_set(&other.funcs.entries(), false);
+    let o = self.objs.merge_set(&other.objs.entries(), f.changed);
+    FlowVal(funcs: f.items, objs: o.items)
+  }
+}
 
 fn fn_param_count(self: &Ty@compiler/source) -> i64 {
   match self {
@@ -88,51 +125,80 @@ fn fn_param_count(self: &Ty@compiler/source) -> i64 {
   }
 }
 
-fn add_param(self: FlowState, callee: string, index: i64, val: FlowVal) -> FlowState {
+fn add_param(self: FlowState, callee: &string, index: i64, val: &FlowVal) -> FlowState {
   if val.is_empty_val() { self }
   else {
-    let row = self.params.value_of(&callee).unwrap_or(&empty_ordered_map@std/collections/ordered_map());
+    let empty = empty_ordered_map@std/collections/ordered_map();
+    let row = self.params.value_of(callee).unwrap_or(&empty);
     let cur = row.value_of(&index).unwrap_or(&empty_flow_val());
-    let m = cur.merge_val(val);
-    if not m.changed { self }
-    else { let mut updated = self; updated.params = updated.params.with_entry(callee, row.with_entry(index, m.value)); updated.changed = true; updated }
+    match cur.merged_from(val) {
+      None() => self,
+      Some(value) => {
+        let next_row = self.params.value_of(callee).unwrap_or(&empty).clone().with_entry(index, value);
+        let mut updated = self;
+        updated.params = updated.params.with_entry(callee.clone(), next_row);
+        updated.changed = true;
+        updated
+      }
+    }
   }
 }
 
-fn add_params(self: FlowState, callee: string, vals: &Vec[FlowVal]) -> FlowState {
+fn add_params(self: FlowState, callee: &string, vals: &Vec[FlowVal]) -> FlowState {
   let mut now = self;
-  for index in 0..vals.len() { now = now.add_param(callee, index, vals.at(index)); }
+  for index in 0..vals.len() { now = now.add_param(callee, index, &vals.at(index)); }
   now
 }
 
-pub fn add_return(self: FlowState, name: string, val: FlowVal) -> FlowState {
+pub fn add_return(self: FlowState, name: &string, val: &FlowVal) -> FlowState {
   if val.is_empty_val() { self }
   else {
-    let cur = self.returns.value_of(&name).unwrap_or(&empty_flow_val());
-    let m = cur.merge_val(val);
-    if not m.changed { self }
-    else { let mut updated = self; updated.returns = updated.returns.with_entry(name, m.value); updated.changed = true; updated }
+    let cur = self.returns.value_of(name).unwrap_or(&empty_flow_val());
+    match cur.merged_from(val) {
+      None() => self,
+      Some(value) => {
+        let next = self.returns.clone().with_entry(name.clone(), value);
+        let mut updated = self;
+        updated.returns = next;
+        updated.changed = true;
+        updated
+      }
+    }
   }
 }
 
-fn add_field(self: FlowState, site: i64, slot: i64, val: FlowVal) -> FlowState {
+fn add_field(self: FlowState, site: i64, slot: i64, val: &FlowVal) -> FlowState {
   if val.is_empty_val() { self }
   else {
-    let row = self.fields.value_of(&site).unwrap_or(&empty_ordered_map@std/collections/ordered_map());
+    let empty = empty_ordered_map@std/collections/ordered_map();
+    let row = self.fields.value_of(&site).unwrap_or(&empty);
     let cur = row.value_of(&slot).unwrap_or(&empty_flow_val());
-    let m = cur.merge_val(val);
-    if not m.changed { self }
-    else { let mut updated = self; updated.fields = updated.fields.with_entry(site, row.with_entry(slot, m.value)); updated.changed = true; updated }
+    match cur.merged_from(val) {
+      None() => self,
+      Some(value) => {
+        let next_row = self.fields.value_of(&site).unwrap_or(&empty).clone().with_entry(slot, value);
+        let mut updated = self;
+        updated.fields = updated.fields.with_entry(site, next_row);
+        updated.changed = true;
+        updated
+      }
+    }
   }
 }
 
-fn add_ambient(self: FlowState, name: string, val: FlowVal) -> FlowState {
+fn add_ambient(self: FlowState, name: &string, val: &FlowVal) -> FlowState {
   if val.is_empty_val() { self }
   else {
-    let cur = self.ambients.value_of(&name).unwrap_or(&empty_flow_val());
-    let m = cur.merge_val(val);
-    if not m.changed { self }
-    else { let mut updated = self; updated.ambients = updated.ambients.with_entry(name, m.value); updated.changed = true; updated }
+    let cur = self.ambients.value_of(name).unwrap_or(&empty_flow_val());
+    match cur.merged_from(val) {
+      None() => self,
+      Some(value) => {
+        let mut updated = self;
+        updated.ambients = updated.ambients.with_entry(name.clone(), value);
+        updated.changed = true;
+        updated
+      }
+    }
   }
 }
 
@@ -140,27 +206,38 @@ fn add_ambient_binds(self: FlowState, binds: &Vec[AmbientBind@compiler/check/che
   let mut now = self;
   let mut at = 0;
   for val in vals {
-    now = now.add_ambient(binds.at(at).name, val);
+    now = now.add_ambient(&binds.at(at).name, &val);
     at = at + 1;
   }
   now
 }
 
-fn add_local(self: FlowState, func: string, name: string, val: FlowVal) -> FlowState {
+fn add_local(self: FlowState, func: &string, name: &string, val: &FlowVal) -> FlowState {
   if val.is_empty_val() { self }
   else {
-    let row = self.locals.value_of(&func).unwrap_or(&empty_ordered_map@std/collections/ordered_map());
-    let cur = row.value_of(&name).unwrap_or(&empty_flow_val());
-    let m = cur.merge_val(val);
-    if not m.changed { self }
-    else { let mut updated = self; updated.locals = updated.locals.with_entry(func, row.with_entry(name, m.value)); updated.changed = true; updated }
+    let empty = empty_ordered_map@std/collections/ordered_map();
+    let row = self.locals.value_of(func).unwrap_or(&empty);
+    let cur = row.value_of(name).unwrap_or(&empty_flow_val());
+    match cur.merged_from(val) {
+      None() => self,
+      Some(value) => {
+        let next_row = self.locals.value_of(func).unwrap_or(&empty).clone().with_entry(name.clone(), value);
+        let mut updated = self;
+        updated.locals = updated.locals.with_entry(func.clone(), next_row);
+        updated.changed = true;
+        updated
+      }
+    }
   }
 }
 
 fn assign_local(self: &FlowState, func: &string, name: &string) -> FlowVal {
-  match self.locals.value_of(&func) {
+  match self.locals.value_of(func) {
     None() => empty_flow_val(),
-    Some(row) => row.value_of(&name).unwrap_or(empty_flow_val())
+    Some(row) => match row.value_of(name) {
+      None() => empty_flow_val(),
+      Some(value) => value.clone()
+    }
   }
 }
 
@@ -177,39 +254,55 @@ fn add_obj_case(self: FlowState, site: i64, case_index: i64) -> FlowState {
   }
 }
 
-fn add_capture(self: FlowState, label: string, index: i64, val: FlowVal) -> FlowState {
+fn add_capture(self: FlowState, label: &string, index: i64, val: &FlowVal) -> FlowState {
   if val.is_empty_val() { self }
   else {
-    let row = self.captures.value_of(&label).unwrap_or(&empty_ordered_map@std/collections/ordered_map());
+    let empty = empty_ordered_map@std/collections/ordered_map();
+    let row = self.captures.value_of(label).unwrap_or(&empty);
     let cur = row.value_of(&index).unwrap_or(&empty_flow_val());
-    let m = cur.merge_val(val);
-    if not m.changed { self }
-    else { let mut updated = self; updated.captures = updated.captures.with_entry(label, row.with_entry(index, m.value)); updated.changed = true; updated }
+    match cur.merged_from(val) {
+      None() => self,
+      Some(value) => {
+        let next_row = self.captures.value_of(label).unwrap_or(&empty).clone().with_entry(index, value);
+        let mut updated = self;
+        updated.captures = updated.captures.with_entry(label.clone(), next_row);
+        updated.changed = true;
+        updated
+      }
+    }
   }
 }
 
-fn add_captures(self: FlowState, label: string, own_arity: i64, vals: &Vec[FlowVal]) -> FlowState {
+fn add_captures(self: FlowState, label: &string, own_arity: i64, vals: &Vec[FlowVal]) -> FlowState {
   let mut now = self;
-  for index in 0..vals.len() { now = now.add_capture(label, index, vals.at(index)).add_param(label, own_arity + index, vals.at(index)); }
+  for index in 0..vals.len() { now = now.add_capture(label, index, &vals.at(index)).add_param(label, own_arity + index, &vals.at(index)); }
   now
 }
 
-fn add_variant_reach(self: FlowState, variant: string, label: string, at: Pos@compiler/source) -> FlowState {
-  let row = self.variant_reaches.value_of(&variant).unwrap_or(&empty_map());
-  if row.contains(&label) { self }
-  else { let mut updated = self; updated.variant_reaches = updated.variant_reaches.with_entry(variant, row.with_entry(label, at)); updated.changed = true; updated }
+fn add_variant_reach(self: FlowState, variant: &string, label: &string, at: &Pos@compiler/source) -> FlowState {
+  let row = self.variant_reaches.value_of(variant).unwrap_or(&empty_map());
+  if row.contains(label) { self }
+  else {
+    let next_row = row.clone().with_entry(label.clone(), at.clone());
+    let mut updated = self;
+    updated.variant_reaches = updated.variant_reaches.with_entry(variant.clone(), next_row);
+    updated.changed = true;
+    updated
+  }
 }
 
 fn record_funcs_reaching(self: FlowState, variant: &string, funcs: &Vec[MapEntry[string, bool]],
   own_closures: &Map[string, ClosureSite], at: &Pos@compiler/source) -> FlowState {
-  funcs.fold(self, |state, e| if own_closures.contains(&e.key) { state.add_variant_reach(variant, e.key, at) } else { state })
+  funcs.fold(self, |state, e| if own_closures.contains(&e.key) { state.add_variant_reach(variant, &e.key, at) } else { state })
 }
 
 pub record DeepCollect { funcs: Map[string, bool], seen_objs: Map[i64, bool] }
 
 fn collect_deep_val(self: &FlowState, val: &FlowVal, acc: DeepCollect) -> DeepCollect {
-  let with_funcs = acc.funcs.merge_set(&val.funcs.entries(), false).items;
-  self.collect_deep_objs(&val.objs.entries(), { let mut updated = acc; updated.funcs = with_funcs; updated })
+  let found = self.collect_deep_objs(&val.objs.entries(), acc);
+  let seen_objs = found.seen_objs;
+  let merged = found.funcs.merge_set(&val.funcs.entries(), false);
+  DeepCollect(funcs: merged.items, seen_objs: seen_objs)
 }
 
 fn collect_deep_objs(self: &FlowState, objs: &Vec[MapEntry[i64, bool]], acc: DeepCollect) -> DeepCollect {
@@ -230,8 +323,8 @@ fn collect_deep_fields(self: &FlowState, entries: &Vec[MapEntry[i64, FlowVal]], 
 entries.fold(acc, |found, e| self.collect_deep_val(&e.value, found))
 }
 
-fn nth_flow_val(self: Vec[FlowVal], index: i64) -> FlowVal {
-  if index < self.len() { self.at(index) } else { empty_flow_val() }
+fn nth_flow_val(self: &Vec[FlowVal], index: i64) -> FlowVal {
+  if index < self.len() { self.at(index).clone() } else { empty_flow_val() }
 }
 
 fn record_variant_params(self: FlowState, variant: &string, params: &Vec[FnParamUse], arg_vals: &Vec[FlowVal],
@@ -300,8 +393,11 @@ fn bind_case_fields(self: &FlowState, objs: &Vec[MapEntry[i64, bool]], case_inde
     [name, ..tail] => {
       let next = if name == ignored_field@compiler/source { bound } else {
         let val = self.read_case_slot(objs, case_index, slot, empty_flow_val());
-        let cur = bound.value_of(&name).unwrap_or(&empty_flow_val());
-        bound.with_entry(name, cur.join_val(val))
+        let joined = {
+          let cur = bound.value_of(&name).unwrap_or(&empty_flow_val());
+          cur.clone().join_val(&val)
+        };
+        bound.with_entry(name.clone(), joined)
       };
       self.bind_case_fields(objs, case_index, tail, slot + 1, next)
     }
@@ -313,8 +409,8 @@ fn bind_arm_cases(self: &FlowState, objs: &Vec[MapEntry[i64, bool]], cases: &Vec
   cases.fold(bound, |known, c| self.bind_case_fields(objs, c.case_index, &c.binders, 0, known))
 }
 
-fn merge_env_entries(self: OrderedMap@std/collections/ordered_map[string, FlowVal], entries: &Vec[MapEntry[string, FlowVal]]) -> OrderedMap@std/collections/ordered_map[string, FlowVal] {
-entries.fold(self, |env, e| env.with_entry(e.key, e.value))
+fn merge_env_entries(self: &OrderedMap@std/collections/ordered_map[string, FlowVal], entries: &Vec[MapEntry[&string, &FlowVal]]) -> OrderedMap@std/collections/ordered_map[string, FlowVal] {
+  entries.fold(self.clone(), |env, e| env.with_entry(e.key.clone(), e.value.clone()))
 }
 
 fn indirect_call_step(self: &FlowEnv, funcs: &Vec[MapEntry[string, bool]], arg_vals: &Vec[FlowVal],
@@ -322,8 +418,8 @@ fn indirect_call_step(self: &FlowEnv, funcs: &Vec[MapEntry[string, bool]], arg_v
   let mut now = state;
   let mut value = acc;
   for func in funcs {
-    now = self.record_variant_call(&func.key, arg_vals, at, now.add_params(func.key, arg_vals));
-    value = value.join_val(now.returns.value_of(&func.key).unwrap_or(empty_flow_val()));
+    now = self.record_variant_call(&func.key, arg_vals, at, now.add_params(&func.key, arg_vals));
+    value = value.join_val(now.returns.value_of(&func.key).unwrap_or(&empty_flow_val()));
   }
   FlowStep(value: value, state: now, next_site: 0)
 }
@@ -333,62 +429,62 @@ fn generic_call_step(self: &FlowEnv, funcs: &Vec[MapEntry[string, bool]], types:
   let mut step = done;
   for func in funcs {
     let copy = match self.generic_fns.value_of(&func.key) {
-      Some(made) => made.name.instance_label@compiler/source(&(made.args ++ types)),
-      None() => func.key
+      Some(made) => made.name.instance_label@compiler/source(&(made.args.clone() ++ types.clone())),
+      None() => func.key.clone()
     };
     let held = step.state.captures.value_of(&func.key).unwrap_or(&empty_ordered_map@std/collections/ordered_map()).entries()
-      .fold(step.state, |known, capture| known.add_param(copy, arg_vals.len() + capture.key, capture.value));
+      .fold(step.state, |known, capture| known.add_param(&copy, arg_vals.len() + capture.key, &capture.value));
     step = self.indirect_call_step(&[MapEntry(key: copy, value: true)].to_vec(), arg_vals, at, held, step.value);
   }
   step
 }
 
-fn flow_expr(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], e: Expr@compiler/check/checked,
+fn flow_expr(self: &FlowEnv, cur_func: &string, env: &OrderedMap@std/collections/ordered_map[string, FlowVal], e: &Expr@compiler/check/checked,
   state: FlowState, next_site: i64) -> FlowStep {
   match e.kind {
     KInt(_) | KBool(_) | KBytes(_) => FlowStep(value: empty_flow_val(), state: state, next_site: next_site),
     KVar(name) => FlowStep(
-      value: env.value_of(&name).unwrap_or(&empty_flow_val()).join_val(state.assign_local(&cur_func, &name)),
+      value: env.value_of(&name).unwrap_or(&empty_flow_val()).clone().join_val(&state.assign_local(cur_func, &name)),
       state: state, next_site: next_site),
     KFn(name, type_args, fn_type, captures) => {
       let label = name.instance_label@compiler/source(&type_args);
       if captures.is_empty() { FlowStep(value: single_func_val(label), state: state, next_site: next_site) } else {
         let caps = self.flow_exprs(cur_func, env, &captures.capture_values@compiler/check/checked(), state, next_site);
-        let next_st = caps.state.add_captures(label, fn_type.fn_param_count(), &caps.values);
+        let next_st = caps.state.add_captures(&label, fn_type.fn_param_count(), &caps.values);
         FlowStep(value: single_func_val(label), state: next_st, next_site: caps.next_site)
       }
     },
     KNeg(_, operand) | KNot(operand) | KCast(_, _, operand) => {
-      let r = self.flow_expr(cur_func, env, operand, state, next_site);
+      let r = self.flow_expr(cur_func, env, &operand, state, next_site);
       FlowStep(value: empty_flow_val(), state: r.state, next_site: r.next_site)
     },
     KBinary(_, _, left, right) | KCompare(_, _, left, right) => {
-      let l = self.flow_expr(cur_func, env, left, state, next_site);
-      let r = self.flow_expr(cur_func, env, right, l.state, l.next_site);
+      let l = self.flow_expr(cur_func, env, &left, state, next_site);
+      let r = self.flow_expr(cur_func, env, &right, l.state, l.next_site);
       FlowStep(value: empty_flow_val(), state: r.state, next_site: r.next_site)
     },
     KIf(cond, then_block, else_block, _) => {
-      let c = self.flow_expr(cur_func, env, cond, state, next_site);
-      let t = self.flow_block(cur_func, env, then_block, c.state, c.next_site);
-      let f = self.flow_block(cur_func, env, else_block, t.state, t.next_site);
-      FlowStep(value: t.value.join_val(f.value), state: f.state, next_site: f.next_site)
+      let c = self.flow_expr(cur_func, env, &cond, state, next_site);
+      let t = self.flow_block(cur_func, env, &then_block, c.state, c.next_site);
+      let f = self.flow_block(cur_func, env, &else_block, t.state, t.next_site);
+      FlowStep(value: t.value.join_val(&f.value), state: f.state, next_site: f.next_site)
     },
     KCall(name, type_args, args) => {
       let a = self.flow_exprs(cur_func, env, &args, state, next_site);
       let callee = name.instance_label@compiler/source(&type_args);
-      let s1 = a.state.add_params(callee, &a.values);
+      let s1 = a.state.add_params(&callee, &a.values);
       let s2 = self.record_variant_call(&callee, &a.values, &e.at, s1);
-      let ret = s2.returns.value_of(&callee).unwrap_or(&empty_flow_val());
+      let ret = s2.returns.value_of(&callee).unwrap_or(&empty_flow_val()).clone();
       FlowStep(value: ret, state: s2, next_site: a.next_site)
     },
     KCallPoly(callee, _, types, args, _) => {
-      let c = self.flow_expr(cur_func, env, callee, state, next_site);
+      let c = self.flow_expr(cur_func, env, &callee, state, next_site);
       let a = self.flow_exprs(cur_func, env, &args, c.state, c.next_site);
       let called = self.generic_call_step(&c.value.funcs.entries(), &types, &a.values, &e.at, FlowStep(value: empty_flow_val(), state: a.state, next_site: a.next_site));
       { let mut updated = called; updated.next_site = a.next_site; updated }
     },
     KCallIndirect(callee, args, _, _) => {
-      let c = self.flow_expr(cur_func, env, callee, state, next_site);
+      let c = self.flow_expr(cur_func, env, &callee, state, next_site);
       let a = self.flow_exprs(cur_func, env, &args, c.state, c.next_site);
       if c.value.funcs.len() == 0 {
         FlowStep(value: empty_flow_val(), state: a.state, next_site: a.next_site)
@@ -405,43 +501,43 @@ fn flow_expr(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/o
       let a = self.flow_exprs(cur_func, env, &args, state, next_site);
       FlowStep(value: empty_flow_val(), state: a.state, next_site: a.next_site)
     },
-    KMake(of, case_index, fields) => if of.read_type@compiler/check/context() != of { self.flow_expr(cur_func, env, fields.at(0).value, state, next_site) } else {
+    KMake(of, case_index, fields) => if of.clone().read_type@compiler/check/context() != of { self.flow_expr(cur_func, env, &fields.at(0).value, state, next_site) } else {
       let site = next_site;
       let s0 = if of.is_union_type() { state.add_obj_case(site, case_index) } else { state };
       let after = self.place_flow(cur_func, env, site, &fields, s0, site + 1);
       FlowStep(value: single_obj_val(site), state: after.state, next_site: after.next_site)
     },
     KBlock(body, _) | KRegion(body, _) | KCode(body, _, _) => {
-      let b = self.flow_block(cur_func, env, body, state, next_site);
+      let b = self.flow_block(cur_func, env, &body, state, next_site);
       FlowStep(value: b.value, state: b.state, next_site: b.next_site)
     },
-    KPut(value, _) => self.flow_expr(cur_func, env, value, state, next_site),
+    KPut(value, _) => self.flow_expr(cur_func, env, &value, state, next_site),
     KLoop(cond, body, next, _) => {
-      let c = self.flow_expr(cur_func, env, cond, state, next_site);
-      let b = self.flow_block(cur_func, env, body, c.state, c.next_site);
-      let n = self.flow_block(cur_func, env, next, b.state, b.next_site);
+      let c = self.flow_expr(cur_func, env, &cond, state, next_site);
+      let b = self.flow_block(cur_func, env, &body, c.state, c.next_site);
+      let n = self.flow_block(cur_func, env, &next, b.state, b.next_site);
       FlowStep(value: empty_flow_val(), state: n.state, next_site: n.next_site)
     },
     KLeave(_) => FlowStep(value: empty_flow_val(), state: state, next_site: next_site),
     KAmbient(name) =>
-      FlowStep(value: state.ambients.value_of(&name).unwrap_or(empty_flow_val()), state: state, next_site: next_site),
+      FlowStep(value: state.ambients.value_of(&name).unwrap_or(&empty_flow_val()).clone(), state: state, next_site: next_site),
     KMutArg(name, is_ambient, _) => FlowStep(
-      value: if is_ambient { state.ambients.value_of(&name).unwrap_or(empty_flow_val()) }
-        else { env.value_of(&name).unwrap_or(&empty_flow_val()).join_val(state.assign_local(&cur_func, &name)) },
+      value: if is_ambient { state.ambients.value_of(&name).unwrap_or(&empty_flow_val()).clone() }
+        else { env.value_of(&name).unwrap_or(&empty_flow_val()).clone().join_val(&state.assign_local(cur_func, &name)) },
       state: state, next_site: next_site),
     KWith(bindings, body) => {
       let a = self.flow_exprs(cur_func, env, &bindings.ambient_bind_values@compiler/check/checked(), state, next_site);
-      let b = self.flow_block(cur_func, env, body, a.state.add_ambient_binds(&bindings, &a.values), a.next_site);
+      let b = self.flow_block(cur_func, env, &body, a.state.add_ambient_binds(&bindings, &a.values), a.next_site);
       FlowStep(value: b.value, state: b.state, next_site: b.next_site)
     },
     KSet(name, is_ambient, value) => {
-      let v = self.flow_expr(cur_func, env, value, state, next_site);
-      let assigned = if is_ambient { v.state.add_ambient(name, v.value) }
-        else { v.state.add_local(cur_func, name, v.value) };
+      let v = self.flow_expr(cur_func, env, &value, state, next_site);
+      let assigned = if is_ambient { v.state.add_ambient(&name, &v.value) }
+        else { v.state.add_local(cur_func, &name, &v.value) };
       FlowStep(value: empty_flow_val(), state: assigned, next_site: v.next_site)
     },
-    KGet(target, index, of) => if of.read_type@compiler/check/context() != of { self.flow_expr(cur_func, env, target, state, next_site) } else {
-      let t = self.flow_expr(cur_func, env, target, state, next_site);
+    KGet(target, index, of) => if of.clone().read_type@compiler/check/context() != of { self.flow_expr(cur_func, env, &target, state, next_site) } else {
+      let t = self.flow_expr(cur_func, env, &target, state, next_site);
       let from_objs = if t.value.objs.len() == 0 { empty_flow_val() }
         else { t.state.read_objs_field(&t.value.objs.entries(), index, empty_flow_val()) };
       let from_caps = if index < closure_header_words@compiler/check/checked or t.value.funcs.len() == 0 { from_objs }
@@ -449,12 +545,12 @@ fn flow_expr(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/o
       FlowStep(value: from_caps, state: t.state, next_site: t.next_site)
     },
     KSwitch(scrutinee, arms, _, _) => {
-      let s = self.flow_expr(cur_func, env, scrutinee, state, next_site);
+      let s = self.flow_expr(cur_func, env, &scrutinee, state, next_site);
       let objs = s.value.objs.entries();
       self.flow_arms(cur_func, env, &objs, &arms, s.state, s.next_site, empty_flow_val())
     },
     KTry(operand, shape) => {
-      let o = self.flow_expr(cur_func, env, operand, state, next_site);
+      let o = self.flow_expr(cur_func, env, &operand, state, next_site);
       let objs = o.value.objs.entries();
       let ok_val = if o.value.objs.len() == 0 { empty_flow_val() }
         else { o.state.read_case_slot(&objs, shape.ok_index, 0, empty_flow_val()) };
@@ -464,23 +560,23 @@ fn flow_expr(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/o
           let s1 = o.state.add_obj_case(site, wrap_idx);
           let err_val = if not shape.has_error or o.value.objs.len() == 0 { empty_flow_val() }
             else { s1.read_case_slot(&objs, shape.err_index, 0, empty_flow_val()) };
-          let s2 = s1.add_field(site, 0, err_val).add_return(cur_func, single_obj_val(site));
+          let s2 = s1.add_field(site, 0, &err_val).add_return(cur_func, &single_obj_val(site));
           FlowStep(value: ok_val, state: s2, next_site: site + 1)
         },
         None() => {
           let s1 = if o.value.objs.len() == 0 { o.state } else {
             let err_objs = o.state.filter_objs_by_case(&objs, shape.err_index, empty_map());
             if err_objs.len() == 0 { o.state }
-            else { o.state.add_return(cur_func, FlowVal(funcs: empty_map(), objs: err_objs)) }
+            else { o.state.add_return(cur_func, &FlowVal(funcs: empty_map(), objs: err_objs)) }
           };
           FlowStep(value: ok_val, state: s1, next_site: o.next_site)
         }
       }
     },
     KByType(_, machine, other) => {
-      let m = self.flow_expr(cur_func, env, machine, state, next_site);
-      let o = self.flow_expr(cur_func, env, other, m.state, m.next_site);
-      FlowStep(value: m.value.join_val(o.value), state: o.state, next_site: o.next_site)
+      let m = self.flow_expr(cur_func, env, &machine, state, next_site);
+      let o = self.flow_expr(cur_func, env, &other, m.state, m.next_site);
+      FlowStep(value: m.value.join_val(&o.value), state: o.state, next_site: o.next_site)
     }
   }
 }
@@ -496,16 +592,19 @@ fn builtin_flow(self: &FlowEnv, which: &MachineOp@compiler/check/builtins, vals:
         FlowStep(value: single_obj_val(next_site), state: state, next_site: next_site + 1),
       VoPushed(_) | VoPushedInPlace(_) => {
         let v = vals.nth_flow_val(0);
-        FlowStep(value: v, state: state.add_vec_items(&v.objs.entries(), &vals.nth_flow_val(1)), next_site: next_site)
+        let next = state.add_vec_items(&v.objs.entries(), &vals.nth_flow_val(1));
+        FlowStep(value: v, state: next, next_site: next_site)
       },
       VoWithAt(_) | VoWithAtInPlace(_) => {
         let v = vals.nth_flow_val(0);
-        FlowStep(value: v, state: state.add_vec_items(&v.objs.entries(), &vals.nth_flow_val(2)), next_site: next_site)
+        let next = state.add_vec_items(&v.objs.entries(), &vals.nth_flow_val(2));
+        FlowStep(value: v, state: next, next_site: next_site)
       },
       VoPutRange(_) => {
         let v = vals.nth_flow_val(0);
         let items = state.read_objs_field(&vals.nth_flow_val(2).objs.entries(), vec_items_slot, empty_flow_val());
-        FlowStep(value: v, state: state.add_vec_items(&v.objs.entries(), &items), next_site: next_site)
+        let next = state.add_vec_items(&v.objs.entries(), &items);
+        FlowStep(value: v, state: next, next_site: next_site)
       },
       VoTruncated(_) | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) =>
         FlowStep(value: vals.nth_flow_val(0), state: state, next_site: next_site),
@@ -521,13 +620,13 @@ fn builtin_flow(self: &FlowEnv, which: &MachineOp@compiler/check/builtins, vals:
   }
 }
 
-fn flow_exprs(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], exprs: &Vec[Expr@compiler/check/checked],
+fn flow_exprs(self: &FlowEnv, cur_func: &string, env: &OrderedMap@std/collections/ordered_map[string, FlowVal], exprs: &Vec[Expr@compiler/check/checked],
   state: FlowState, next_site: i64) -> FlowListStep {
   let mut values: Vec[FlowVal] = vec_with_capacity(exprs.len());
   let mut state_now = state;
   let mut site = next_site;
   for e in exprs {
-    let v = self.flow_expr(cur_func, env, e, state_now, site);
+    let v = self.flow_expr(cur_func, env, &e, state_now, site);
     values = values.push(v.value);
     state_now = v.state;
     site = v.next_site;
@@ -535,43 +634,46 @@ fn flow_exprs(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/
   FlowListStep(values: values, state: state_now, next_site: site)
 }
 
-fn place_flow(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], site: i64,
+fn place_flow(self: &FlowEnv, cur_func: &string, env: &OrderedMap@std/collections/ordered_map[string, FlowVal], site: i64,
   fields: &Vec[Placed@compiler/check/checked], state: FlowState, next_site: i64) -> FlowFuncsStep {
   let mut now = FlowFuncsStep(state: state, next_site: next_site);
   for f in fields {
-    let v = self.flow_expr(cur_func, env, f.value, now.state, now.next_site);
-    now = FlowFuncsStep(state: v.state.add_field(site, f.slot, v.value), next_site: v.next_site);
+    let v = self.flow_expr(cur_func, env, &f.value, now.state, now.next_site);
+    let next_state = v.state.add_field(site, f.slot, &v.value);
+    now = FlowFuncsStep(state: next_state, next_site: v.next_site);
   }
   now
 }
 
-fn flow_arms(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], objs: &Vec[MapEntry[i64, bool]],
+fn flow_arms(self: &FlowEnv, cur_func: &string, env: &OrderedMap@std/collections/ordered_map[string, FlowVal], objs: &Vec[MapEntry[i64, bool]],
   arms: &Vec[Arm@compiler/check/checked], state: FlowState, next_site: i64, acc: FlowVal) -> FlowStep {
   let mut now = FlowStep(value: acc, state: state, next_site: next_site);
   for arm in arms {
     let bound = now.state.bind_arm_cases(objs, &arm.cases, empty_ordered_map@std/collections/ordered_map());
     let arm_env = env.merge_env_entries(&bound.entries());
-    let r = self.flow_expr(cur_func, arm_env, arm.body, now.state, now.next_site);
-    now = FlowStep(value: now.value.join_val(r.value), state: r.state, next_site: r.next_site);
+    let old_value = now.value;
+    let r = self.flow_expr(cur_func, &arm_env, &arm.body, now.state, now.next_site);
+    now = FlowStep(value: old_value.join_val(&r.value), state: r.state, next_site: r.next_site);
   }
   now
 }
 
-pub fn flow_block(self: &FlowEnv, cur_func: string, env: OrderedMap@std/collections/ordered_map[string, FlowVal], b: Block@compiler/check/checked,
+pub fn flow_block(self: &FlowEnv, cur_func: &string, env: &OrderedMap@std/collections/ordered_map[string, FlowVal], b: &Block@compiler/check/checked,
   state: FlowState, next_site: i64) -> FlowBlockStep {
-  let mut inside = env;
+  let mut inside = env.clone();
   let mut state_now = state;
   let mut site_now = next_site;
   for s in b.stmts {
-    let v = self.flow_expr(cur_func, inside, match s { SBind(_, value) | SRun(value) => value }, state_now, site_now);
+    let value = match s { SBind(_, value) | SRun(value) => &value };
+    let v = self.flow_expr(cur_func, &inside, value, state_now, site_now);
     match s {
-      SBind(name, _) => { inside = inside.with_entry(name, v.value); },
+      SBind(name, _) => { inside = inside.with_entry(name.clone(), v.value); },
       SRun(_) => {}
     }
     state_now = v.state;
     site_now = v.next_site;
   }
-  let r = self.flow_expr(cur_func, inside, b.result, state_now, site_now);
+  let r = self.flow_expr(cur_func, &inside, &b.result, state_now, site_now);
   FlowBlockStep(value: r.value, state: r.state, next_site: r.next_site)
 }
 
