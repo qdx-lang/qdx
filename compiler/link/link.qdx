@@ -21,6 +21,7 @@ pub fn emit_from_checked(checked: Program@compiler/check/checked, hashes: Functi
 
 pub record Compiled { files: ExecutableFiles@compiler/binary, stats: BuildStats }
 
+#[derive(Clone)]
 pub record IrDebug { verify: bool, dump_ir: bool, print_after: Option[string], only_function: Option[string] }
 
 pub fn quiet_ir_debug() -> IrDebug { IrDebug(verify: false, dump_ir: false, print_after: None(), only_function: None()) }
@@ -42,24 +43,39 @@ fn size_phase(step: Phase, program: &IrProgram@compiler/ir/tree) -> Phase {
 
 record TimedIr { program: IrProgram@compiler/ir/tree, phase: Phase }
 
+record PassRun { program: IrProgram@compiler/ir/tree, steps: Vec[Phase], last: Moment, debug: IrDebug }
+
+fn after_pass(self: PassRun, pass: &IrPass@compiler/ir) -> PassRun using (io) {
+  let mut run = self;
+  run.program = region { (pass.run)(run.program) };
+  if run.debug.verify { run.program = region { run.program.verify_after@compiler/ir/verify(pass.name.clone()) }; };
+  let now = moment_now();
+  run.steps = run.steps.push(size_phase(phase(pass.name.clone(), &run.last, &now), &run.program));
+  if wants_ir_print(&run.debug, &pass.name) { show_ir(&run.program, &pass.name, &run.debug); };
+  run.last = now;
+  run
+}
+
+fn after_passes(self: PassRun, from: i64, to: i64) -> PassRun using (io) {
+  if to - from == 1 { self.after_pass(&passes@compiler/ir().at(from)) }
+  else {
+    let middle = (from + to) / 2;
+    let half = region { self.after_passes(from, middle) };
+    region { half.after_passes(middle, to) }
+  }
+}
+
 fn optimise_timed(stage: CheckedStage@compiler/check/context, debug: &IrDebug, profile_clones: bool) -> TimedIr using (io) {
   let start = moment_now();
   let mut program = region { stage.checked.lower@compiler/ir/lower(stage.hashes, profile_clones) };
   if debug.verify { program = region { program.verify_after@compiler/ir/verify("lower") }; };
-  let mut last = moment_now();
-  let mut steps = [size_phase(phase("lower", &start, &last), &program)].to_vec();
+  let last = moment_now();
+  let steps = [size_phase(phase("lower", &start, &last), &program)].to_vec();
   if wants_ir_print(debug, &"lower") { show_ir(&program, &"lower", debug); };
-  for pass in passes@compiler/ir().into_iter() {
-    program = region { (pass.run)(program) };
-    if debug.verify { program = region { program.verify_after@compiler/ir/verify(pass.name.clone()) }; };
-    let now = moment_now();
-    steps = steps.push(size_phase(phase(pass.name.clone(), &last, &now), &program));
-    if wants_ir_print(debug, &pass.name) { show_ir(&program, &pass.name, debug); };
-    last = now;
-  }
-  let mut whole = phase("optimise", &start, &last);
-  whole.steps = steps;
-  TimedIr(program: program, phase: whole)
+  let done = PassRun(program: program, steps: steps, last: last, debug: debug.clone()).after_passes(0, passes@compiler/ir().len());
+  let mut whole = phase("optimise", &start, &done.last);
+  whole.steps = done.steps;
+  TimedIr(program: done.program, phase: whole)
 }
 
 pub fn compile(program_path: string, target: Target@compiler/target, measure: Measure@compiler/runtime/profile,
