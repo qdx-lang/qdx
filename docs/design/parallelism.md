@@ -97,7 +97,7 @@ A branch that another worker takes runs on a fresh stack, and it starts at the d
 | The small stack for the fault handler | |
 
 - **Why the bump heap goes with the stack.** A parent may go on with another worker after a `join`, while a region it opened is still open. The region has to find its own memory there.
-- **What crosses a join** is in owner memory, never in a bump heap, so a branch never allocates in a region of its parent. Regions a branch opens itself are its own. `O2` may later give a branch a region whose results move up.
+- **What crosses a join** is in owner memory, never in a bump heap, so a branch never allocates in a region of its parent. Regions a branch opens itself are its own. `O2` (`regions.md`) may later give a branch a region whose results move up.
 - **A block freed by another worker** goes back to the worker that made it, as `ownership.md` describes.
 
 ## Shared ownership
@@ -117,7 +117,6 @@ A branch that another worker takes runs on a fresh stack, and it starts at the d
 ## Open
 
 - **Counting instructions and `qdx bench`** need a count for each worker, added at the end.
-- **Memory of many regions.** How large the bump heap of a stack starts.
 - **What a `join` costs when nobody takes the branch.** It is measured first, because `.par()` depends on it.
 - **A chain on one thread.** The same steps without `.par()` would serve ordinary code too. Whether `std` gets them, and in place of what, is for `library.md`.
 - **The names** of the steps, ends and special forms.

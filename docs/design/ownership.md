@@ -20,7 +20,6 @@ Runtime speed is the goal. Where a choice trades the speed of the program agains
 - **Complete from the start.** The rules for memory are hard to change once `std` is written on them, so they are settled before it is.
 - **Strict first.** Where a rule is in doubt the stricter one is taken. Allowing more later breaks no program, and forbidding something later does.
 - **While a value is changing, only one can see it.** There is no `Cell` and no `RefCell`, and graphs use indexes into a `Vec`.
-- **A region never changes what a program computes.** Removing one changes only its speed and peak memory, as `docs/content/reference/language/regions.md` says today.
 - **No hidden heap use.** A value of a fixed size is not on the heap, whatever its size. What can vary in size is, which means `string`, `bytes`, `Vec` and `Map`. `box`, `rc` and `arc` are on the heap because the writer asked. Text written in the source is part of the program and needs no heap.
 - **No GC, no per-object headers, no hidden copies.** Every value is freed deterministically, layouts stay header-free, and a clone is always written. If the program clones when it runs, `.clone()` stands in its source.
 
@@ -205,18 +204,7 @@ Nothing is dropped when `main` returns. The OS takes back all memory at once, so
 
 ## Regions
 
-A region is a way to allocate and free, not a second set of rules. Ownership is the same inside and outside it.
-
-- **Placement.** An allocation inside a region uses the bump heap only when the compiler proves it dies inside the region, which means it reaches neither the region's value, nor a value from outside, nor anything placed in owner memory. Every other allocation uses owner memory, including any the analysis cannot decide. A value in owner memory never holds bump memory, so no value mixes the two heaps.
-- **Freeing.** Drops of bump memory are left out, and the region frees all of it in one reset when it ends. Drops of owner memory inside a region happen as anywhere else.
-- **No copy-out.** The region's value is already in owner memory when the block ends, so nothing is moved.
-- **Borrows.** A region may borrow anything from outside it. A borrow of a value made inside it cannot leave the block.
-- **Values from outside.** A region may consume or change a value made outside it. In `region { Step(&mut state) }`, `push` on `state` updates its owner buffer in place, and a buffer it outgrows is freed when it is replaced.
-- **Loops.** A tail-recursive loop whose round runs in a region frees each round's garbage in one reset, as today.
-
-Where each allocation goes is decided at compile time. A function gets one variant per placement of what it allocates, as `compiler/ir/unique/variants.qdx` makes `$own` copies today, so a callee such as `push` allocates where its receiver lives. These variants replace the `$reg` variants of the earlier design, and no drop checks anything at run time. A function has at most a fixed number of them, set by the measurements of step 7, and a call past it uses owner memory.
-
-`--profile` reports, for each region, the allocations that fell back to owner memory, so a region that does less than its writer expects shows it.
+Regions have their own design in `regions.md`. Ownership is the same inside and outside a region.
 
 ## Lowering
 
@@ -252,17 +240,6 @@ With `&mut self`, a method that changes a value is called for its effect and ret
 - **Incremental checking (`I1`).** A `pub fn`'s modes and lifetimes are part of its signature, so they are in its interface hash with no summary of their own.
 - **Records inside a `Vec`.** Inline values are stored in a `Vec` themselves, and reading a whole item loads its words, so taking a whole record out builds no block. Large records are stored the same way.
 - **Unboxing in `compiler/ir`.** Inline values need no unboxing, so the passes keep their work for values in a `box`.
-
-## Later, owned regions and task regions (`O2`)
-
-Regions can do more than a library arena can, because the compiler keeps types unchanged, drops only what needs dropping, and places values by their lifetime. Two uses wait for their own design after `O1`.
-
-- **Owned regions.** A region becomes a value that can outlive a block, such as a frame or request arena. Values are built inside it as ordinary owned values, what is kept comes back as a borrow with the region's lifetime, and dropping the region frees everything in one reset.
-- **Task regions.** Each `P11` fork-join task gets its own bump heap, and the results move up at the join. Values are immutable, so tasks read each other's data without `arc`.
-
-A region in `O1` is an owned region tied to a scope, so `O2` extends it and changes no program.
-
-Automatic regions (`P15`, `performance.md`) come right after `O1` as well. They use its placement analysis to add a region wherever an allocation provably dies, with no region written, so they change only speed.
 
 ## Expected speed
 
@@ -341,7 +318,7 @@ Steps 1 and 2 are built, and part of step 4. The checker comes before the rest o
 4. **Representation.** In the steps of `inline-records.md`. After `Vec` has taken the place of the linked list (`library.md`), make records, tuples and unions of every size inline, write `Box[T]`, which is built, in the recursive types of `compiler/` and `std/`, give `Option[Box[T]]` and its kind one word, and store inline items side by side in `Vec`, measured with `qdx bench` and the compiler's own build.
 5. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
 6. **Drop and lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower `&mut` parameters and returned `&mut` as addresses, lower closures and two-word slices, free `Vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
-7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile`.
+7. **Region placement,** as `regions.md` describes it. Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile`.
 8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.
 9. **Shared ownership.** Add `Rc[T]` and `Arc[T]`.
 10. **Reseed and measure.** Check that `build/qdx2 == build/qdx3`, compare the compiler building itself and a long-running allocation test with `command time compare`, and set `large_cache_bytes`.
