@@ -168,20 +168,21 @@ fn redirect(self: Vec[IrFunc@compiler/ir/tree], facts: &UniqueFacts) -> Redirect
 
 record Plan { variants: VariantSet, facts: UniqueFacts }
 
-fn make_plan(self: VariantSet) -> Plan {
-  let facts = self.solve();
-  self.plan_from(facts)
-}
+fn make_plan(self: VariantSet) -> Plan { self.solve().plan_from() }
 
-fn plan_from(self: VariantSet, facts: UniqueFacts) -> Plan {
-  let mut moved = self;
-  let round = moved.funcs.redirect(&facts);
-  moved.funcs = round.funcs;
-  if round.changed.is_empty() { Plan(variants: moved, facts: facts) }
+fn plan_from(self: Plan) -> Plan {
+  let facts = self.facts;
+  let mut variants = self.variants;
+  let funcs = variants.funcs;
+  let round = funcs.redirect(&facts);
+  variants.funcs = round.funcs;
+  let solved = Plan(variants: variants, facts: facts);
+  if round.changed.is_empty() { solved }
   else {
-    let made = region { moved.variants_wanted(&round.changed) };
+    let back = solved.take_maps();
+    let made = region { back.variants.variants_wanted(&round.changed) };
     let mut copies: Vec[IrFunc@compiler/ir/tree] = vec_with_capacity(made.len());
-    let mut grown = moved;
+    let mut grown = back.variants;
     for v in made.into_iter() {
       grown = grown.with_variant(&v.func.name, &v.base);
       copies = copies.push(v.func);
@@ -193,22 +194,22 @@ fn plan_from(self: VariantSet, facts: UniqueFacts) -> Plan {
     };
     let next = VariantSet(funcs: copies ++ grown.funcs, fields: grown.fields, graph: next_graph,
       borrowed: grown.borrowed, stops: grown.stops);
-    let next_facts = region { next.resolve_from(facts, made_count, &round.changed) };
-    next.plan_from(next_facts)
+    let resolved = region { next.resolve_from(back.facts, made_count, &round.changed) };
+    resolved.plan_from()
   }
 }
 
-fn resolve_from(self: &VariantSet, before: UniqueFacts, made_count: i64,
-  changed: &Vec[IrFunc@compiler/ir/tree]) -> UniqueFacts {
+fn resolve_from(self: VariantSet, before: UniqueFacts, made_count: i64,
+  changed: &Vec[IrFunc@compiler/ir/tree]) -> Plan {
   let again = relevant_ancestors(changed.fold(empty_vec(), |names, f| names.push(f.name.clone())), &self.graph.callers);
-  let mut start = before;
-  start.callers = self.graph.callers.clone();
-  start.borrowed = self.borrowed.clone();
-  start.stops = self.stops.clone();
+  let lent = self.lend_maps(before);
+  let variants = lent.variants;
+  let mut start = lent.facts;
   start.restarts = empty_ordered_map@std/collections/ordered_map();
   let reopened = again.entries().fold(start, |facts, e|
     if facts.unique_params.contains(e.key) { facts.with_returns_open(e.key.clone()) } else { facts });
   let mut seeded = reopened;
-  for i in 0..made_count { seeded = seeded.with_start(&self.funcs.at(i), &self.graph); }
-  solve_unique(seeded, &self.funcs)
+  for i in 0..made_count { seeded = seeded.with_start(&variants.funcs.at(i), &variants.graph); }
+  let solved = solve_unique(seeded, &variants.funcs);
+  Plan(variants: variants, facts: solved)
 }

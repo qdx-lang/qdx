@@ -63,14 +63,60 @@ record GraphInfo {
   seeds: Vec[string]
 }
 
+record CallPairs { latest: OrderedMap@std/collections/ordered_map[string, i64], callers: Vec[string], earlier: Vec[i64] }
+
+const no_pair: i64 = -1
+
+fn with_calls_of(self: CallPairs, caller: &string, callees: &OrderedMap@std/collections/ordered_map[string, bool]) -> CallPairs {
+  let mut pairs = self;
+  for e in callees.entries() {
+    let at = pairs.callers.len();
+    pairs.earlier = pairs.earlier.push(pairs.latest.value_of(e.key).copied().unwrap_or(no_pair));
+    pairs.callers = pairs.callers.push(caller.clone());
+    pairs.latest = pairs.latest.with_entry(e.key.clone(), at);
+  }
+  pairs
+}
+
+fn join_callers(self: &CallPairs, known: OrderedMap@std/collections/ordered_map[string, Vec[string]]) -> OrderedMap@std/collections/ordered_map[string, Vec[string]] {
+  let mut joined = known;
+  for e in self.latest.entries() {
+    let mut names: Vec[string] = empty_vec();
+    let mut at = e.value;
+    while at != no_pair {
+      names = names.push(self.callers.at(at).clone());
+      at = self.earlier.at(at);
+    }
+    match joined.value_of(e.key) {
+      Some(before) => { names = names ++ before.clone(); },
+      None() => {}
+    };
+    joined = joined.with_entry(e.key.clone(), names);
+  }
+  joined
+}
+test join_callers_puts_the_latest_caller_first {
+  let calls: fn(Vec[string]) -> OrderedMap@std/collections/ordered_map[string, bool] = |names| names.fold(empty_ordered_map@std/collections/ordered_map(), |all, name| all.with_entry(name.clone(), true));
+  let pairs = CallPairs(latest: empty_ordered_map@std/collections/ordered_map(), callers: empty_vec(), earlier: empty_vec())
+    .with_calls_of("a", &calls(["push", "len"].to_vec())).with_calls_of("b", &calls(["push"].to_vec()));
+  let joined = pairs.join_callers(empty_ordered_map@std/collections/ordered_map().with_entry("push", ["old"].to_vec()));
+  joined.value_of("push") == Some(value: &["b", "a", "old"].to_vec()) and joined.value_of("len") == Some(value: &["a"].to_vec())
+}
+
+record Collecting { graph: GraphInfo, pairs: CallPairs }
+
 fn collect_graph(funcs: &Vec[IrFunc@compiler/ir/tree], start: GraphInfo) -> GraphInfo {
-  funcs.fold(start, |g, f| {
+  let none = CallPairs(latest: empty_ordered_map@std/collections/ordered_map(), callers: empty_vec(), earlier: empty_vec());
+  let found = funcs.fold(Collecting(graph: start, pairs: none), |c, f| {
+    let g = c.graph;
     let local = f.body.call_sites(CallSitesInfo(indirect: g.indirect, called: empty_ordered_map@std/collections/ordered_map(), has_vec: false));
     let called = local.called.entries().fold(g.called, |m, e| m.with_entry(e.key.clone(), true));
-    let callers = g.callers.with_caller(&f.name, &local.called);
     let seeds = if local.has_vec { g.seeds.push(f.name.clone()) } else { g.seeds };
-    GraphInfo(indirect: local.indirect, called: called, callers: callers, seeds: seeds)
-  })
+    Collecting(graph: GraphInfo(indirect: local.indirect, called: called, callers: g.callers, seeds: seeds), pairs: c.pairs.with_calls_of(&f.name, &local.called))
+  });
+  let mut graph = found.graph;
+  graph.callers = found.pairs.join_callers(graph.callers);
+  graph
 }
 
 fn relevant_ancestors(changed: Vec[string], callers: &OrderedMap@std/collections/ordered_map[string, Vec[string]]) -> OrderedMap@std/collections/ordered_map[string, bool] {
@@ -119,17 +165,6 @@ fn with_returns_open(self: UniqueFacts, name: string) -> UniqueFacts {
   updated.dirty = updated.dirty.with_entry(name.clone(), true);
   updated.restarts = updated.restarts.with_entry(name, true);
   updated
-}
-
-fn with_caller(self: OrderedMap@std/collections/ordered_map[string, Vec[string]], caller: &string, callees: &OrderedMap@std/collections/ordered_map[string, bool])
-  -> OrderedMap@std/collections/ordered_map[string, Vec[string]] {
-  callees.entries().fold(self, |known, e| {
-    let existing = match known.value_of(e.key) {
-      Some(prev) => prev.clone(),
-      None() => empty_vec()
-    };
-    known.with_entry(e.key.clone(), [caller.clone()].to_vec() ++ existing)
-  })
 }
 
 fn mark_dirty(self: OrderedMap@std/collections/ordered_map[string, bool], names: &[string]) -> OrderedMap@std/collections/ordered_map[string, bool] {
