@@ -45,6 +45,7 @@ pub fn directory_of(self: &string) -> string using (bundled_root, io) {
 fn source_names(self: &Vec[string]) -> Vec[string] { self.filter(|name| name.ends_with(&source_ending)) }
 
 record ModuleLoaded {
+  table: Files@compiler/source,
   files: Vec[Vec[Token@compiler/lex]],
   dirs: Vec[string],
   file_paths: Vec[string]
@@ -78,31 +79,37 @@ pub fn source_text(path: &string) -> string using (io) {
   }
 }
 
-fn module_files(module: &string, read_from: &string, names: &Vec[string]) -> ModuleLoaded {
+fn module_files(table: Files@compiler/source, module: &string, read_from: &string, names: &Vec[string]) -> ModuleLoaded {
   let paths = names.map(|name| read_from ++ "/" ++ name);
   let mut files: Vec[Vec[Token@compiler/lex]] = empty_vec();
-  for i in 0..names.len() { files = files.push(tokenize@compiler/lex(module ++ "/" ++ names.at(i), &source_text(&paths.at(i)))); }
-  ModuleLoaded(files: files, dirs: empty_vec(), file_paths: paths)
+  let mut known = table;
+  for i in 0..names.len() {
+    let numbered = known.number_file(&(module ++ "/" ++ names.at(i)));
+    known = numbered.files;
+    files = files.push(tokenize@compiler/lex(&known, numbered.number, &source_text(&paths.at(i))));
+  }
+  ModuleLoaded(table: known, files: files, dirs: empty_vec(), file_paths: paths)
 }
 
-fn module_tokens(module: &string, read_from: string) -> ModuleLoaded {
-  let loaded = module_files(module, &read_from, &file_names@std/os(&read_from).unwrap().source_names());
+fn module_tokens(table: Files@compiler/source, module: &string, read_from: string) -> ModuleLoaded {
+  let loaded = module_files(table, module, &read_from, &file_names@std/os(&read_from).unwrap().source_names());
   { let mut updated = loaded; updated.dirs = [read_from].to_vec(); updated }
 }
 
 record AddressUse { path: string, at: Pos@compiler/source }
 
-fn check_directory(self: AddressUse) -> string {
+fn check_directory(self: AddressUse, files: &Files@compiler/source) -> string {
   let root = self.path.root_of();
   if root == outputs_directory or not is_directory@std/os(&root.directory_of()) {
-    fail@compiler/report(&self.at, &("no root '" ++ root ++ "' in this workspace"))
+    fail@compiler/report(files, &self.at, &("no root '" ++ root ++ "' in this workspace"))
   } else if not is_directory@std/os(&self.path.directory_of()) {
-    fail@compiler/report(&self.at, &("no directory '"
+    fail@compiler/report(files, &self.at, &("no directory '"
       ++ self.path.slice(root.len() + 1, self.path.len()) ++ "' in " ++ root))
   } else { self.path.directory_of() }
 }
 
 record ProgramSource {
+  table: Files@compiler/source,
   module: string,
   files: Vec[Vec[Token@compiler/lex]],
   dirs: Vec[string],
@@ -111,13 +118,15 @@ record ProgramSource {
 
 fn program_source_of(path: string) -> ProgramSource {
   if path.ends_with(&source_ending) {
-    ProgramSource(module: path.module_of@compiler/source(),
-      files: [tokenize@compiler/lex(path.clone(), &source_text(&path))].to_vec(),
+    let numbered = no_files@compiler/source().number_file(&path);
+    let tokens = tokenize@compiler/lex(&numbered.files, numbered.number, &source_text(&path));
+    ProgramSource(table: numbered.files, module: path.module_of@compiler/source(),
+      files: [tokens].to_vec(),
       dirs: empty_vec(),
       file_paths: [path].to_vec())
   } else if is_directory@std/os(&path) {
-    let loaded = module_tokens(&path, path.clone());
-    ProgramSource(module: path, files: loaded.files, dirs: loaded.dirs, file_paths: loaded.file_paths)
+    let loaded = module_tokens(no_files@compiler/source(), &path, path.clone());
+    ProgramSource(table: loaded.table, module: path, files: loaded.files, dirs: loaded.dirs, file_paths: loaded.file_paths)
   } else {
     fail_program@compiler/report("'" ++ path ++ "' is neither a directory nor a "
       ++ source_ending ++ " file")
@@ -132,6 +141,7 @@ fn ensure_library_beside() -> i64 {
 }
 
 pub record LoadedModule {
+  files: Files@compiler/source,
   module: string,
   program: Program@compiler/source,
   dirs: Vec[string],
@@ -142,20 +152,25 @@ pub fn load_root_module(path: string, os: string) -> LoadedModule using (bundled
   let source = program_source_of(path);
   ensure_library_beside();
   let program_module = source.module.clone();
+  let program = source.files.parse_module@compiler/parse(&source.table, program_module, os);
   LoadedModule(
+    files: source.table,
     module: source.module,
-    program: source.files.parse_module@compiler/parse(program_module, os),
+    program: program,
     dirs: source.dirs,
     file_paths: source.file_paths)
 }
 
-pub fn load_module(at: Pos@compiler/source, module: string, program_module: string, os: string)
+pub fn load_module(files: Files@compiler/source, at: Pos@compiler/source, module: string, program_module: string, os: string)
   -> LoadedModule using (bundled_root, io) {
   region {
-    let one = module_tokens(&module, AddressUse(path: module.clone(), at: at).check_directory());
+    let directory = AddressUse(path: module.clone(), at: at).check_directory(&files);
+    let one = module_tokens(files, &module, directory);
+    let program = one.files.parse_module@compiler/parse(&one.table, program_module, os);
     LoadedModule(
+      files: one.table,
       module: module,
-      program: one.files.parse_module@compiler/parse(program_module, os),
+      program: program,
       dirs: one.dirs,
       file_paths: one.file_paths)
   }

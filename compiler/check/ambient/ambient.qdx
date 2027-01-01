@@ -14,8 +14,8 @@ const amb_key_prefix: string = "@@"
 
 fn amb_key(name: &string) -> string { amb_key_prefix ++ name }
 
-pub fn declare_ambients(self: Map[string, Symbol@compiler/check/context], ambients: &[AmbientDecl@compiler/source]) -> Map[string, Symbol@compiler/check/context] {
-  ambients.fold(self, |all, a| all.declare_once@compiler/check/context(a.at.clone(), a.name.clone(), DAmbient@compiler/check/context(decl: a.clone()).plain()))
+pub fn declare_ambients(self: Map[string, Symbol@compiler/check/context], files: &Files@compiler/source, ambients: &[AmbientDecl@compiler/source]) -> Map[string, Symbol@compiler/check/context] {
+  ambients.fold(self, |all, a| all.declare_once@compiler/check/context(files, a.at, a.name.clone(), DAmbient@compiler/check/context(decl: a.clone()).plain()))
 }
 
 pub fn check_ambient_types(self: &Context@compiler/check/context, ambients: &[AmbientDecl@compiler/source], errors: Vec[string]) -> Vec[string] {
@@ -26,7 +26,7 @@ fn check_using_names(self: &Context@compiler/check/context, at: &Pos@compiler/so
   for name in names {
     match self.find_ambient(&name) {
       Some(_) => {},
-      None() => fail@compiler/report(at, &("'" ++ name.bare_name@compiler/source() ++ "' in 'using' is not an ambient"))
+      None() => fail@compiler/report(&self.tables.files, at, &("'" ++ name.bare_name@compiler/source() ++ "' in 'using' is not an ambient"))
     }
   }
 }
@@ -40,14 +40,14 @@ pub fn check_externs_capable(self: &Program@compiler/source) -> i64 {
   self.funcs.filter(|f| self.externs.contains(&f.name)).fold(0, |done, f|
     if f.ambients.any(|a| is_unit_ambient(a, &types)) { done }
     else {
-      fail@compiler/report(&f.at, &("'" ++ f.name.bare_name@compiler/source()
+      fail@compiler/report(&self.files, &f.at, &("'" ++ f.name.bare_name@compiler/source()
         ++ "' runs code outside the program, so the ambient it names in 'using' must be a capability of type ()"))
     })
 }
 test check_externs_capable_refuses_an_extern_function_that_names_only_a_value_ambient
   stops "'raw_args' runs code outside the program, so the ambient it names in 'using' must be a capability of type ()" {
   let src = "ambient depth: i64\nextern qdx { fn raw_args() -> i64 using (depth) }\n";
-  [tokenize@compiler/lex("a.qdx", &src)].to_vec().parse_module@compiler/parse(".", linux_os@compiler/source).check_externs_capable()
+  parse_texts@compiler/parse(&["a.qdx"].to_vec(), &[src].to_vec(), ".").check_externs_capable()
 }
 
 pub fn check_traits_using(self: &Context@compiler/check/context, traits: &[TraitDecl@compiler/source]) -> () {
@@ -180,26 +180,26 @@ fn is_closure_func_name(name: &string) -> bool {
   name.contains(&closure_mark@compiler/source)
 }
 
-fn check_fn_refs(self: &Expr@compiler/check/checked, info: &AmbInfo) -> i64 {
+fn check_fn_refs(self: &Expr@compiler/check/checked, files: &Files@compiler/source, info: &AmbInfo) -> i64 {
   match self.kind {
     KFn(name, type_args, _, captures) => {
-      captures.fold_parts[Expr@compiler/check/checked](0, |done, e| done + e.check_fn_refs(info));
+      captures.fold_parts[Expr@compiler/check/checked](0, |done, e| done + e.check_fn_refs(files, info));
       let label = name.instance_label@compiler/source(&type_args);
       if not is_closure_func_name(&name) {
         match info.reads.ambs_of(&label).get(0) {
           None() => 0,
-          Some(first) => fail@compiler/report(&self.at, &("function '" ++ name.bare_name@compiler/source()
+          Some(first) => fail@compiler/report(files, &self.at, &("function '" ++ name.bare_name@compiler/source()
             ++ "' uses ambient '" ++ first.bare_name@compiler/source() ++ "' and cannot be used as a function value"))
         }
       } else {
         match info.muts.ambs_of(&label).get(0) {
           None() => 0,
-          Some(first) => fail@compiler/report(&self.at, &("a closure cannot mutate ambient '"
+          Some(first) => fail@compiler/report(files, &self.at, &("a closure cannot mutate ambient '"
             ++ first.bare_name@compiler/source() ++ "'"))
         }
       }
     },
-    others => self.kind.fold_parts[Expr@compiler/check/checked](0, |done, e| done + e.check_fn_refs(info))
+    others => self.kind.fold_parts[Expr@compiler/check/checked](0, |done, e| done + e.check_fn_refs(files, info))
   }
 }
 
@@ -232,12 +232,12 @@ fn verify_checked_funcs(funcs: &Vec[Func@compiler/check/checked], prog: &Program
   written: &Map[string, Func@compiler/source], trait_ambs: &Map[string, Vec[string]],
   info: &AmbInfo, types: &Map[string, Ty@compiler/source], root: &string) -> () {
   for f in funcs {
-    f.body.fold_parts[Expr@compiler/check/checked](0, |done, e| done + e.check_fn_refs(info));
+    f.body.fold_parts[Expr@compiler/check/checked](0, |done, e| done + e.check_fn_refs(&prog.files, info));
     let inferred = info.reads.ambs_of(&f.name);
     if f.name == root {
       match info.reads.runtime_ambs(&f.name, types).get(0) {
         None() => {},
-        Some(first) => fail@compiler/report(&f.body.result.at, &("'" ++ root.bare_name@compiler/source()
+        Some(first) => fail@compiler/report(&prog.files, &f.body.result.at, &("'" ++ root.bare_name@compiler/source()
           ++ "' uses ambient '" ++ first.bare_name@compiler/source() ++ "' which is not bound by any 'with'"))
       }
     } else {
@@ -252,14 +252,14 @@ fn verify_checked_funcs(funcs: &Vec[Func@compiler/check/checked], prog: &Program
   }
 }
 
-fn verify_tests_first(funcs: &Vec[Func@compiler/check/checked], written: &Map[string, Func@compiler/source],
+fn verify_tests_first(files: &Files@compiler/source, funcs: &Vec[Func@compiler/check/checked], written: &Map[string, Func@compiler/source],
   info: &AmbInfo, types: &Map[string, Ty@compiler/source]) -> () {
   for f in funcs {
     match written.value_of(&f.name) {
       Some(orig) => match orig.test {
         Some(_) => match info.reads.ambs_of(&f.name).get(0) {
           None() => {},
-          Some(first) => fail@compiler/report(&orig.at, &test_ambient_refusal(&orig.name.bare_name@compiler/source(), first, types))
+          Some(first) => fail@compiler/report(files, &orig.at, &test_ambient_refusal(&orig.name.bare_name@compiler/source(), first, types))
         },
         None() => {}
       },
@@ -292,7 +292,7 @@ fn verify_orig_func(orig: &Func@compiler/source, prog: &Program@compiler/source,
           let allowed = trait_ambs.ambs_of(&orig.name);
           match inferred.first_missing_in(&allowed) {
             None() => 0,
-            Some(a) => fail@compiler/report(&orig.at, &("impl function '" ++ orig.name.bare_name@compiler/source()
+            Some(a) => fail@compiler/report(&prog.files, &orig.at, &("impl function '" ++ orig.name.bare_name@compiler/source()
               ++ "' uses ambient '" ++ a.bare_name@compiler/source() ++ "' not declared on trait '"
               ++ trait_name.bare_name@compiler/source() ++ "'"))
           }
@@ -301,7 +301,7 @@ fn verify_orig_func(orig: &Func@compiler/source, prog: &Program@compiler/source,
           if prog.public.contains(&orig.name) {
             match inferred.first_missing_in(&orig.ambients.to_vec()) {
               None() => 0,
-              Some(a) => fail@compiler/report(&orig.at, &("pub fn '" ++ orig.name.bare_name@compiler/source()
+              Some(a) => fail@compiler/report(&prog.files, &orig.at, &("pub fn '" ++ orig.name.bare_name@compiler/source()
                 ++ "' uses ambient '" ++ a.bare_name@compiler/source() ++ "' without declaring 'using ("
                 ++ a.bare_name@compiler/source() ++ ")'"))
             }
@@ -317,7 +317,7 @@ fn verify_no_unused_using(funcs: &[Func@compiler/source], prog: &Program@compile
     if prog.public.contains(&f.name) and (reached_names.contains(&f.name) or used_by_orig.contains(&base)) {
       match f.ambients.to_vec().first_missing_in(&used_by_orig.ambs_of(&base)) {
         None() => {},
-        Some(unused) => fail@compiler/report(&f.at, &("pub fn '" ++ f.name.bare_name@compiler/source() ++ "' declares unused ambient '" ++ unused.bare_name@compiler/source() ++ "' in 'using'"))
+        Some(unused) => fail@compiler/report(&prog.files, &f.at, &("pub fn '" ++ f.name.bare_name@compiler/source() ++ "' declares unused ambient '" ++ unused.bare_name@compiler/source() ++ "' in 'using'"))
       }
     }
   }
@@ -424,7 +424,7 @@ fn with_extra_amb_args(exprs: Vec[Expr@compiler/check/checked], env: &Map[string
       Some(found) => found.clone(),
       None() => default
     };
-    args.push(Expr@compiler/check/checked(at: at.clone(), kind: box(KVar(name: arg_name))))
+    args.push(Expr@compiler/check/checked(at: at, kind: box(KVar(name: arg_name))))
   })
 }
 
@@ -438,7 +438,7 @@ fn with_extra_amb_captures(caps: Vec[Captured@compiler/check/checked], env: &Map
       None() => default
     };
     caps.push(Captured@compiler/check/checked(name: param_name, type: types.ambient_type(name),
-      value: Expr@compiler/check/checked(at: at.clone(), kind: box(KVar(name: value_name)))))
+      value: Expr@compiler/check/checked(at: at, kind: box(KVar(name: value_name)))))
   })
 }
 
@@ -488,16 +488,16 @@ fn pack_keys_fields(keys: &Vec[string], at: &Pos@compiler/source, env: &Map[stri
       None() => key.clone()
     };
     fields = fields.push(Placed@compiler/check/checked(slot: slot,
-      value: Expr@compiler/check/checked(at: at.clone(), kind: box(KVar(name: key_name)))));
+      value: Expr@compiler/check/checked(at: at, kind: box(KVar(name: key_name)))));
   }
   fields
 }
 
 fn pack_result_with_keys(res: Expr@compiler/check/checked, tup_ty: &Ty@compiler/source, keys: &Vec[string], env: &Map[string, string])
   -> Expr@compiler/check/checked {
-  let at = res.at.clone();
+  let at = res.at;
   let before = [Placed@compiler/check/checked(slot: 0, value: res)].to_vec();
-  Expr@compiler/check/checked(at: at.clone(), kind: box(KMake(of: tup_ty.clone(), case_index: 0,
+  Expr@compiler/check/checked(at: at, kind: box(KMake(of: tup_ty.clone(), case_index: 0,
     fields: pack_keys_fields(keys, &at, env, before))))
 }
 
@@ -507,8 +507,8 @@ fn extract_keys(keys: &Vec[string], at: &Pos@compiler/source, tup_var: &string, 
   let mut slot = first_slot;
   for key in keys {
     let tmp = amb_mut_prefix ++ found.next.to_text();
-    let stmt = SBind@compiler/check/checked(name: tmp.clone(), value: Expr@compiler/check/checked(at: at.clone(), kind: box(KGet(
-      target: Expr@compiler/check/checked(at: at.clone(), kind: box(KVar(name: tup_var.clone()))), index: slot, of: tup_ty.clone()))));
+    let stmt = SBind@compiler/check/checked(name: tmp.clone(), value: Expr@compiler/check/checked(at: at, kind: box(KGet(
+      target: Expr@compiler/check/checked(at: at, kind: box(KVar(name: tup_var.clone()))), index: slot, of: tup_ty.clone()))));
     found.stmts = found.stmts.push(stmt);
     found.env = found.env.with_entry(key.clone(), tmp);
     found.next = found.next + 1;
@@ -519,7 +519,7 @@ fn extract_keys(keys: &Vec[string], at: &Pos@compiler/source, tup_var: &string, 
 
 fn read_when_passed(self: &Expr@compiler/check/checked) -> Option[Expr@compiler/check/checked] {
   match self.kind {
-    KMutArg(name, is_ambient, _) => Some(value: Expr@compiler/check/checked(at: self.at.clone(),
+    KMutArg(name, is_ambient, _) => Some(value: Expr@compiler/check/checked(at: self.at,
       kind: box(if is_ambient { KAmbient(name: name.clone()) } else { KVar(name: name.clone()) }))),
     KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..)
       | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KGet(..) | KRegion(..)
@@ -617,12 +617,12 @@ fn mode_ret(self: &Vec[Expr@compiler/check/checked], ret: &Ty@compiler/source) -
 
 fn extract(at: &Pos@compiler/source, call_e: Expr@compiler/check/checked, ret: &Ty@compiler/source, tup_ty: &Ty@compiler/source,
   keys: &Vec[string], stmts: Vec[Stmt@compiler/check/checked], env: Map[string, string], next: i64) -> AmbRwExpr {
-  let nothing = Expr@compiler/check/checked(at: at.clone(), kind: box(KInt(value: 0)));
+  let nothing = Expr@compiler/check/checked(at: at, kind: box(KInt(value: 0)));
   match keys.get(0) {
     None() => AmbRwExpr(stmts: stmts, expr: call_e, env: env, next: next),
     Some(only) => if ret.gives_nothing() and keys.len() == 1 {
       let tmp = amb_mut_prefix ++ next.to_text();
-      let expr = Expr@compiler/check/checked(at: at.clone(), kind: box(KInt(value: 0)));
+      let expr = Expr@compiler/check/checked(at: at, kind: box(KInt(value: 0)));
       let next_env = env.with_entry(only.clone(), tmp.clone());
       AmbRwExpr(stmts: stmts.push(SBind(name: tmp, value: call_e)), expr: expr, env: next_env, next: next + 1)
     } else {
@@ -630,8 +630,8 @@ fn extract(at: &Pos@compiler/source, call_e: Expr@compiler/check/checked, ret: &
       let ext = extract_keys(keys, at, &tmp_c, tup_ty, if ret.gives_nothing() { 0 } else { 1 },
         stmts.push(SBind(name: tmp_c.clone(), value: call_e)), env, next + 1);
       let res = if ret.gives_nothing() { nothing } else {
-        Expr@compiler/check/checked(at: at.clone(), kind: box(KGet(
-          target: Expr@compiler/check/checked(at: at.clone(), kind: box(KVar(name: tmp_c))), index: 0, of: tup_ty.clone())))
+        Expr@compiler/check/checked(at: at, kind: box(KGet(
+          target: Expr@compiler/check/checked(at: at, kind: box(KVar(name: tmp_c))), index: 0, of: tup_ty.clone())))
       };
       AmbRwExpr(stmts: ext.stmts, expr: res, env: ext.env, next: ext.next)
     }
@@ -643,7 +643,7 @@ fn hand_back(stmts: Vec[Stmt@compiler/check/checked], expr: Expr@compiler/check/
   if not ret.gives_nothing() {
     Block@compiler/check/checked(stmts: stmts, result: pack_result_with_keys(expr, made, keys, env))
   } else {
-    let at = expr.at.clone();
+    let at = expr.at;
     let fields = pack_keys_fields(keys, &at, env, empty_vec());
     if fields.is_empty() {
       Block@compiler/check/checked(stmts: stmts.push(SRun(value: expr.clone())), result: expr)
@@ -709,10 +709,10 @@ fn can_wait(self: &Expr@compiler/check/checked) -> bool {
   }
 }
 test can_wait_is_false_for_a_call_and_for_what_can_stop {
-  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let one = Expr@compiler/check/checked(at: at.clone(), kind: box(KInt(value: 1)));
-  let call = Expr@compiler/check/checked(at: at.clone(), kind: box(KCall(name: "f", type_args: empty_vec(), args: empty_vec())));
-  let of: fn(ArithOp@compiler/check/checked, Expr@compiler/check/checked) -> Expr@compiler/check/checked = |op, right| Expr@compiler/check/checked(at: at.clone(), kind: box(KBinary(op: op, kind: IkI64(), left: one.clone(), right: right)));
+  let at = pos_at@compiler/source(1, 1, 1);
+  let one = Expr@compiler/check/checked(at: at, kind: box(KInt(value: 1)));
+  let call = Expr@compiler/check/checked(at: at, kind: box(KCall(name: "f", type_args: empty_vec(), args: empty_vec())));
+  let of: fn(ArithOp@compiler/check/checked, Expr@compiler/check/checked) -> Expr@compiler/check/checked = |op, right| Expr@compiler/check/checked(at: at, kind: box(KBinary(op: op, kind: IkI64(), left: one.clone(), right: right)));
   one.can_wait() and of(ArithAdd(), one.clone()).can_wait() and not call.can_wait() and not of(ArithAdd(), call.clone()).can_wait() and not of(ArithDiv(), one.clone()).can_wait()
 }
 
@@ -722,7 +722,7 @@ fn hold_if(self: AmbRwExpr, work_follows: bool, next: i64) -> AmbRwExpr {
   if work_follows and not held.expr.can_wait() {
     let name = amb_held_prefix ++ next.to_text();
     let expr = held.expr;
-    let at = expr.at.clone();
+    let at = expr.at;
     let stmts = held.stmts;
     let new_stmts = stmts.push(SBind@compiler/check/checked(name: name.clone(), value: expr));
     held = AmbRwExpr(stmts: new_stmts, expr: Expr@compiler/check/checked(at: at, kind: box(KVar(name: name))), env: held.env, next: next + 1);
@@ -730,8 +730,8 @@ fn hold_if(self: AmbRwExpr, work_follows: bool, next: i64) -> AmbRwExpr {
   held
 }
 test hold_if_names_a_value_only_when_work_follows_that_it_cannot_wait_for {
-  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
-  let of: fn(ExprKind@compiler/check/checked) -> AmbRwExpr = |kind| AmbRwExpr(stmts: empty_vec(), expr: Expr@compiler/check/checked(at: at.clone(), kind: box(kind)), env: empty_map(), next: 0);
+  let at = pos_at@compiler/source(1, 1, 1);
+  let of: fn(ExprKind@compiler/check/checked) -> AmbRwExpr = |kind| AmbRwExpr(stmts: empty_vec(), expr: Expr@compiler/check/checked(at: at, kind: box(kind)), env: empty_map(), next: 0);
   let call = of(KCall(name: "f", type_args: empty_vec(), args: empty_vec()));
   let held = call.clone().hold_if(true, 7);
   held.stmts == [SBind@compiler/check/checked(name: amb_held_prefix ++ "7", value: call.expr.clone())].to_vec() and held.next == 8
@@ -756,14 +756,14 @@ fn lower_amb_branches(self: &AmbLowerCtx, at: &Pos@compiler/source, cond: AmbRwE
   made: &Ty@compiler/source) -> AmbRwExpr {
   let changed = diff_keys(&self.tracked, &cond.env, &[&then_block.env, &else_block.env].to_vec());
   match changed.get(0) {
-    None() => AmbRwExpr(stmts: cond.stmts, expr: Expr@compiler/check/checked(at: at.clone(),
+    None() => AmbRwExpr(stmts: cond.stmts, expr: Expr@compiler/check/checked(at: at,
       kind: box(KIf(cond: cond.expr, then_block: then_block.body, else_block: else_block.body, made: made.clone()))), env: cond.env, next: else_block.next),
     Some(_) => {
       let tup_ty = made.handed_back_with(self.key_types(&changed));
       let after = else_block.next;
       let then_body = then_block.hand_back_changed(made, &tup_ty, &changed);
       let else_body = else_block.hand_back_changed(made, &tup_ty, &changed);
-      let if_e = Expr@compiler/check/checked(at: at.clone(), kind: box(KIf(cond: cond.expr, then_block: then_body,
+      let if_e = Expr@compiler/check/checked(at: at, kind: box(KIf(cond: cond.expr, then_block: then_body,
         else_block: else_body, made: tup_ty.clone())));
       extract(at, if_e, made, &tup_ty, &changed, cond.stmts, cond.env, after)
     }
@@ -847,7 +847,7 @@ fn lower_amb_expr(self: &AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[s
           None() => panic("'{}' changes its caller's values but its result type was not recorded", label)
         };
         let tup_ty = ret_t.handed_back_with(arg_types ++ extra_types);
-        let call_e = Expr@compiler/check/checked(at: at.clone(),
+        let call_e = Expr@compiler/check/checked(at: at,
           kind: box(KCall(name: name, type_args: type_args, args: call_args)));
         extract(&at, call_e, &ret_t, &tup_ty, &keys, a_stmts, a_env, a_next)
       }
@@ -914,7 +914,7 @@ fn lower_amb_expr(self: &AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[s
             let cond = AmbRwExpr(stmts: l_stmts, expr: l_expr, env: cond_env.clone(), next: l_next);
             let works = AmbRwBlock(body: Block@compiler/check/checked(stmts: r.stmts, result: r.expr), env: r.env, next: r.next);
             let known = AmbRwBlock(body: Block@compiler/check/checked(stmts: empty_vec(),
-              result: Expr@compiler/check/checked(at: at.clone(), kind: box(KBool(value: not when)))),
+              result: Expr@compiler/check/checked(at: at, kind: box(KBool(value: not when)))),
               env: cond_env, next: r.next);
             if when {
               self.lower_amb_branches(&at, cond, works, known, &TBool@compiler/source())
@@ -970,7 +970,7 @@ fn lower_amb_expr(self: &AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[s
       let held_expr = held.expr;
       let held_stmts = held.stmts;
       let held_next = held.next;
-      let call_expr = Expr@compiler/check/checked(at: at.clone(),
+      let call_expr = Expr@compiler/check/checked(at: at,
         kind: box(KCallIndirect(callee: held_expr, args: a_exprs, taken: taken, ret: tup_ty.clone())));
       extract(&at, call_expr, &ret, &tup_ty, &keys, held_stmts ++ a_stmts, a_env, held_next)
     },
@@ -992,7 +992,7 @@ fn lower_amb_expr(self: &AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[s
       let held_expr = held.expr;
       let held_stmts = held.stmts;
       let held_next = held.next;
-      let call_expr = Expr@compiler/check/checked(at: at.clone(),
+      let call_expr = Expr@compiler/check/checked(at: at,
         kind: box(KCallPoly(callee: held_expr, fn_type: fn_type, type_args: type_args, args: a_exprs, ret: tup_ty.clone())));
       extract(&at, call_expr, &ret, &tup_ty, &keys, held_stmts ++ a_stmts, a_env, held_next)
     },
@@ -1046,7 +1046,7 @@ fn lower_amb_expr(self: &AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[s
         Some(_) => {
           let tup_ty = kept.handed_back_with(self.key_types(&changed));
           let reg_body = b.hand_back_changed(&kept, &tup_ty, &changed);
-          let reg_e = Expr@compiler/check/checked(at: at.clone(), kind: box(KRegion(body: reg_body, kept: tup_ty.clone())));
+          let reg_e = Expr@compiler/check/checked(at: at, kind: box(KRegion(body: reg_body, kept: tup_ty.clone())));
           extract(&at, reg_e, &kept, &tup_ty, &changed, empty_vec(), base_env, b_next)
         }
       }
@@ -1066,7 +1066,7 @@ fn lower_amb_expr(self: &AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[s
         Some(_) => {
           let tup_ty = made.handed_back_with(self.key_types(&changed));
           let packed = pack_arms(a.arms, &made, &tup_ty, &changed);
-          let sw_e = Expr@compiler/check/checked(at: at.clone(),
+          let sw_e = Expr@compiler/check/checked(at: at,
             kind: box(KSwitch(scrutinee: s.expr, arms: packed, of: of, made: tup_ty.clone())));
           extract(&at, sw_e, &made, &tup_ty, &changed, s.stmts, s.env, a_next)
         }
@@ -1231,7 +1231,7 @@ fn lower_amb_arms_raw(self: &AmbLowerCtx, arms: Vec[Arm@compiler/check/checked],
     let one_env = one.env;
     let one_next = one.next;
     let body = if one_stmts.is_empty() { one_expr } else {
-      let wrap_at = one_expr.at.clone();
+      let wrap_at = one_expr.at;
       Expr@compiler/check/checked(at: wrap_at,
         kind: box(KBlock(body: Block@compiler/check/checked(stmts: one_stmts, result: one_expr), made: made.clone())))
     };
@@ -1270,7 +1270,7 @@ fn pack_arms(arms: Vec[AmbRwArmOne], made: &Ty@compiler/source, tup_ty: &Ty@comp
     let env = one.env;
     let cases = arm.cases;
     let body = arm.body;
-    let at = body.at.clone();
+    let at = body.at;
     let inside = body.opened_block();
     let block = hand_back(inside.stmts, inside.result, &env, made, tup_ty, keys);
     let new_body = Expr@compiler/check/checked(at: at, kind: box(KBlock(body: block, made: tup_ty.clone())));
@@ -1387,7 +1387,7 @@ fn lower_amb_tail(self: &AmbLowerCtx, e: Expr@compiler/check/checked, env: Map[s
         let one_body = one.body;
         let one_next = one.next;
         let body = if one_body.stmts.is_empty() { one_body.result } else {
-          let wrap_at = one_body.result.at.clone();
+          let wrap_at = one_body.result.at;
           Expr@compiler/check/checked(at: wrap_at, kind: box(KBlock(body: one_body, made: tail.made.clone())))
         };
         done = done.push(Arm(cases: arm.cases, body: body));
@@ -1533,7 +1533,7 @@ pub fn lower_ambients(self: &Context@compiler/check/context, prog: &Program@comp
     let info = infer_ambients(funcs,
       AmbInfo(reads: funcs.list_capabilities(&written, &types), muts: empty_map(), has_syntax: false));
     let trait_ambs = trait_func_ambients_map(&prog.traits, &prog.impls);
-    verify_tests_first(funcs, &written, &info, &types);
+    verify_tests_first(&self.tables.files, funcs, &written, &info, &types);
     verify_checked_funcs(funcs, prog, &written, &trait_ambs, &info, &types, root);
     let used_by_orig = use_by_orig_table(funcs, &info.reads);
     let reached = reach_func_set(funcs);

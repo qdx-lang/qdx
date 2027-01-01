@@ -10,22 +10,22 @@ const two_to_the_63_as_f64: i64 = 0x43E0000000000000
 
 fn is_wide(self: FloatKind@compiler/source) -> bool { self == FkF64@compiler/source() }
 
-fn stop_for(self: &Pos@compiler/source, what: &string) -> Destination@compiler/destination {
-  ToStop(message: stop_message@compiler/runtime/start(self, what))
+fn stop_for(self: &Pos@compiler/source, files: &Files@compiler/source, what: &string) -> Destination@compiler/destination {
+  ToStop(message: stop_message@compiler/runtime/start(files, self, what))
 }
 
 fn load_constant(self: FloatKind@compiler/source, dst: i64, bits: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   scalar_to@compiler/x86(self.is_wide(), dst, ToConst(data: bits.imm64@compiler/x86()))
 }
 
-pub fn emit_float(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], at: &Pos@compiler/source,
+pub fn emit_float(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], files: &Files@compiler/source, at: &Pos@compiler/source,
   op: &FloatOp@compiler/check/builtins, args: &Vec[Atom@compiler/ir/tree], dst: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   match op {
     FoConstant(kind, bits) => kind.load_constant(dst, kind.held_bits(bits)),
-    FoAdd(kind) => self.calculate(at, kind, &scalar_adding@compiler/x86, args, dst),
-    FoSub(kind) => self.calculate(at, kind, &scalar_subtracting@compiler/x86, args, dst),
-    FoMul(kind) => self.calculate(at, kind, &scalar_multiplying@compiler/x86, args, dst),
-    FoDiv(kind) => self.calculate(at, kind, &scalar_dividing@compiler/x86, args, dst),
+    FoAdd(kind) => self.calculate(files, at, kind, &scalar_adding@compiler/x86, args, dst),
+    FoSub(kind) => self.calculate(files, at, kind, &scalar_subtracting@compiler/x86, args, dst),
+    FoMul(kind) => self.calculate(files, at, kind, &scalar_multiplying@compiler/x86, args, dst),
+    FoDiv(kind) => self.calculate(files, at, kind, &scalar_dividing@compiler/x86, args, dst),
     FoNeg(kind) => {
       let from = self.ymm_src_reg@compiler/places(args.at(0).clone(), ymm_acc@compiler/places);
       from.load.seq3(kind.load_constant(ymm_scratch@compiler/places, kind.held_format().sign_bit().exact_low_word()),
@@ -35,16 +35,16 @@ pub fn emit_float(self: &OrderedMap@std/collections/ordered_map[string, Place@co
       let two = self.ymm_pair(&args.at(0), &args.at(1));
       two.load.seq3(compare_scalar@compiler/x86(kind.is_wide(), two.r1, two.r2), flag_value@compiler/x86(&by.flag_read()))
     },
-    FoFromInt(from, to) => self.load_rax@compiler/places(&args.at(0)).seq(to.made_from_whole(at, from, dst)),
+    FoFromInt(from, to) => self.load_rax@compiler/places(&args.at(0)).seq(to.made_from_whole(files, at, from, dst)),
     FoToInt(from, to) => {
       let source = self.ymm_src_reg@compiler/places(args.at(0).clone(), ymm_scratch@compiler/places);
-      source.load.seq(from.whole_part_as(at, to, source.reg))
+      source.load.seq(from.whole_part_as(files, at, to, source.reg))
     },
-    FoResized(from, to) => self.resize(at, from, to, &args.at(0), dst),
+    FoResized(from, to) => self.resize(files, at, from, to, &args.at(0), dst),
     FoSqrt(kind) => {
       let source = self.ymm_src_reg@compiler/places(args.at(0).clone(), ymm_acc@compiler/places);
-      let negative = at.stop_for("the square root of a negative number");
-      source.load.seq3(kind.square_root(dst, source.reg).watch_for(negative.clone(), negative), kind.round_in_place(dst, kind.result_too_large(at)))
+      let negative = at.stop_for(files, "the square root of a negative number");
+      source.load.seq3(kind.square_root(dst, source.reg).watch_for(negative.clone(), negative), kind.round_in_place(dst, kind.result_too_large(files, at)))
     },
     FoAbs(kind) => {
       let from = self.ymm_src_reg@compiler/places(args.at(0).clone(), ymm_acc@compiler/places);
@@ -57,7 +57,7 @@ pub fn emit_float(self: &OrderedMap@std/collections/ordered_map[string, Place@co
       let source = self.ymm_src_reg@compiler/places(args.at(0).clone(), ymm_acc@compiler/places);
       source.load.seq(round_scalar@compiler/x86(to.rounding_mode(), kind.is_wide(), dst, source.reg))
     },
-    FoMulAdd(kind) => self.multiply_and_add(at, kind, args)
+    FoMulAdd(kind) => self.multiply_and_add(files, at, kind, args)
       .seq(vmovdqa_ymm@compiler/x86(dst, ymm_acc@compiler/places)),
     FoToBits(kind) => {
       let acc = ymm_acc@compiler/places;
@@ -68,7 +68,7 @@ pub fn emit_float(self: &OrderedMap@std/collections/ordered_map[string, Place@co
         kind.bits_into_rax(acc))
     },
     FoFromBits(kind) => self.load_rax@compiler/places(&args.at(0))
-      .seq(kind.made_from_rax_bits(at, dst)),
+      .seq(kind.made_from_rax_bits(files, at, dst)),
     FoUnstopped(unstopped, kind) => self.unstopped_result(unstopped, kind, args, dst),
     FoFromWords() => self.load_operands@compiler/places(&args.at(0), &args.at(1))
       .seq(scalar_from_word@compiler/x86(true, dst, rcx)).seq(vpinsrq@compiler/x86(dst, dst, rax, 1)),
@@ -97,13 +97,13 @@ fn apply_to_two(self: &OrderedMap@std/collections/ordered_map[string, Place@comp
   two.load.seq(apply_scalar@compiler/x86(opcode, kind.is_wide(), dst, two.r1, two.r2))
 }
 
-fn multiply_and_add(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], at: &Pos@compiler/source,
+fn multiply_and_add(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], files: &Files@compiler/source, at: &Pos@compiler/source,
   kind: FloatKind@compiler/source, args: &Vec[Atom@compiler/ir/tree]) -> Code@compiler/x86[Destination@compiler/destination] {
   let acc = ymm_acc@compiler/places;
   let left = &args.at(0);
   let right = &args.at(1);
   let added = &args.at(2);
-  let too_large = kind.result_too_large(at);
+  let too_large = kind.result_too_large(files, at);
   if self.is_in_ymm0(left) or self.is_in_ymm0(right) {
     let by = self.ymm_src_reg@compiler/places(if self.is_in_ymm0(left) { right.clone() } else { left.clone() }, ymm_scratch@compiler/places);
     by.load.seq((match self.ymm_frame_disp(added) {
@@ -157,16 +157,16 @@ record UnstoppedStep {
   step: Code@compiler/x86[Destination@compiler/destination]
 }
 
-fn calculate(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], at: &Pos@compiler/source, kind: FloatKind@compiler/source,
+fn calculate(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], files: &Files@compiler/source, at: &Pos@compiler/source, kind: FloatKind@compiler/source,
   opcode: &bytes, args: &Vec[Atom@compiler/ir/tree], dst: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   let two = self.ymm_pair(&args.at(0), &args.at(1));
-  let too_large = kind.result_too_large(at);
+  let too_large = kind.result_too_large(files, at);
   two.load.seq3(apply_scalar@compiler/x86(opcode, kind.is_wide(), dst, two.r1, two.r2)
-    .watch_for(too_large.clone(), at.stop_for("division by zero")), kind.round_in_place(dst, too_large))
+    .watch_for(too_large.clone(), at.stop_for(files, "division by zero")), kind.round_in_place(dst, too_large))
 }
 
-fn result_too_large(self: FloatKind@compiler/source, at: &Pos@compiler/source) -> Destination@compiler/destination {
-  at.stop_for(&("the result is too large for " ++ self.float_kind_name()))
+fn result_too_large(self: FloatKind@compiler/source, files: &Files@compiler/source, at: &Pos@compiler/source) -> Destination@compiler/destination {
+  at.stop_for(files, &("the result is too large for " ++ self.float_kind_name()))
 }
 
 fn flag_read(self: FloatComparison@compiler/check/builtins) -> bytes {
@@ -193,16 +193,16 @@ fn convert_to(self: IntKind@compiler/source, to: FloatKind@compiler/source, dst:
   }
 }
 
-fn whole_part_as(self: FloatKind@compiler/source, at: &Pos@compiler/source, to: IntKind@compiler/source, source: i64)
+fn whole_part_as(self: FloatKind@compiler/source, files: &Files@compiler/source, at: &Pos@compiler/source, to: IntKind@compiler/source, source: i64)
   -> Code@compiler/x86[Destination@compiler/destination] {
   let misfit = "the float does not fit in " ++ to.int_kind_name();
-  let outside = at.stop_for(&misfit);
+  let outside = at.stop_for(files, &misfit);
   let truncated = truncate_into@compiler/x86[Destination@compiler/destination](self.is_wide(), rax, source)
     .watch_for(outside.clone(), outside.clone());
   match to {
     IkU8() | IkU16() | IkU32() | IkI8() | IkI16() | IkI32() => truncated
       .seq5(mov_rcx_rax@compiler/x86(), extend_reg_into@compiler/codegen/function/operators(rcx, rcx, to), cmp_rax_rcx@compiler/x86(),
-        stop_unless@compiler/runtime/start(&if_zero@compiler/x86, at, &misfit)),
+        stop_unless@compiler/runtime/start(files, &if_zero@compiler/x86, at, &misfit)),
     IkI64() => truncated,
     IkU64() => {
       let middle = if source == ymm_acc@compiler/places { ymm_scratch@compiler/places } else { ymm_acc@compiler/places };
@@ -210,7 +210,7 @@ fn whole_part_as(self: FloatKind@compiler/source, at: &Pos@compiler/source, to: 
         .seq4(truncate_into@compiler/x86(self.is_wide(), rax, middle).watch_for(outside.clone(), outside),
           mov_register_number@compiler/x86(rcx, top_bit), flipping@compiler/x86().with_rcx());
       let lower = truncated.seq4(test_rax_rax@compiler/x86(),
-        stop_when@compiler/runtime/start(if_negative@compiler/x86, stop_message@compiler/runtime/start(at, &misfit)),
+        stop_when@compiler/runtime/start(if_negative@compiler/x86, stop_message@compiler/runtime/start(files, at, &misfit)),
         jmp_over@compiler/x86(upper.size()));
       self.load_constant(middle, if self.is_wide() { two_to_the_63_as_f64 } else { two_to_the_63_as_f32 })
         .seq5(compare_scalar@compiler/x86(self.is_wide(), source, middle),

@@ -51,7 +51,7 @@ fn iunion_at(self: &Context@compiler/check/context, at: &Pos@compiler/source, st
     IvUnion(name, args) => {
       let decl = self.find_union(&name);
       self.check_representation_visible(at, "cases", &name, &decl.at, &decl.hidden);
-      Imatched(name: st.itype_name@compiler/check/func/unify(rt), cases: self.cases_of_itype(&name, &args))
+      Imatched(name: st.itype_name@compiler/check/func/unify(&self.tables.files, rt), cases: self.cases_of_itype(&name, &args))
     },
     IvFixed(t) => match t {
       TUnion(name, args) => {
@@ -97,7 +97,7 @@ fn check_or_tpats(self: &Context@compiler/check/context, alts: &[Pattern@compile
       let mut state = first.state;
       for alt in tail {
         let one = self.check_tpat(alt, col_ty, base_bp, top_level, state);
-        state = check_same_binders(alt.at, &shown, &first.bindings, &alt.pat_shown(), &one.bindings, one.state);
+        state = check_same_binders(&self.tables.files, alt.at, &shown, &first.bindings, &alt.pat_shown(), &one.bindings, one.state);
         pats = pats.push(one.pat);
       }
       CheckedTpats(pats: pats, bindings: first.bindings, state: state)
@@ -111,15 +111,15 @@ fn check_tpat(self: &Context@compiler/check/context, p: Pattern@compiler/source,
   match p.kind {
     PkWild() =>
       if top_level {
-        fail@compiler/report(&p.at, "a match has no catch-all arm. Give an arm for every case")
+        fail@compiler/report(&self.tables.files, &p.at, "a match has no catch-all arm. Give an arm for every case")
       } else {
         CheckedTpat(pat: TpWild(), bindings: bp, state: st)
       },
     PkVar(name) =>
       if top_level {
-        fail@compiler/report(&p.at, "a match has no catch-all arm. Give an arm for every case")
+        fail@compiler/report(&self.tables.files, &p.at, "a match has no catch-all arm. Give an arm for every case")
       } else if bp.types.contains(&name) {
-        fail@compiler/report(&p.at, &("pattern names '" ++ name ++ "' more than once"))
+        fail@compiler/report(&self.tables.files, &p.at, &("pattern names '" ++ name ++ "' more than once"))
       } else {
         let next_bp = BoundPattern(names: [name].to_vec() ++ bp.names, types: bp.types.with_entry(name, rt));
         CheckedTpat(pat: TpVar(name: name), bindings: next_bp, state: st)
@@ -127,17 +127,17 @@ fn check_tpat(self: &Context@compiler/check/context, p: Pattern@compiler/source,
     PkCase(case_name, args, ignores_all) => {
       let rt = self.opened_type(col_ty, &st);
       let m = self.iunion_at(&p.at, &st, rt);
-      let found = m.name.find_arm_icase(&p.at, &m.cases, &case_name);
+      let found = m.name.find_arm_icase(&self.tables.files, &p.at, &m.cases, &case_name);
       if ignores_all {
         if found.fields.is_empty() {
-          fail@compiler/report(&p.at, &("'" ++ case_name ++ "' has no fields, so write '" ++ case_name ++ "()' instead of '"
+          fail@compiler/report(&self.tables.files, &p.at, &("'" ++ case_name ++ "' has no fields, so write '" ++ case_name ++ "()' instead of '"
             ++ case_name ++ "(..)'"))
         } else {
           CheckedTpat(pat: TpCase(of: rt, case_index: found.index, case_name: case_name, total_cases: m.cases.len(),
             args: wilds(found.fields.len())), bindings: bp, state: st)
         }
       } else if args.len() != found.fields.len() {
-        fail@compiler/report(&p.at, &("'" ++ case_name ++ "' has " ++ found.fields.len().to_text()
+        fail@compiler/report(&self.tables.files, &p.at, &("'" ++ case_name ++ "' has " ++ found.fields.len().to_text()
           ++ " field(s) but the pattern names " ++ args.len().to_text()))
       } else {
         let field_types = found.fields.map(|f| f.type);
@@ -149,14 +149,14 @@ fn check_tpat(self: &Context@compiler/check/context, p: Pattern@compiler/source,
     PkTuple(items) => match self.opened_type(col_ty, &st).tuple_items_of() {
       Some(item_types) =>
         if items.len() != item_types.len() {
-          fail@compiler/report(&p.at, &("tuple pattern has " ++ items.len().to_text()
+          fail@compiler/report(&self.tables.files, &p.at, &("tuple pattern has " ++ items.len().to_text()
             ++ " item(s) but the tuple has " ++ item_types.len().to_text()))
         } else {
           let checked_items = self.check_tpat_list(&items, &item_types, CheckedTpats(pats: empty_vec(), bindings: bp, state: st));
           CheckedTpat(pat: TpTuple(of: self.opened_type(col_ty, &st), item_types: item_types, items: checked_items.pats),
             bindings: checked_items.bindings, state: checked_items.state)
         },
-      None() => fail@compiler/report(&p.at, &("tuple pattern cannot match " ++ st.itype_name@compiler/check/func/unify(rt)))
+      None() => fail@compiler/report(&self.tables.files, &p.at, &("tuple pattern cannot match " ++ st.itype_name@compiler/check/func/unify(&self.tables.files, rt)))
     },
     PkOr(alts) => {
       let checked = self.check_or_tpats(&alts, rt, bp, top_level, st);
@@ -198,10 +198,10 @@ fn arm_expecting(self: &Solver@compiler/check/context, expected: Option[Itype@co
 
 record JoinedArm { type: Itype@compiler/check/context, state: Solver@compiler/check/context }
 
-fn join_arm(self: Solver@compiler/check/context, arm: &Arm@compiler/source, result: Itype@compiler/check/context, type: Itype@compiler/check/context) -> JoinedArm {
+fn join_arm(self: Solver@compiler/check/context, files: &Files@compiler/source, arm: &Arm@compiler/source, result: Itype@compiler/check/context, type: Itype@compiler/check/context) -> JoinedArm {
   if self.resolve(result).is_never_itype@compiler/check/func/unify() { JoinedArm(type: type, state: self) }
   else {
-    let joined = self.unify_assign@compiler/check/func/unify(arm.result_place(), &arm.result_label(), result, type);
+    let joined = self.unify_assign@compiler/check/func/unify(files, arm.result_place(), &arm.result_label(), result, type);
     JoinedArm(type: joined.resolve(result), state: joined)
   }
 }
@@ -225,7 +225,7 @@ fn type_nested_arms(self: Context@compiler/check/context, env: OrderedMap@std/co
     let arm_env = env.with_bound_pattern(&checked.bindings.names, &checked.bindings.types);
     let arm_expected = checked.state.arm_expecting(expected, result);
     let body = self.result_as(arm_expected, arm.body, self.shadow_locals(&checked.bindings.names).type_expr(arm_env, arm.body, arm_expected, checked.state));
-    let joined = body.state.join_arm(&arm, result, body.type);
+    let joined = body.state.join_arm(&self.tables.files, &arm, result, body.type);
     result = joined.type;
     state = joined.state;
     rows = rows.rows_from_arm(&checked.pats, &arm.patterns, bodies.len());
@@ -336,11 +336,11 @@ fn is_useful(matrix: &Vec[Vec[Tpat]], q: &Vec[Tpat]) -> bool {
   }
 }
 
-fn check_redundancy(self: &Vec[CheckedRow]) -> i64 {
+fn check_redundancy(self: &Vec[CheckedRow], files: &Files@compiler/source) -> i64 {
   let mut before = empty_vec();
   for row in self {
     let own = [row.pat].to_vec();
-    if not is_useful(&before, &own) { fail@compiler/report(&row.at, &("pattern '" ++ row.pat.tpat_shown() ++ "' is already covered")) };
+    if not is_useful(&before, &own) { fail@compiler/report(files, &row.at, &("pattern '" ++ row.pat.tpat_shown() ++ "' is already covered")) };
     before = before.push(own);
   }
   before.len()
@@ -385,7 +385,7 @@ fn find_missing(ctx: &Context@compiler/check/context, st: &Solver@compiler/check
       find_missing(ctx, st, &matrix.specialize_tuple(sig.tuple_arity), &(sig.tuple_types ++ later)).map(|w| w.wrap_first("", sig.tuple_arity))
     }
     else {
-      let cases = if sig.has_union { ctx.cases_at(&Pos@compiler/source(file: "", line: 0, col: 0), st, sig.union_of) } else { empty_vec() };
+      let cases = if sig.has_union { ctx.cases_at(&no_pos@compiler/source(), st, sig.union_of) } else { empty_vec() };
       if sig.has_union and sig.present.len() == sig.total_cases { find_missing_in_cases(ctx, st, matrix, &cases, &later) }
       else {
         find_missing(ctx, st, &matrix.default_matrix(), &later).map(|w| match first_missing_case(&cases, &sig.present) {
@@ -659,9 +659,9 @@ fn compile_dt(ctx: Context@compiler/check/context, st: &Solver@compiler/check/co
 }
 
 fn check_covers(self: &Context@compiler/check/context, at: &Pos@compiler/source, matched: Itype@compiler/check/context, arms: &TypedNestedArmsRes) -> i64 {
-  arms.rows.check_redundancy();
+  arms.rows.check_redundancy(&self.tables.files);
   match find_missing(self, &arms.state, &arms.rows.map(|r| [r.pat].to_vec()), &[matched].to_vec()) {
-    Some(w) => fail@compiler/report(at, &("match on '" ++ arms.state.itype_name@compiler/check/func/unify(matched) ++ "' is missing: " ++ w.at(0))),
+    Some(w) => fail@compiler/report(&self.tables.files, at, &("match on '" ++ arms.state.itype_name@compiler/check/func/unify(&self.tables.files, matched) ++ "' is missing: " ++ w.at(0))),
     None() => arms.rows.len()
   }
 }

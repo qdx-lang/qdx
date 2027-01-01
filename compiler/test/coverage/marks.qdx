@@ -2,7 +2,7 @@
 record Written { name: string, at: Pos@compiler/source, is_test: bool }
 
 fn is_after(self: &Pos@compiler/source, other: &Pos@compiler/source) -> bool {
-  self.line > other.line or (self.line == other.line and self.col >= other.col)
+  self.line() > other.line() or (self.line() == other.line() and self.col() >= other.col())
 }
 
 fn owner_of(self: &Vec[Written], at: &Pos@compiler/source) -> Option[Written] {
@@ -12,16 +12,16 @@ fn owner_of(self: &Vec[Written], at: &Pos@compiler/source) -> Option[Written] {
       None() => true,
       Some(f) => w.at.is_after(&f.at)
     };
-    if w.at.file == at.file and at.is_after(&w.at) and take { found = Some(value: w.clone()); }
+    if w.at.file_number() == at.file_number() and at.is_after(&w.at) and take { found = Some(value: w.clone()); }
   }
   found
 }
 test owner_of_takes_the_last_function_that_starts_before_the_place {
-  let at: fn(i64) -> Pos@compiler/source = |line| Pos@compiler/source(file: "a.qdx", line: line, col: 1);
+  let at: fn(i64) -> Pos@compiler/source = |line| pos_at@compiler/source(1, line, 1);
   let written: fn(string, i64) -> Written = |name, line| Written(name: name, at: at(line), is_test: false);
   let all = [written("b", 5), written("a", 1), written("c", 9)].to_vec();
   all.owner_of(&at(7)) == Some(value: written("b", 5)) and all.owner_of(&at(5)) == Some(value: written("b", 5))
-    and all.owner_of(&Pos@compiler/source(file: "z.qdx", line: 7, col: 1)) == None()
+    and all.owner_of(&pos_at@compiler/source(2, 7, 1)) == None()
 }
 
 #[derive(Equal, Show, Report)]
@@ -29,21 +29,32 @@ record Branch { at: Pos@compiler/source, kind: string, owner: string }
 
 record Marks { written: Vec[Written], numbers: Map[string, i64], branches: Vec[Branch] }
 
-fn key_of(at: &Pos@compiler/source, kind: &string) -> string { position_text@compiler/report(at) ++ " " ++ kind }
+fn key_of(files: &Files@compiler/source, at: &Pos@compiler/source, kind: &string) -> string { position_text@compiler/report(files, at) ++ " " ++ kind }
 
 fn function_key(name: &string) -> string { "fn " ++ name }
 
-fn start_of(self: &Block@compiler/check/checked) -> Pos@compiler/source {
-  if self.stmts.is_empty() { self.result.at.clone() } else {
-    match self.stmts.at(0) {
-      SBind(_, value) => value.at.clone(),
-      SRun(value) => value.at.clone()
-    }
+fn place_of(self: &Stmt@compiler/check/checked) -> Pos@compiler/source {
+  match self {
+    SBind(_, value) => value.at,
+    SRun(value) => value.at
   }
 }
 
-fn with_branch(self: Marks, at: Pos@compiler/source, kind: string) -> Marks {
-  let key = key_of(&at, &kind);
+fn start_of(self: &Block@compiler/check/checked) -> Pos@compiler/source {
+  match self.stmts.first_where(|s| s.place_of().line() != 0) {
+    Some(s) => s.place_of(),
+    None() => self.result.at
+  }
+}
+test start_of_passes_over_what_the_compiler_wrote_itself {
+  let number: fn(Pos@compiler/source) -> Expr@compiler/check/checked = |at| Expr@compiler/check/checked(at: at, kind: box(KInt@compiler/check/checked(value: 1)));
+  let first = pos_at@compiler/source(1, 4, 3);
+  let stmts = [SBind@compiler/check/checked(name: "made", value: number(no_pos@compiler/source())), SBind@compiler/check/checked(name: "x", value: number(first))].to_vec();
+  Block@compiler/check/checked(stmts: stmts, result: number(pos_at@compiler/source(1, 5, 3))).start_of() == first
+}
+
+fn with_branch(self: Marks, files: &Files@compiler/source, at: Pos@compiler/source, kind: string) -> Marks {
+  let key = key_of(files, &at, &kind);
   match self.written.owner_of(&at) {
     None() => self,
     Some(owner) => if owner.is_test or self.numbers.contains(&key) { self } else {
@@ -61,25 +72,25 @@ const else_kind: string = "'else' branch"
 
 fn arm_kind(index: i64) -> string { "arm " ++ (index + 1).to_text() }
 
-fn with_arms(self: Marks, at: &Pos@compiler/source, count: i64) -> Marks {
+fn with_arms(self: Marks, files: &Files@compiler/source, at: &Pos@compiler/source, count: i64) -> Marks {
   let mut found = self;
-  for index in 0..count { found = found.with_branch(at.clone(), arm_kind(index)); }
+  for index in 0..count { found = found.with_branch(files, at, arm_kind(index)); }
   found
 }
 
-fn branches_in(self: &Expr@compiler/check/checked, marks: Marks) -> Marks {
+fn branches_in(self: &Expr@compiler/check/checked, files: &Files@compiler/source, marks: Marks) -> Marks {
   match self.kind {
-    KIf(..) => self.kind.fold_parts[Expr@compiler/check/checked](marks.with_branch(self.at.clone(), then_kind).with_branch(self.at.clone(), else_kind), |found, e| e.branches_in(found)),
-    KSwitch(_, arms, _, _) => self.kind.fold_parts[Expr@compiler/check/checked](marks.with_arms(&self.at, arms.len()), |found, e| e.branches_in(found)),
-    others => self.kind.fold_parts[Expr@compiler/check/checked](marks, |found, e| e.branches_in(found))
+    KIf(..) => self.kind.fold_parts[Expr@compiler/check/checked](marks.with_branch(files, self.at, then_kind).with_branch(files, self.at, else_kind), |found, e| e.branches_in(files, found)),
+    KSwitch(_, arms, _, _) => self.kind.fold_parts[Expr@compiler/check/checked](marks.with_arms(files, &self.at, arms.len()), |found, e| e.branches_in(files, found)),
+    others => self.kind.fold_parts[Expr@compiler/check/checked](marks, |found, e| e.branches_in(files, found))
   }
 }
 
-fn marks_of(written: Vec[Written], funcs: &Vec[Func@compiler/check/checked]) -> Marks {
+fn marks_of(files: &Files@compiler/source, written: Vec[Written], funcs: &Vec[Func@compiler/check/checked]) -> Marks {
   let mut numbers = empty_map();
   for index in 0..written.len() { numbers = numbers.with_entry(function_key(&written.at(index).name), index); }
   let start = Marks(written: written, numbers: numbers, branches: empty_vec());
-  funcs.fold(start, |marks, f| f.body.fold_parts[Expr@compiler/check/checked](marks, |found, e| e.branches_in(found)))
+  funcs.fold(start, |marks, f| f.body.fold_parts[Expr@compiler/check/checked](marks, |found, e| e.branches_in(files, found)))
 }
 
 fn count_of(self: &Marks) -> i64 { self.written.len() + self.branches.len() }
@@ -91,13 +102,13 @@ fn raw_at(at: Pos@compiler/source, op: RawOp@compiler/check/builtins, args: Vec[
 }
 
 fn int_at(at: &Pos@compiler/source, value: i64) -> Expr@compiler/check/checked {
-  Expr@compiler/check/checked(at: at.clone(), kind: box(KInt@compiler/check/checked(value: value)))
+  Expr@compiler/check/checked(at: at, kind: box(KInt@compiler/check/checked(value: value)))
 }
 
 fn mark_reached(at: &Pos@compiler/source, number: i64) -> Stmt@compiler/check/checked {
-  let counters = raw_at(at.clone(), RoPointerAt(), [raw_at(at.clone(), RoCounted(), [int_at(at, counters_word)].to_vec())].to_vec());
-  let place = raw_at(at.clone(), RoOffset(), [counters, int_at(at, number * word_size@std/arch)].to_vec());
-  SRun@compiler/check/checked(value: raw_at(at.clone(), RoStore(), [place, int_at(at, 1)].to_vec()))
+  let counters = raw_at(at, RoPointerAt(), [raw_at(at, RoCounted(), [int_at(at, counters_word)].to_vec())].to_vec());
+  let place = raw_at(at, RoOffset(), [counters, int_at(at, number * word_size@std/arch)].to_vec());
+  SRun@compiler/check/checked(value: raw_at(at, RoStore(), [place, int_at(at, 1)].to_vec()))
 }
 
 fn with_mark(self: Block@compiler/check/checked, marks: &Marks, key: &string) -> Block@compiler/check/checked {
@@ -113,43 +124,43 @@ fn with_mark(self: Block@compiler/check/checked, marks: &Marks, key: &string) ->
 
 fn as_block(self: Expr@compiler/check/checked) -> Block@compiler/check/checked { Block@compiler/check/checked(stmts: empty_vec(), result: self) }
 
-fn with_marks_inside(self: Block@compiler/check/checked, marks: &Marks) -> Block@compiler/check/checked {
-  self.map_parts[Expr@compiler/check/checked](|e| e.with_marks(marks))
+fn with_marks_inside(self: Block@compiler/check/checked, files: &Files@compiler/source, marks: &Marks) -> Block@compiler/check/checked {
+  self.map_parts[Expr@compiler/check/checked](|e| e.with_marks(files, marks))
 }
 
-fn with_marks(self: Expr@compiler/check/checked, marks: &Marks) -> Expr@compiler/check/checked {
+fn with_marks(self: Expr@compiler/check/checked, files: &Files@compiler/source, marks: &Marks) -> Expr@compiler/check/checked {
   let at = self.at;
   let kind = self.kind;
   let new_kind = match kind {
     KIf(cond, then_block, else_block, made) => KIf@compiler/check/checked(
-      cond: cond.with_marks(marks),
-      then_block: then_block.with_marks_inside(marks).with_mark(marks, &key_of(&at, &then_kind)),
-      else_block: else_block.with_marks_inside(marks).with_mark(marks, &key_of(&at, &else_kind)),
+      cond: cond.with_marks(files, marks),
+      then_block: then_block.with_marks_inside(files, marks).with_mark(marks, &key_of(files, &at, &then_kind)),
+      else_block: else_block.with_marks_inside(files, marks).with_mark(marks, &key_of(files, &at, &else_kind)),
       made: made),
     KSwitch(scrutinee, arms, of, made) => {
       let mut marked = empty_vec();
       let mut index = 0;
       for arm in arms.into_iter() {
         let mut arm_mut = arm;
-        let arm_at = arm_mut.body.at.clone();
-        let body = arm_mut.body.with_marks(marks).as_block().with_mark(marks, &key_of(&at, &arm_kind(index)));
+        let arm_at = arm_mut.body.at;
+        let body = arm_mut.body.with_marks(files, marks).as_block().with_mark(marks, &key_of(files, &at, &arm_kind(index)));
         arm_mut.body = Expr@compiler/check/checked(at: arm_at, kind: box(KBlock@compiler/check/checked(body: body, made: made.clone())));
         marked = marked.push(arm_mut);
         index = index + 1;
       }
-      KSwitch@compiler/check/checked(scrutinee: scrutinee.with_marks(marks), arms: marked, of: of, made: made)
+      KSwitch@compiler/check/checked(scrutinee: scrutinee.with_marks(files, marks), arms: marked, of: of, made: made)
     },
-    others => kind.map_parts[Expr@compiler/check/checked](|e| e.with_marks(marks))
+    others => kind.map_parts[Expr@compiler/check/checked](|e| e.with_marks(files, marks))
   };
   Expr@compiler/check/checked(at: at, kind: box(new_kind))
 }
 
-fn mark_functions(self: Vec[Func@compiler/check/checked], marks: &Marks) -> Vec[Func@compiler/check/checked] {
+fn mark_functions(self: Vec[Func@compiler/check/checked], files: &Files@compiler/source, marks: &Marks) -> Vec[Func@compiler/check/checked] {
   let mut out: Vec[Func@compiler/check/checked] = empty_vec();
   for f in self.into_iter() {
     let mut updated = f;
     let owner = marks.written.owner_of(&updated.body.start_of());
-    updated.body = updated.body.with_marks_inside(marks);
+    updated.body = updated.body.with_marks_inside(files, marks);
     let done = match owner {
       None() => updated,
       Some(w) => if w.is_test { updated } else { updated.body = updated.body.with_mark(marks, &function_key(&w.name)); updated }

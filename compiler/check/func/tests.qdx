@@ -27,7 +27,7 @@ fn scan_all_ref(self: &Expr@compiler/check/checked, is_subject: fn(string, Vec[T
     KVar(name) => s.with_name(name.clone()),
     KCall(name, type_args, args) => args.fold_parts[Expr@compiler/check/checked](s.with_call(is_subject(name.clone(), type_args.clone()), name.clone()), |found, e| e.scan_all_ref(is_subject, found)),
     KFn(name, type_args, _, captures) => captures.fold_parts[Expr@compiler/check/checked](s.with_name(name.clone()).with_call(is_subject(name.clone(), type_args.clone()), name.clone()), |found, e| e.scan_all_ref(is_subject, found)),
-    KBuiltin(which, args) => args.fold_parts[Expr@compiler/check/checked](s.with_builtin(self.at.clone(), &which), |found, e| e.scan_all_ref(is_subject, found)),
+    KBuiltin(which, args) => args.fold_parts[Expr@compiler/check/checked](s.with_builtin(self.at, &which), |found, e| e.scan_all_ref(is_subject, found)),
     others => self.kind.fold_parts[Expr@compiler/check/checked](s, |found, e| e.scan_all_ref(is_subject, found))
   }
 }
@@ -50,24 +50,24 @@ fn subject_carriers(self: &Vec[Stmt@compiler/check/checked], is_subject: fn(stri
   })
 }
 
-fn not_a_claim(at: &Pos@compiler/source) -> never {
-  fail@compiler/report(at,
+fn not_a_claim(files: &Files@compiler/source, at: &Pos@compiler/source) -> never {
+  fail@compiler/report(files, at,
     "a claim is comparisons, calls, names and fields joined with 'and'. Move anything else into a let or a function")
 }
 
-fn claim_shape(self: &Expr@compiler/source, parts: i64) -> i64 {
+fn claim_shape(self: &Expr@compiler/source, files: &Files@compiler/source, parts: i64) -> i64 {
   match self.kind {
     EBinary(op, left, right) => match op {
       OpAnd() =>
         if parts == 1 {
-          fail@compiler/report(&self.at, "a claim's parts are joined by 'and' without parentheses. Remove the parentheses")
-        } else { left.claim_shape(parts - 1); right.claim_shape(1) },
-      OpOr() => fail@compiler/report(&self.at,
+          fail@compiler/report(files, &self.at, "a claim's parts are joined by 'and' without parentheses. Remove the parentheses")
+        } else { left.claim_shape(files, parts - 1); right.claim_shape(files, 1) },
+      OpOr() => fail@compiler/report(files, &self.at,
         "'or' cannot join the parts of a claim. Write one test for each case"),
       OpCompare(..) => 0,
       OpAdd() | OpSub() | OpMul() | OpDiv() | OpMod() | OpAppend(_)
         | OpBitAnd() | OpBitOr() | OpBitXor() | OpShiftLeft()
-        | OpShiftRight() | OpShiftRightZero() => not_a_claim(&self.at)
+        | OpShiftRight() | OpShiftRightZero() => not_a_claim(files, &self.at)
     },
     ENot(operand) => match operand.kind {
       ECall(..) | ECallExpr(..) | EVar(_) | EField(..) | ETupleIndex(..) => 0,
@@ -76,13 +76,13 @@ fn claim_shape(self: &Expr@compiler/source, parts: i64) -> i64 {
         | EUpdate(..) | EMatch(..) | EBlock(_) | ERegion(_)
         | EList(..) | ETuple(_)
         | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) =>
-        not_a_claim(&self.at)
+        not_a_claim(files, &self.at)
     },
     ECall(..) | ECallExpr(..) | EVar(_) | EField(..) | ETupleIndex(..) => 0,
     EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | EClosure(..) | ENeg(_)
       | EComplement(_) | EIf(..) | EMake(..) | EUpdate(..)
       | EMatch(..) | EBlock(_) | ERegion(_) | EList(..) | ETuple(_)
-      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => not_a_claim(&self.at)
+      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => not_a_claim(files, &self.at)
   }
 }
 
@@ -125,25 +125,25 @@ fn check_test_body(test_at: &Pos@compiler/source, func_name: &string, result_exp
   match t.stops {
     None() => {
       if body_type != TBool() and not body_type.is_never@compiler/check/context() {
-        fail@compiler/report(&result_expr.at, &("test '" ++ test_name
+        fail@compiler/report(&ctx.tables.files, &result_expr.at, &("test '" ++ test_name
           ++ "' must produce bool, or be declared with stops \"message\""))
       };
-      result_expr.claim_shape(t.parts.len())
+      result_expr.claim_shape(&ctx.tables.files, t.parts.len())
     },
     Some(message) => 0
   };
   let is_subject = ctx.finds_subject(t);
   let all = body.fold_parts[Expr@compiler/check/checked](no_scan(), |found, e| e.scan_all_ref(is_subject, found));
   match all.expect_at {
-    Some(at) => fail@compiler/report(&at,
+    Some(at) => fail@compiler/report(&ctx.tables.files, &at,
       "a test's claim is its value. Write the condition as the claim, not inside 'expect'"),
     None() => 0
   };
   if not all.calls_subject {
-    fail@compiler/report(test_at, &("test '" ++ test_name ++ "' does not call '" ++ subject_name
+    fail@compiler/report(&ctx.tables.files, test_at, &("test '" ++ test_name ++ "' does not call '" ++ subject_name
       ++ if t.owner == None() { "', the function it belongs to" } else { "' on a type that uses the body it follows" }))
   } else if not body.result.depends_on_subject(is_subject, &body.stmts.subject_carriers(is_subject)) {
-    fail@compiler/report(&result_expr.at, &("the claim of test '" ++ test_name
+    fail@compiler/report(&ctx.tables.files, &result_expr.at, &("the claim of test '" ++ test_name
       ++ "' does not use the result of '" ++ subject_name ++ "'"))
   } else { 0 }
 }

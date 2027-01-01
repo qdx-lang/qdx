@@ -1,10 +1,10 @@
-fn param_env(self: &Func@compiler/source, params: &[Param@compiler/source], env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context]) -> OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context] {
+fn param_env(self: &Func@compiler/source, files: &Files@compiler/source, params: &[Param@compiler/source], env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context]) -> OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context] {
   match params {
     [] => env,
-    [head, ..tail] => match env.value_of(&not_ignored_name@compiler/check/context(&self.at, head.name.clone())) {
-      Some(_) => fail@compiler/report(&self.at, &("parameter '" ++ head.name ++ "' of '" ++ self.name.unlabell@compiler/source()
+    [head, ..tail] => match env.value_of(&not_ignored_name@compiler/check/context(files, &self.at, head.name.clone())) {
+      Some(_) => fail@compiler/report(files, &self.at, &("parameter '" ++ head.name ++ "' of '" ++ self.name.unlabell@compiler/source()
         ++ "' is declared more than once")),
-      None() => self.param_env(tail, env.with_entry(head.name.clone(), head.type.clone().to_itype@compiler/check/func/infer()))
+      None() => self.param_env(files, tail, env.with_entry(head.name.clone(), head.type.clone().to_itype@compiler/check/func/infer()))
     }
   }
 }
@@ -12,10 +12,10 @@ fn param_env(self: &Func@compiler/source, params: &[Param@compiler/source], env:
 fn lift_closures(self: Vec[ClosureFound@compiler/check/context], tables: &ProgramTables@compiler/check/context, solved: &Solver@compiler/check/context, type_params: &[string])
   -> Vec[Generic@compiler/check/context] {
   self.into_iter().map(|item| {
-    let ret = solved.concrete_ty(item.ret);
+    let ret = solved.concrete_ty(&tables.files, item.ret);
     Generic@compiler/check/context(type_params: item.type_params,
-      value: Func(modes: item.modes, name: item.name, params: item.params, param_types: solved.all_concrete_ty(&item.param_types),
-        ret: ret.clone(), bindings: empty_map(), assigned_types: solved.assign_types(),
+      value: Func(modes: item.modes, name: item.name, params: item.params, param_types: solved.all_concrete_ty(&tables.files, &item.param_types),
+        ret: ret.clone(), bindings: empty_map(), assigned_types: solved.assign_types(&tables.files),
         body: Block@compiler/check/checked(stmts: empty_vec(), result: solved.finalize_expr@compiler/check/func/finalize(tables, item.body)), is_const: false),
       result: ret, captures: item.captures, holds: item.holds)
   }).collect()
@@ -39,21 +39,21 @@ pub fn check_func(self: Context@compiler/check/context, f: Func@compiler/source)
     let f_ret = f.ret.clone();
     let f_type_params = f.type_params.clone();
     let f_constraints = f.constraints.clone();
-    let f_at = f.at.clone();
+    let f_at = f.at;
     let f_test = f.test.clone();
     let f_is_const = f.is_const;
-    let result_at = f.body.result.at.clone();
+    let result_at = f.body.result.at;
     let test_result = match &f_test {
       None() => None(),
       Some(_) => Some(value: f.body.result.clone())
     };
-    let env = f.param_env(&f.params, empty_ordered_map@std/collections/ordered_map());
+    let env = f.param_env(&self.tables.files, &f.params, empty_ordered_map@std/collections/ordered_map());
     let solver = self.new_solver();
     let inside_ctx = self.clone().inside_function(&f);
     let body = inside_ctx.type_block_of@compiler/check/func/infer(env, f.body, expected, solver);
     let body_type = body.type.clone();
     let pre_solve = match &f_test {
-      None() => body.state.unify_assign@compiler/check/func/unify(result_at,
+      None() => body.state.unify_assign@compiler/check/func/unify(&self.tables.files, result_at,
         &("result of '" ++ f_name.unlabell@compiler/source() ++ "'"), f_ret.clone().to_itype@compiler/check/func/infer(), body.type),
       Some(_) => body.state
     };
@@ -61,9 +61,9 @@ pub fn check_func(self: Context@compiler/check/context, f: Func@compiler/source)
     if not solved.errors.is_empty() {
       CheckedBatch(funcs: empty_vec(), errors: solved.errors)
     } else {
-      solved.check_type_scopes@compiler/check/func/infer();
+      solved.check_type_scopes@compiler/check/func/infer(&self.tables.files);
       let finalized = solved.finalize_block@compiler/check/func/finalize(self.tables, body.value);
-      let res_type = solved.concrete_ty(body_type);
+      let res_type = solved.concrete_ty(&self.tables.files, body_type);
       match &f_test {
         None() => 0,
         Some(t) => check_test_body(&f_at, &f_name, &test_result.unwrap(), &self, &t, &finalized, &res_type)
@@ -73,11 +73,11 @@ pub fn check_func(self: Context@compiler/check/context, f: Func@compiler/source)
       let closures = found_closures.lift_closures(self.tables, &solved, &f_type_params);
       if f_is_const { self.check_const_body(&f_name, &finalized, &closures.map(|c| c.value.clone())) };
       let whole = Func@compiler/check/checked(modes: f_modes, name: f_name, params: f_param_names,
-        param_types: f_param_types, ret: f_ret, bindings: empty_map(), assigned_types: solved.assign_types(), body: finalized, is_const: f_is_const);
+        param_types: f_param_types, ret: f_ret, bindings: empty_map(), assigned_types: solved.assign_types(&self.tables.files), body: finalized, is_const: f_is_const);
       let named = whole.clone().with_names_numbered@compiler/check/naming(closures.map(|c| c.value.clone()));
       let named_index = named.funcs_index@compiler/check/hash();
       let made = [Generic@compiler/check/context(type_params: f_type_params, value: whole, result: res_type, captures: false, holds: None())].to_vec() ++ closures;
-      let home = f_at.file.module_of@compiler/source();
+      let home = self.tables.files.module_at(&f_at);
       let typed = { let asked = self.with_asked(f_constraints); let mut updated = self; updated.constraints = asked; updated };
       let moves = made.fold(empty_vec(), |found, g| found ++ typed.clone().check_moves@compiler/check/moves(&home,
         match named_index.value_of(&g.value.name) {
@@ -111,7 +111,7 @@ fn inside_function['a](self: Context@compiler/check/context['a], f: &Func@compil
   let asked = self.with_asked(f.constraints.clone());
   let mut updated = self;
   updated.constraints = asked;
-  updated.module = f.at.file.module_of@compiler/source();
+  updated.module = updated.tables.files.module_at(&f.at);
   updated.returning = Some(value: f.ret.clone());
   updated.owner = OwnerFunc@compiler/check/context(name: f.name.clone(), type_params: f.type_params.clone(), consts: f.params.const_names@compiler/source(), is_impl: is_impl);
   updated.mut_locals = f.params.mut_param_names@compiler/source().mutable_locals@compiler/check/context();

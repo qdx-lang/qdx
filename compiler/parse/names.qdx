@@ -1,18 +1,25 @@
-#[derive(Clone)]
-record TypeNames {
+record TypeNames['a] {
+  files: &'a Files@compiler/source,
   params: Vec[string], lends: bool, module: string, program_module: string, os: string
 }
 
-fn no_type_names() -> TypeNames {
-  TypeNames(params: empty_vec(), lends: false, module: ".", program_module: ".", os: linux_os@compiler/source)
+impl['a] Clone for TypeNames['a] {
+  const fn clone(self: &TypeNames['a]) -> TypeNames['a] {
+    TypeNames(files: self.files, params: self.params.clone(), lends: self.lends, module: self.module.clone(),
+      program_module: self.program_module.clone(), os: self.os.clone())
+  }
 }
 
-fn with_type_params(self: &TypeNames, params: Vec[string]) -> TypeNames {
+fn no_type_names['a](files: &'a Files@compiler/source) -> TypeNames['a] {
+  TypeNames(files: files, params: empty_vec(), lends: false, module: ".", program_module: ".", os: linux_os@compiler/source)
+}
+
+fn with_type_params['a](self: &TypeNames['a], params: Vec[string]) -> TypeNames['a] {
   let mut updated = self.clone(); updated.params = params; updated
 }
 
-fn in_module_of(self: &TypeNames, tokens: &[Token@compiler/lex]) -> TypeNames {
-  let mut updated = self.clone(); updated.module = tokens.first().at.file.module_of@compiler/source(); updated
+fn in_module_of['a](self: &TypeNames['a], tokens: &[Token@compiler/lex]) -> TypeNames['a] {
+  let mut updated = self.clone(); updated.module = updated.files.module_at(&tokens.first().at); updated
 }
 
 fn identity_here(self: &TypeNames, name: string, public: bool) -> string {
@@ -26,7 +33,7 @@ record GotTypeParams {
 fn parse_type_params(self: &TypeNames, tokens: &[Token@compiler/lex]) -> GotTypeParams {
   if not tokens.is_sym("[") { GotTypeParams(lifetimes: empty_vec(), values: empty_vec(), explicit_count: 0, constraints: empty_vec(), rest: tokens) }
   else {
-    let lifetimes = tokens.after().declared_lifetimes(empty_vec());
+    let lifetimes = tokens.after().declared_lifetimes(self.files, empty_vec());
     let names = lifetimes.rest;
     let mut got = if not lifetimes.value.is_empty() and names.is_sym("]") { GotTypeParams(lifetimes: empty_vec(), values: empty_vec(), explicit_count: 0, constraints: empty_vec(), rest: names.after()) }
       else { self.with_type_params(self.params.clone() ++ lifetimes.value.clone() ++ names.bracket_names(0, true)).type_params_loop(names) };
@@ -58,18 +65,18 @@ fn type_params_loop(self: &TypeNames, tokens: &[Token@compiler/lex]) -> GotTypeP
   let is_explicit = tokens.is_word("explicit");
   let after_kw = if is_explicit { tokens.after() } else { tokens };
   let is_trait = after_kw.starts_trait_param();
-  let written = (if is_trait { after_kw.after() } else { after_kw }).expect_capital("a type parameter");
+  let written = (if is_trait { after_kw.after() } else { after_kw }).expect_capital(self.files, "a type parameter");
   let written_name = written.value.clone();
   if is_trait and written.rest.is_sym(":") {
-    fail@compiler/report(&written.rest.first().at, &("'" ++ written_name ++ "' stands for traits, so it takes none itself"))
+    fail@compiler/report(self.files, &written.rest.first().at, &("'" ++ written_name ++ "' stands for traits, so it takes none itself"))
   };
   let name = if is_trait { Parsed(value: written.value.as_trait_param@compiler/source(), rest: written.rest) } else { written };
   let traits: Parsed[Vec[TypeConstraint@compiler/source]] = if name.rest.is_sym(":") { self.param_constraints(&name.value, name.rest.after()) }
     else { Parsed(value: empty_vec(), rest: name.rest) };
   let more = if traits.rest.is_sym(",") { self.type_params_loop(traits.rest.after()) }
-    else { GotTypeParams(lifetimes: empty_vec(), values: empty_vec(), explicit_count: 0, constraints: empty_vec(), rest: traits.rest.expect_sym("]")) };
+    else { GotTypeParams(lifetimes: empty_vec(), values: empty_vec(), explicit_count: 0, constraints: empty_vec(), rest: traits.rest.expect_sym(self.files, "]")) };
   if not is_explicit and more.explicit_count > 0 {
-    fail@compiler/report(&tokens.first().at, &("'" ++ written_name ++ "' stands before a type parameter marked 'explicit', and those come first"))
+    fail@compiler/report(self.files, &tokens.first().at, &("'" ++ written_name ++ "' stands before a type parameter marked 'explicit', and those come first"))
   };
   GotTypeParams(lifetimes: empty_vec(), values: [name.value].to_vec() ++ more.values,
     explicit_count: if is_explicit { more.explicit_count + 1 } else { 0 },
@@ -79,7 +86,7 @@ fn type_params_loop(self: &TypeNames, tokens: &[Token@compiler/lex]) -> GotTypeP
 fn param_constraints(self: &TypeNames, param: &string, tokens: &[Token@compiler/lex]) -> Parsed[Vec[TypeConstraint@compiler/source]] {
   let own = self.join_traits(tokens);
   if own.value.filter(|r| r.name.is_set_name@compiler/source()).len() > 1 {
-    fail@compiler/report(&tokens.first().at, &("'" ++ param ++ "' can have only one trait parameter, with other traits joined by '+'"))
+    fail@compiler/report(self.files, &tokens.first().at, &("'" ++ param ++ "' can have only one trait parameter, with other traits joined by '+'"))
   };
   Parsed(value: own.value.constraints_on@compiler/source(param), rest: own.rest)
 }
@@ -92,17 +99,17 @@ fn parse_function_need(self: &TypeNames, tokens: &[Token@compiler/lex]) -> Parse
   let at = tokens.first().at;
   let one = self.parse_type(tokens);
   if one.value.is_poly_fn() {
-    fail@compiler/report(&at, "a function that takes types of its own cannot be a constraint, so write it as the type of the parameter")
+    fail@compiler/report(self.files, &at, "a function that takes types of its own cannot be a constraint, so write it as the type of the parameter")
   };
   if one.rest.is_sym("+") {
-    fail@compiler/report(&one.rest.first().at, "a type parameter that stands for a function has no other constraint")
+    fail@compiler/report(self.files, &one.rest.first().at, "a type parameter that stands for a function has no other constraint")
   };
   Parsed(value: [TraitRef@compiler/source(name: function_need@compiler/source, args: [one.value].to_vec())].to_vec(), rest: one.rest)
 }
 
 fn join_named_traits(self: &TypeNames, tokens: &[Token@compiler/lex]) -> Parsed[Vec[TraitRef@compiler/source]] {
   let at = tokens.first().at;
-  let one = tokens.expect_reference();
+  let one = tokens.expect_reference(self.files);
   let mut lending = self.clone();
   lending.lends = true;
   let args = lending.parse_type_args(one.rest);
@@ -115,27 +122,27 @@ fn join_named_traits(self: &TypeNames, tokens: &[Token@compiler/lex]) -> Parsed[
   } else { Parsed(value: [packed].to_vec(), rest: args.rest) }
 }
 
-fn refuse_function_needs(self: &GotTypeParams, at: &Pos@compiler/source, what: &string) -> () {
+fn refuse_function_needs(self: &GotTypeParams, files: &Files@compiler/source, at: &Pos@compiler/source, what: &string) -> () {
   if self.constraints.any(|c| c.trait.is_function_need@compiler/source()) {
-    fail@compiler/report(at, &(what ++ " cannot have a type parameter that stands for a function, so declare it on the function around it"))
+    fail@compiler/report(files, at, &(what ++ " cannot have a type parameter that stands for a function, so declare it on the function around it"))
   };
 }
 
-fn refuse_trait_params(self: &GotTypeParams, at: &Pos@compiler/source, what: &string) -> () {
+fn refuse_trait_params(self: &GotTypeParams, files: &Files@compiler/source, at: &Pos@compiler/source, what: &string) -> () {
   if self.values.any(|name| name.is_trait_param@compiler/source()) {
-    fail@compiler/report(at, &(what ++ " cannot declare a trait parameter of its own, so declare it on the function around it"))
+    fail@compiler/report(files, at, &(what ++ " cannot declare a trait parameter of its own, so declare it on the function around it"))
   };
 }
 
-fn only_functions_constrain_types(at: &Pos@compiler/source, name: &string, params: &GotTypeParams) -> i64 {
+fn only_functions_constrain_types(files: &Files@compiler/source, at: &Pos@compiler/source, name: &string, params: &GotTypeParams) -> i64 {
   if params.constraints.len() > 0 {
-    fail@compiler/report(at, &("'" ++ name ++ "' cannot put a constraint on a type parameter. Only a function can"))
+    fail@compiler/report(files, at, &("'" ++ name ++ "' cannot put a constraint on a type parameter. Only a function can"))
   } else if params.explicit_count > 0 {
-    fail@compiler/report(at, &("'" ++ name ++ "' cannot mark a type parameter 'explicit'. Only a function can"))
+    fail@compiler/report(files, at, &("'" ++ name ++ "' cannot mark a type parameter 'explicit'. Only a function can"))
   } else { 0 }
 }
 
-fn only_functions_constrain(at: &Pos@compiler/source, name: &string, params: &GotTypeParams) -> i64 {
-  params.refuse_lifetimes(at, &("'" ++ name ++ "'"));
-  only_functions_constrain_types(at, name, params)
+fn only_functions_constrain(files: &Files@compiler/source, at: &Pos@compiler/source, name: &string, params: &GotTypeParams) -> i64 {
+  params.refuse_lifetimes(files, at, &("'" ++ name ++ "'"));
+  only_functions_constrain_types(files, at, name, params)
 }

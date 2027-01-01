@@ -1,20 +1,20 @@
 pub record Constants { types: Map[string, Ty@compiler/source], statics: Map[string, string], funcs: Vec[Func@compiler/source] }
 
-fn literal_note(self: &NoteDecl@compiler/source, value: &Expr@compiler/source) -> NoteKind@compiler/source {
+fn literal_note(self: &NoteDecl@compiler/source, files: &Files@compiler/source, value: &Expr@compiler/source) -> NoteKind@compiler/source {
   match &value.kind {
-    EBytes(text) => NkText(value: check_text@compiler/report(&self.at, text.clone())),
+    EBytes(text) => NkText(value: check_text@compiler/report(files, &self.at, text.clone())),
     EBool(holds) => NkBool(value: holds),
     EInt(..) | EFloat(..) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..) | ECall(..)
       | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..)
       | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) =>
-      NkConstant(name: self.note_constant@compiler/check/context())
+      NkConstant(name: self.note_constant@compiler/check/context(files))
   }
 }
 
-fn name_notes(self: NoteDecl@compiler/source) -> NoteDecl@compiler/source {
+fn name_notes(self: NoteDecl@compiler/source, files: &Files@compiler/source) -> NoteDecl@compiler/source {
   let mut named = self;
   let next_kind = match &named.kind {
-    NkExpr(value) => Some(value: named.literal_note(&value)),
+    NkExpr(value) => Some(value: named.literal_note(files, &value)),
     NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => None()
   };
   match next_kind {
@@ -23,10 +23,10 @@ fn name_notes(self: NoteDecl@compiler/source) -> NoteDecl@compiler/source {
   }
 }
 
-fn note_constants(self: &NoteDecl@compiler/source, found: Vec[ConstDecl@compiler/source]) -> Vec[ConstDecl@compiler/source] {
+fn note_constants(self: &NoteDecl@compiler/source, files: &Files@compiler/source, found: Vec[ConstDecl@compiler/source]) -> Vec[ConstDecl@compiler/source] {
   match &self.kind {
-    NkExpr(value) => match self.literal_note(&value) {
-      NkConstant(name) => found.push(ConstDecl@compiler/source(at: self.at.clone(), name: name, type: None(), value: value.clone(), is_static: false, is_kept: false)),
+    NkExpr(value) => match self.literal_note(files, &value) {
+      NkConstant(name) => found.push(ConstDecl@compiler/source(at: self.at, name: name, type: None(), value: value.clone(), is_static: false, is_kept: false)),
       NkFlag() | NkExpr(_) | NkText(_) | NkInt(_) | NkBool(_) => found
     },
     NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => found
@@ -34,19 +34,22 @@ fn note_constants(self: &NoteDecl@compiler/source, found: Vec[ConstDecl@compiler
 }
 
 pub fn notes_as_constants(self: Program@compiler/source) -> Program@compiler/source {
-  let from_main = self.main_notes.fold(empty_vec(), |found, n| n.note_constants(found));
-  let from_records = self.records.fold_parts[NoteDecl@compiler/source](from_main, |found, n| n.note_constants(found));
-  let extra = self.unions.fold_parts[NoteDecl@compiler/source](from_records, |found, n| n.note_constants(found));
+  let from_main = self.main_notes.fold(empty_vec(), |found, n| n.note_constants(&self.files, found));
+  let from_records = self.records.fold_parts[NoteDecl@compiler/source](from_main, |found, n| n.note_constants(&self.files, found));
+  let extra = self.unions.fold_parts[NoteDecl@compiler/source](from_records, |found, n| n.note_constants(&self.files, found));
   let mut named = self;
-  named.records = named.records.map_parts[NoteDecl@compiler/source](|n| n.name_notes());
-  named.unions = named.unions.map_parts[NoteDecl@compiler/source](|n| n.name_notes());
-  named.main_notes = named.main_notes.map_parts[NoteDecl@compiler/source](|n| n.name_notes());
+  let files = named.files;
+  named.files = no_files@compiler/source();
+  named.records = named.records.map_parts[NoteDecl@compiler/source](|n| n.name_notes(&files));
+  named.unions = named.unions.map_parts[NoteDecl@compiler/source](|n| n.name_notes(&files));
+  named.main_notes = named.main_notes.map_parts[NoteDecl@compiler/source](|n| n.name_notes(&files));
   named.consts = named.consts ++ extra;
+  named.files = files;
   named
 }
 test notes_as_constants_makes_a_constant_of_each_note_that_is_worked_out {
   let src = "#[flag, help = \"text\", size = 1 + 2]\nrecord Box { x: i64 }\nfn main() -> i64 { 0 }\n";
-  let parsed = [tokenize@compiler/lex("a.qdx", &src)].to_vec().parse_module@compiler/parse(".", linux_os@compiler/source).notes_as_constants();
+  let parsed = parse_texts@compiler/parse(&["a.qdx"].to_vec(), &[src].to_vec(), ".").notes_as_constants();
   let kinds = parsed.records.fold(empty_vec(), |seen, r| seen ++ r.notes.map(|n| n.kind.clone()));
   let made: Vec[NoteKind@compiler/source] = [NkFlag@compiler/source(), NkText@compiler/source(value: "text"), NkConstant(name: "#note size#a.qdx:1:24")].to_vec();
   kinds == made and parsed.consts.map(|c| c.name.clone()) == ["#note size#a.qdx:1:24"].to_vec()
@@ -56,7 +59,7 @@ fn inside_note['a](self: Context@compiler/check/context['a], c: &ConstDecl@compi
   let mut stage = program_stage@compiler/check/context();
   stage.in_compiler = not c.value.has_own_put@compiler/check/func();
   let mut inside = self;
-  inside.module = c.at.file.module_of@compiler/source();
+  inside.module = inside.tables.files.module_at(&c.at);
   inside.owner = OwnerFunc@compiler/check/context(name: c.name.clone(), type_params: empty_vec(), consts: empty_vec(), is_impl: false);
   inside.stage = stage;
   inside
@@ -68,7 +71,7 @@ fn find_note_type(self: &Context@compiler/check/context, c: &ConstDecl@compiler/
     solver);
   let solved = typed.state.solve_all@compiler/check/func(self.tables);
   if not solved.errors.is_empty() { fail_all@compiler/report(&solved.errors) };
-  solved.concrete_ty(typed.type)
+  solved.concrete_ty(&self.tables.files, typed.type)
 }
 
 pub fn written_types(self: &[ConstDecl@compiler/source]) -> Map[string, Ty@compiler/source] {
@@ -78,12 +81,12 @@ pub fn written_types(self: &[ConstDecl@compiler/source]) -> Map[string, Ty@compi
   })
 }
 
-fn note_case(self: &ConstDecl@compiler/source, type: &Ty@compiler/source) -> string {
+fn note_case(self: &ConstDecl@compiler/source, files: &Files@compiler/source, type: &Ty@compiler/source) -> string {
   if type == &TString@compiler/source() { note_text_name@compiler/source }
   else if type == &t_i64@compiler/source() { note_int_name@compiler/source }
   else if type == &TBool@compiler/source() { note_bool_name@compiler/source }
   else {
-    fail@compiler/report(&self.at, &(self.name.shown_constant@compiler/check/context(&empty_map()) ++ " has the type '" ++ type.type_name()
+    fail@compiler/report(files, &self.at, &(self.name.shown_constant@compiler/check/context(&empty_map()) ++ " has the type '" ++ type.type_name()
       ++ "', but a note holds a string, an i64 or a bool"))
   }
 }
@@ -91,11 +94,11 @@ fn note_case(self: &ConstDecl@compiler/source, type: &Ty@compiler/source) -> str
 record TypedValue { type: Ty@compiler/source, value: Expr@compiler/source }
 
 fn as_note_value(self: &Context@compiler/check/context, c: &ConstDecl@compiler/source, type: Ty@compiler/source) -> TypedValue {
-  let made = self.resolve_core_name(&c.at.file.module_of@compiler/source(), c.note_case(&type));
+  let made = self.resolve_core_name(&self.tables.files.module_at(&c.at), c.note_case(&self.tables.files, &type));
   match self.find_declaration(&made) {
     Some(declared) => match declared {
       DCase(owner, _, _) => {
-        let at = c.value.at.clone();
+        let at = c.value.at;
         let init = Init@compiler/source(name: "value", value: c.value.clone());
         let value = Expr@compiler/source(at: at, kind: box(EMake@compiler/source(name: made, type_args: empty_vec(), inits: [init].to_vec())));
         TypedValue(type: TUnion@compiler/source(name: owner.name.clone(), args: empty_vec()), value: value)
@@ -118,14 +121,14 @@ fn typed_value(self: &Context@compiler/check/context, c: &ConstDecl@compiler/sou
 }
 
 fn as_function(self: &ConstDecl@compiler/source, held: TypedValue) -> Func@compiler/source {
-  Func(at: self.at.clone(), name: self.name.clone(), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(), params: empty_vec(), ret: held.type, lent: empty_vec(), ambients: empty_vec(),
+  Func(at: self.at, name: self.name.clone(), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(), params: empty_vec(), ret: held.type, lent: empty_vec(), ambients: empty_vec(),
     body: Block@compiler/source(stmts: empty_vec(), result: held.value), test: None(), impl_of: None(), is_const: true)
 }
 
 fn as_place(self: &ConstDecl@compiler/source, type: Ty@compiler/source) -> Func@compiler/source {
-  let at = self.value.at.clone();
+  let at = self.value.at;
   let place_name = self.static_function();
-  let read = Expr@compiler/source(at: at.clone(), kind: box(EVar@compiler/source(name: self.name.clone())));
+  let read = Expr@compiler/source(at: at, kind: box(EVar@compiler/source(name: self.name.clone())));
   let whole = TypedValue(type: TTuple@compiler/source(items: [type].to_vec()), value: Expr@compiler/source(at: at, kind: box(ETuple@compiler/source(items: [read].to_vec()))));
   let mut place = self.as_function(whole);
   place.name = place_name;

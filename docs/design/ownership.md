@@ -312,7 +312,7 @@ A record holds its fields inline, so its size is the sum of theirs. The table co
 - **`Copies` and `Running` have one `Box` each,** around the part that never changes once it is made (`LastRound` and `Finishing`). `Copies` goes from 677 words to 343, and to 144 once a map is one word. `Running` goes from 218 to 136, and to 127.
 - **A `Vec` in state that is shared is copied whole by a `push`.** A `List` is not, so `Copies` keeps one, `fresh`, until it is changed through `&mut`. The `Vec` cost 7.5 MB there.
 - **State of the checker** (`Context`, `Running` and `Copies`) is passed and returned whole and is hundreds of words, so it has to be changed through `&mut`.
-- **`Pos`** is copied more than any other small type, because it holds the name of its file as text. With a number for the file it is a copied value of 3 words or fewer.
+- **`Pos`** is copied more than any other small type, because it holds the name of its file as text. Since 1 January 2027 it is one copied word with a number for the file (`inline-records.md`).
 
 ## Order of work
 

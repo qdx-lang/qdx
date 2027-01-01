@@ -75,14 +75,14 @@ fn add_specs_from(site: i64, pos_text: &string, descs: &[string], variant: i64,
   }
 }
 
-fn with_site_descs(self: CollectedMutants, at: &Pos@compiler/source, descs: &[string]) -> CollectedMutants {
-  if at.line == 0 { self }
+fn with_site_descs(self: CollectedMutants, files: &Files@compiler/source, at: &Pos@compiler/source, descs: &[string]) -> CollectedMutants {
+  if at.line() == 0 { self }
   else {
     match descs {
       [] => self,
       [_, ..] => CollectedMutants(
         next_site: self.next_site + 1,
-        items: add_specs_from(self.next_site, &position_text@compiler/report(at), descs, 0, self.items))
+        items: add_specs_from(self.next_site, &position_text@compiler/report(files, at), descs, 0, self.items))
     }
   }
 }
@@ -201,19 +201,19 @@ fn nonzero_from_false(cond: &Expr@compiler/check/checked, nonzero: Vec[string]) 
   }
 }
 
-fn with_compare_site(self: CollectedMutants, at: &Pos@compiler/source, op: CompareOp@compiler/check/checked,
+fn with_compare_site(self: CollectedMutants, files: &Files@compiler/source, at: &Pos@compiler/source, op: CompareOp@compiler/check/checked,
   skip_boundary: bool) -> CollectedMutants {
-  if at.line == 0 { self }
+  if at.line() == 0 { self }
   else {
     let descs = compare_mutant_descs(op);
     if not skip_boundary {
-      self.with_site_descs(at, &descs)
+      self.with_site_descs(files, at, &descs)
     } else {
       match &descs {
         [] => self,
         [_, ..rest] => CollectedMutants(
           next_site: self.next_site + 1,
-          items: add_specs_from(self.next_site, &position_text@compiler/report(at), rest, 1, self.items))
+          items: add_specs_from(self.next_site, &position_text@compiler/report(files, at), rest, 1, self.items))
       }
     }
   }
@@ -227,8 +227,8 @@ fn is_ordering_op(op: CompareOp@compiler/check/checked) -> bool {
 }
 
 trait MutantSites {
-  fn collect_in(&self, nonzero: &Vec[string], acc: CollectedMutants) -> CollectedMutants {
-    $(fold_fields[Expr@compiler/check/checked](code { self }, code { acc }, fn[F: MutantSites]|found, part| code { $part.collect_in(nonzero, $found) }))
+  fn collect_in(&self, files: &Files@compiler/source, nonzero: &Vec[string], acc: CollectedMutants) -> CollectedMutants {
+    $(fold_fields[Expr@compiler/check/checked](code { self }, code { acc }, fn[F: MutantSites]|found, part| code { $part.collect_in(files, nonzero, $found) }))
   }
 }
 
@@ -247,25 +247,25 @@ impl MutantSites for TryShape@compiler/check/checked {}
 impl[T: MutantSites] MutantSites for Vec[T] {}
 
 impl MutantSites for Expr@compiler/check/checked {
-  fn collect_in(self: &Expr@compiler/check/checked, nonzero: &Vec[string], acc: CollectedMutants) -> CollectedMutants {
+  fn collect_in(self: &Expr@compiler/check/checked, files: &Files@compiler/source, nonzero: &Vec[string], acc: CollectedMutants) -> CollectedMutants {
     match self.kind {
-      KBool(value) => acc.with_site_descs(&self.at, &[if value { "'true' -> 'false'" } else { "'false' -> 'true'" }].to_vec()),
-      KNeg(_, operand) => operand.collect_in(nonzero, acc.with_site_descs(&self.at, &["'-x' -> 'x'"].to_vec())),
-      KNot(operand) => operand.collect_in(nonzero, acc.with_site_descs(&self.at, &["'not x' -> 'x'"].to_vec())),
+      KBool(value) => acc.with_site_descs(files, &self.at, &[if value { "'true' -> 'false'" } else { "'false' -> 'true'" }].to_vec()),
+      KNeg(_, operand) => operand.collect_in(files, nonzero, acc.with_site_descs(files, &self.at, &["'-x' -> 'x'"].to_vec())),
+      KNot(operand) => operand.collect_in(files, nonzero, acc.with_site_descs(files, &self.at, &["'not x' -> 'x'"].to_vec())),
       KBinary(op, _, left, right) => {
         let here = match binary_mutant_desc(op) {
           None() => acc,
-          Some(d) => acc.with_site_descs(&self.at, &[d].to_vec())
+          Some(d) => acc.with_site_descs(files, &self.at, &[d].to_vec())
         };
-        let after_left = left.collect_in(nonzero, here);
+        let after_left = left.collect_in(files, nonzero, here);
         match op {
           ArithAnd() => {
             let right_nz = nonzero_from_true(&left, nonzero.clone());
-            right.collect_in(&right_nz, after_left)
+            right.collect_in(files, &right_nz, after_left)
           },
           ArithAdd() | ArithSub() | ArithMul() | ArithDiv() | ArithMod() | ArithAppend()
             | ArithOr() | ArithBitAnd() | ArithBitOr() | ArithBitXor()
-            | ArithShiftLeft() | ArithShiftRight() | ArithShiftRightZero() => right.collect_in(nonzero, after_left)
+            | ArithShiftLeft() | ArithShiftRight() | ArithShiftRightZero() => right.collect_in(files, nonzero, after_left)
         }
       },
       KCompare(op, _, left, right) => {
@@ -273,18 +273,18 @@ impl MutantSites for Expr@compiler/check/checked {
           None() => false,
           Some(name) => nonzero.contains(&name)
         };
-        let here = acc.with_compare_site(&self.at, op, skip_boundary);
-        right.collect_in(nonzero, left.collect_in(nonzero, here))
+        let here = acc.with_compare_site(files, &self.at, op, skip_boundary);
+        right.collect_in(files, nonzero, left.collect_in(files, nonzero, here))
       },
       KIf(cond, then_block, else_block, _) => {
-        let here = acc.with_site_descs(&self.at, &["'if' -> always then", "'if' -> always else"].to_vec());
+        let here = acc.with_site_descs(files, &self.at, &["'if' -> always then", "'if' -> always else"].to_vec());
         let then_nz = nonzero_from_true(&cond, nonzero.clone());
         let else_nz = nonzero_from_false(&cond, nonzero.clone());
-        else_block.collect_in(&else_nz, then_block.collect_in(&then_nz, cond.collect_in(nonzero, here)))
+        else_block.collect_in(files, &else_nz, then_block.collect_in(files, &then_nz, cond.collect_in(files, nonzero, here)))
       },
-      KBuiltin(which, args) => if which.reserves_room() { acc } else { args.collect_in(nonzero, acc) },
+      KBuiltin(which, args) => if which.reserves_room() { acc } else { args.collect_in(files, nonzero, acc) },
       KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) | KLoop(..) | KLeave(_) => acc,
-      others => self.kind.collect_in(nonzero, acc)
+      others => self.kind.collect_in(files, nonzero, acc)
     }
   }
 }
@@ -305,22 +305,22 @@ fn reserves_room(self: &MachineOp@compiler/check/builtins) -> bool {
 }
 
 impl MutantSites for Block@compiler/check/checked {
-  fn collect_in(self: &Block@compiler/check/checked, nonzero: &Vec[string], acc: CollectedMutants) -> CollectedMutants {
+  fn collect_in(self: &Block@compiler/check/checked, files: &Files@compiler/source, nonzero: &Vec[string], acc: CollectedMutants) -> CollectedMutants {
     let mut known = nonzero.clone();
     let mut all = acc;
     for s in &self.stmts {
       match s {
         SBind(name, value) => {
-          all = value.collect_in(&known, all);
+          all = value.collect_in(files, &known, all);
           known = nonzero_from_divisors(&value, known).filter(|n| n != name);
         },
         SRun(value) => {
-          all = value.collect_in(&known, all);
+          all = value.collect_in(files, &known, all);
           known = nonzero_from_divisors(&value, known);
         }
       }
     }
-    self.result.collect_in(&known, all)
+    self.result.collect_in(files, &known, all)
   }
 }
 
@@ -355,7 +355,7 @@ fn apply_kind(self: ExprKind@compiler/check/checked, at: Pos@compiler/source, cu
 
 impl MutantApplied for Expr@compiler/check/checked {
   fn apply(self: Expr@compiler/check/checked, cur: i64, target: i64, variant: i64) -> Part[Expr@compiler/check/checked, i64] {
-    let here = self.at.line != 0;
+    let here = self.at.line() != 0;
     let next = if here { cur + 1 } else { cur };
     let chosen = here and cur == target;
     let at = self.at;
@@ -617,7 +617,7 @@ fn eval_mutants_for_subjects(checked: &Program@compiler/check/checked, base_hash
     let next = checked.funcs.parts_of(row).fold(so_far, |tally, names| match checked.funcs.find_target_func(names) {
       None() => tally,
       Some(idx) => {
-        let specs = checked.funcs.at(idx).body.collect_in(&empty_vec(), CollectedMutants(next_site: 0, items: [])).items.reverse();
+        let specs = checked.funcs.at(idx).body.collect_in(&checked.files, &empty_vec(), CollectedMutants(next_site: 0, items: [])).items.reverse();
         eval_mutants(checked, base_hashes, base_finished, all_test_fns, &subject_keep, &base_tce_hash,
           names, &tests, &specs, base, rcache, mcache, no_cache, tally)
       }
