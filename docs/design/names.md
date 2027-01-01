@@ -2,6 +2,8 @@
 
 Status: proposal, 13 December 2026, split out of the work on maps. Its first step is scheduled in `roadmap.md`. On 27 December 2026 ordered maps with text as keys and comparing that text took 27% of the time the compiler needs to build itself, which is the most this could save there. Since 25 December 2026 every local name has a number at its end, as in `total%n4`, so that no two are the same, but it is still text.
 
+Decided on 2 January 2027 in `packages.md`, for the packages of the compiler. The whole program has one table of names that only `parse` adds to, and a local variable is a number in its function without a name. That answers the first two points under "What makes it large", and the first step below agrees with it.
+
 ## Idea
 
 The compiler keeps the names of variables, functions and types as `bytes`, and nearly every hot table is keyed by them, so each lookup hashes or compares text. Giving each name a number once, and using the number from then on, would make those keys one word. Comparing two names would be one instruction, and tables inside one function could become a `Vec` indexed by the number.

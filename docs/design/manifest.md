@@ -1,6 +1,6 @@
 # Project Manifest, Module Roots and Reproducible Builds
 
-Status: step 1 of the order of work is built, 14 December 2026, and documented in `docs/content/reference/library/json.md`. The rest is a draft. It removes the duality between workspace directories and `build/libs/`, introduces a mandatory `qdx.json` manifest with a `src/` source root, and closes the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself.
+Status: step 1 of the order of work is built, 14 December 2026, and documented in `docs/content/reference/library/json.md`. The rest is a draft. On 2 January 2027 `compiler/` became a folder of packages (`packages.md`), and circles between packages were forbidden. It removes the duality between workspace directories and `build/libs/`, introduces a mandatory `qdx.json` manifest with a `src/` source root, and closes the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself.
 
 ## Requirements
 
@@ -30,13 +30,13 @@ Every qdx project and library has a `qdx.json` file at its root.
 ```json
 {
   "$schema": "qdx.schema.json",
-  "name": "qdx_ir",
+  "name": "scores",
   "libs": "target/libs"
 }
 ```
 
 - `$schema` *(optional)*: Ignored at compile time; lets editors and agents validate `qdx.json` against the published schema.
-- `name` *(required)*: The package's module root name (lowercase letters, digits, underscores; cannot be `std`). Because build outputs live under `target/` and logical addresses are decoupled from physical directories, `build` is not reserved.
+- `name` *(required)*: The package's module root name (lowercase letters, digits, underscores; cannot be `std`). It is the only name other packages use and may differ from the folder, so the package in `compiler/abi` can be called `qdx_abi`. Because build outputs live under `target/` and logical addresses are decoupled from physical directories, `build` is not reserved.
 - `version` *(optional)*: One to four numbers between dots, each at most 65,535, as the `version` note of `main` takes today.
 - `libs` *(optional, default `"target/libs"`)*: Physical directory where pinned external libraries are copied. Changing this to `"vendor"` or `"deps"` moves where libraries live on disk without changing any code.
 
@@ -54,7 +54,7 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 {
   "$schema": "qdx.schema.json",
   "libs": "target/libs",
-  "members": ["compiler", "tasks", "examples/scores"]
+  "members": ["compiler/*", "tasks", "examples/*"]
 }
 ```
 
@@ -62,7 +62,10 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 - **Single lockfile and `<libs>/`:** The workspace root owns the single `qdx.lock` and `<libs>/` directory shared by all members, so every member builds with the same pinned compiler and external library set.
 - **No name collisions:** Two workspace members cannot share the same `"name"`, and a member's `"name"` cannot collide with a pinned external library in `qdx.lock`; both are rejected as errors.
 - **Direct sibling resolution:** Members in the same workspace resolve each other directly from each member's `src/` directory without copying into `<libs>/` or pinning in `qdx.lock`. External libraries (outside the workspace) still go through `qdx add`, `<libs>/`, and `qdx.lock`.
-- **Dual executable + library packages:** A package containing `src/main.qdx` can simultaneously be built as an executable and imported as a library (`@<name>/...`) by sibling members or external projects (just as `compiler/` is both the `qdx` binary and `@compiler/...`). Because `qdx` checks and compiles only declarations reachable from the importing program's own `main`, the library package's `main()` is ignored and never collides.
+- **No circles between packages:** If `qdx_ir` uses `qdx_checked`, then `qdx_checked` can use nothing of `qdx_ir`, neither directly nor through a third package. The error names each package on the way round and one place where it uses the next. Tests count as well. The rule for directories does not cover this, since two packages can use each other through different directories without a circle among the directories.
+- **Nothing to declare:** A package does not list the members it uses. The addresses in its source say it, so the list cannot be wrong.
+- **`pub` is visible to every package.** A word for declarations that only their own package sees is left out. It can be added later without changing a program.
+- **Dual executable + library packages:** A package containing `src/main.qdx` can simultaneously be built as an executable and imported as a library (`@<name>/...`) by sibling members or external projects. Because `qdx` checks and compiles only declarations reachable from the importing program's own `main`, the library package's `main()` is ignored and never collides.
 - **External `qdx add` of a workspace member:** When another repository runs `qdx add` on a member of a workspace, `qdx` also fetches and pins any sibling workspace members that member references as transitive dependencies.
 - **Running from root or inside a member:**
   - From the workspace root: `qdx check` checks all members and `qdx test` runs tests across them; `qdx build <member>` and `qdx run <member>` target that member; `qdx verify` checks the shared `qdx.lock`.
@@ -84,7 +87,7 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 - `qdx add <source>` copies the library's `source` tree into `<libs>/<name>/`, reads its `qdx.lock` (if any) to fetch and pin its transitive dependencies automatically, and writes the updated `qdx.lock`. If a transitive dependency conflicts with an already-pinned library of the same name and different hash, `qdx add` fails with a clear error rather than silently overwriting it.
   - A folder is always written as a path, as `../engine` or `./engine`. A source with no path, as in `qdx add engine`, is kept for a registry, so adding one later does not change what an existing command does. Until then it is an error that says to write `./engine` for a folder.
 - `qdx update <name>` re-copies a pinned library (and refreshes any transitive dependencies it brings) from its source and updates `qdx.lock`.
-- `qdx update --compiler` updates the `"compiler"` hash in `qdx.lock` to the running `qdx` binary's identity (using `--compiler` rather than a positional name avoids colliding with a library named `compiler`, as in `qdx-ir`).
+- `qdx update --compiler` updates the `"compiler"` hash in `qdx.lock` to the running `qdx` binary's identity (`--compiler` is a flag, so a library can be called `compiler`).
 - `qdx remove <name>` deletes `<libs>/<name>/` and removes the entry from `qdx.lock`.
 - `qdx verify` checks the compiler hash and every pinned library in `<libs>/` against `qdx.lock`, and the installed `std/` against the running `qdx`.
 
@@ -96,8 +99,8 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 {
   "compiler": "9a6d5f944700bfdcc0144e702c702d293903d873d96d0596e19685623027e0b9",
   "libs": {
-    "compiler": {
-      "source": "../qdx/compiler",
+    "qdx_ir": {
+      "source": "../qdx/compiler/ir",
       "revision": null,
       "hash": "9a6d5f944700bfdcc0144e702c702d293903d873d96d0596e19685623027e0b9"
     }
@@ -111,10 +114,24 @@ Previously, module addresses resolved against workspace top-level directories fi
 
 - **Logical addresses never include `src` or `libs`.**
   - A file at `src/physics/body.qdx` in package `engine` is addressed as `@engine/physics`, never `@src/physics`.
-  - A file at `<libs>/compiler/ir/tree.qdx` is addressed as `@compiler/ir/tree`, never `@build/libs/compiler/ir/tree`.
+  - A file directly in `src/` belongs to the root of its package, so `src/layout.qdx` in package `qdx_abi` is addressed as `@qdx_abi`.
+  - A file at `<libs>/qdx_ir/tree/nodes.qdx` is addressed as `@qdx_ir/tree`, never `@build/libs/qdx_ir/tree`.
 - **Clean workspace root:** Non-source directories at the repo root (`docs/`, `cases/`, `bench/`, `fuzz/`, `scripts/`, `README.md`, `flake.nix`) are outside `src/` and can never collide with module names.
 - **Clean library copies:** `qdx add <source>` reads the library's `qdx.json`, discovers its `name`, and copies only its `src/` tree into `<libs>/<name>/`. Repository-level files (`README.md`, `docs/`, `flake.nix`, tests outside `src/`) are not copied or hashed into `qdx.lock`.
 - **One name everywhere:** A library is called by the `name` in its own `qdx.json`, both in its own files and in every project that uses it. A library whose name is already taken, by the project, a workspace member or another pinned library, is refused by `qdx add`. Pinning a library under another name is left out because such clashes are rare, and it can be added later as an optional field in `qdx.lock` without changing existing projects.
+
+## The packages of the compiler
+
+`compiler/` is a folder of packages and no package itself, as in `rustc`.
+
+```
+qdx.json                       "members": ["compiler/*", ...]
+compiler/abi/qdx.json          "name": "qdx_abi"
+compiler/abi/src/storage.qdx   addressed as @qdx_abi
+compiler/qdx/src/main.qdx      the program
+```
+
+A package is called `qdx_` and the name of its folder, so nothing is addressed through `@compiler` any more. The program is called `qdx`. Each package is designed in `packages.md`. Tools built on `@compiler/...`, such as `qdx-ir`, name the packages they use. A project cannot be called `qdx_ir` and use the package `qdx_ir`, since a name is taken once.
 
 ## Bit-for-bit reproducible builds
 
@@ -146,4 +163,5 @@ To guarantee `(sources + qdx.lock + Target) -> identical executable bytes`:
 1. JSON in `std/encoding/json`. (Built.)
 2. Introduce `qdx.json` (`name`, `version`, `libs`, and workspace `members`) with the fixed `src/` convention, JSON `qdx.lock`, `qdx new <name>`, `qdx init`, `qdx check`, `qdx remove <name>`, and update `compiler/workspace` and `compiler/libs` to read `libs` from `qdx.json` instead of hard-coding workspace root and `build/libs`. The same step moves the tests, since 769 of the 808 cases in `tasks/cases` and the 307 programs in `docs/content` are bare files today: `tasks/` puts each one in a project of its own (`qdx.json` and `src/main.qdx`) before running it, and the commands written in the cases change from `qdx run main.qdx` to `qdx run`. The runner of cases moves from `tasks/` into `qdx test --cases`.
 3. Update `qdx add` and `qdx update` to read the target library's `qdx.json`, copy only its `src/` tree, resolve and pin transitive dependencies (including sibling workspace members) from its `qdx.lock`/workspace, and refuse a library whose name is already taken.
-4. Embed the compiler's `compiler/` + `std/` SHA-256 hash and the hash of `std/` alone during bootstrap, enforce the first as a hard check in `qdx.lock` (with `qdx update --compiler`) and check the second against the installed folder in `qdx verify`, add `qdx build --print-hash`, and verify determinism invariants across Linux and Windows targets.
+4. Build the packages of the compiler as `packages.md` designs them, from the lowest up, one at a time. The compiler writes the same programs before and after each one.
+5. Embed the compiler's `compiler/` + `std/` SHA-256 hash and the hash of `std/` alone during bootstrap, enforce the first as a hard check in `qdx.lock` (with `qdx update --compiler`) and check the second against the installed folder in `qdx verify`, add `qdx build --print-hash`, and verify determinism invariants across Linux and Windows targets.
