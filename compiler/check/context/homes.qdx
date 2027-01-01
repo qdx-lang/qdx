@@ -1,8 +1,8 @@
-fn home_of(self: &Context, name: &string, bare: string) -> Option[string] {
+fn home_of(self: &Context, name: &string, bare: &string) -> Option[string] {
   let home = self.find_home(name);
   if home.len() == 0 or home.is_privileged_address@compiler/source() { None() }
   else if name.has_address@compiler/source() { Some(value: bare ++ address_mark@compiler/source ++ name.address_part@compiler/source()) }
-  else { Some(value: bare) }
+  else { Some(value: bare.clone()) }
 }
 
 pub fn visible_function(self: &Context, candidate: &string) -> bool {
@@ -18,7 +18,25 @@ pub fn visible_function(self: &Context, candidate: &string) -> bool {
   }
 }
 
+fn is_borrow_wrapper(self: &Ty@compiler/source) -> bool {
+  match self {
+    TRecord(name, args) => name == borrow_type@compiler/source and args.len() == 1,
+    TUnion(..) | TParam(_) | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TTuple(_) | TInt(_) | TFloat(_) | TBool() | TBytes()
+      | TString() | TChar() | TVec(_) | TSimd(_) => false
+  }
+}
+
 pub fn read_type(self: Ty@compiler/source) -> Ty@compiler/source {
+  if self.is_borrow_wrapper() {
+    match self {
+      TRecord(_, args) => args.at(0).clone(),
+      TUnion(..) | TParam(_) | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TTuple(_) | TInt(_) | TFloat(_) | TBool() | TBytes()
+        | TString() | TChar() | TVec(_) | TSimd(_) => self
+    }
+  } else { self }
+}
+
+pub fn read_type_ref['a](self: &'a Ty@compiler/source) -> &'a Ty@compiler/source {
   match self {
     TRecord(name, args) => if name == borrow_type@compiler/source and args.len() == 1 { args.at(0) } else { self },
     TUnion(..) | TParam(_) | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TTuple(_) | TInt(_) | TFloat(_) | TBool() | TBytes()
@@ -26,15 +44,19 @@ pub fn read_type(self: Ty@compiler/source) -> Ty@compiler/source {
   }
 }
 
-pub fn home_candidates(self: &Context, t: Ty@compiler/source, bare: string) -> Vec[string] {
-  match t.read_type() {
+fn home_candidates_ref(self: &Context, t: &Ty@compiler/source, bare: &string) -> Vec[string] {
+  match t.read_type_ref() {
     TRecord(name, _) | TUnion(name, _) =>
-      self.home_of(&name, bare).option_items().all_for_home(self, &t),
+      self.home_of(&name, bare).option_items().all_for_home(self, t),
     TParam(p) => self.constraint_homes(&self.constraints, &p, bare),
     TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TTuple(_) => empty_vec(),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TVec(_) | TSimd(_) =>
-      self.modules_with(&bare).fold(empty_vec(), |found, module| found ++ self.home_in(module, bare, &t).option_items())
+      self.modules_with(bare).fold(empty_vec(), |found, module| found ++ self.home_in(module, bare, t).option_items())
   }
+}
+
+pub fn home_candidates(self: &Context, t: Ty@compiler/source, bare: string) -> Vec[string] {
+  self.home_candidates_ref(&t, &bare)
 }
 
 fn modules_with(self: &Context, bare: &string) -> Vec[string] { self.tables.language.value_of(&bare).unwrap_or(empty_vec()) }
@@ -58,7 +80,7 @@ pub fn found_in_language(self: &Context, bare: &string, t: &Ty@compiler/source) 
   let modules = self.modules_with(bare);
   let direct = modules.fold(empty_vec(), |found, module| found ++ self.home_in(module, bare, t).option_items());
   if not direct.is_empty() { direct }
-  else { modules.fold(empty_vec(), |found, module| found ++ self.found_in(module, bare, t).option_items()) }
+  else { modules.fold(empty_vec(), |found, module| found ++ self.found_in_ref(module, bare, t).option_items()) }
 }
 
 pub fn language_functions(self: &[Func@compiler/source], traits: &[TraitDecl@compiler/source], program_module: &string)
@@ -81,7 +103,10 @@ fn with_language_function(self: Map[string, Vec[string]], name: &string, declare
   else {
     let bare = name.bare_name@compiler/source();
     let known = self.value_of(&bare).unwrap_or(&empty_vec());
-    if known.contains(&module) { self } else { self.with_entry(bare, known ++ [module].to_vec()) }
+    if known.contains(&module) { self } else {
+      let next = known.clone() ++ [module].to_vec();
+      self.with_entry(bare, next)
+    }
   }
 }
 test with_language_function_lists_each_module_of_core_once {
@@ -99,8 +124,8 @@ pub fn is_trait_function(self: &Signature@compiler/check/builtins) -> bool {
   }
 }
 
-fn for_type_home(self: &Context, candidate: string, t: &Ty@compiler/source) -> Option[string] {
-  match self.for_receiver(candidate, t) {
+fn for_type_home(self: &Context, candidate: &string, t: &Ty@compiler/source) -> Option[string] {
+  match self.for_receiver_ref(candidate, t) {
     None() => None(),
     Some(chosen) => match self.find_signature(&chosen) {
       Some(sig) => if sig.is_trait_function() { None() } else { Some(value: chosen) },
@@ -113,17 +138,17 @@ fn receiver_fits(self: &Context, sig: &Signature@compiler/check/builtins, t: &Ty
   if not sig.takes_self { false }
   else if sig.is_trait_function() or sig.params.is_empty() { true }
   else {
-    match sig.params.at(0).read_type() {
+    match sig.params.at(0).read_type_ref() {
       TParam(p) => {
         let on_self = sig.constraints.filter(|c| c.param == p and not c.trait.is_set_name@compiler/source() and not c.trait.is_function_need@compiler/source());
         if on_self.is_empty() { true }
         else {
-          on_self.all(|c| match t.read_type() {
+          on_self.all(|c| match t.read_type_ref() {
             TParam(tp) => self.has_constraint(&tp, &c.trait),
             TNever() => true,
             TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TPointer() | TTraits(_)
               | TRecord(..) | TUnion(..) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) =>
-              self.impl_for(&c.trait, t.read_type(), self.default_inputs(&c.trait, t.read_type())) != None()
+              self.impl_for(&c.trait, t.read_type_ref().clone(), self.default_inputs(&c.trait, t.read_type_ref().clone())) != None()
           })
         }
       },
@@ -134,12 +159,16 @@ fn receiver_fits(self: &Context, sig: &Signature@compiler/check/builtins, t: &Ty
 }
 
 pub fn for_receiver(self: &Context, candidate: string, t: &Ty@compiler/source) -> Option[string] {
+  self.for_receiver_ref(&candidate, t)
+}
+
+fn for_receiver_ref(self: &Context, candidate: &string, t: &Ty@compiler/source) -> Option[string] {
   match self.tables.symbols.value_of(&candidate) {
     None() => None(),
     Some(s) =>
       if not s.is_family() {
         match self.find_signature(&candidate) {
-          Some(sig) => if self.receiver_fits(&sig, t) { Some(value: candidate) } else { None() },
+          Some(sig) => if self.receiver_fits(&sig, t) { Some(value: candidate.clone()) } else { None() },
           None() => None()
         }
       }
@@ -160,8 +189,8 @@ fn all_for_home(self: &[string], ctx: &Context, t: &Ty@compiler/source) -> Vec[s
   })
 }
 
-fn home_in(self: &Context, module: &string, bare: string, t: &Ty@compiler/source) -> Option[string] {
-  match self.found_in(module, bare, t) {
+fn home_in(self: &Context, module: &string, bare: &string, t: &Ty@compiler/source) -> Option[string] {
+  match self.found_in_ref(module, bare, t) {
     None() => None(),
     Some(chosen) => match self.find_signature(&chosen) {
       Some(sig) => if sig.is_trait_function() { None() } else { Some(value: chosen) },
@@ -171,14 +200,18 @@ fn home_in(self: &Context, module: &string, bare: string, t: &Ty@compiler/source
 }
 
 pub fn found_in(self: &Context, module: &string, bare: string, t: &Ty@compiler/source) -> Option[string] {
+  self.found_in_ref(module, &bare, t)
+}
+
+fn found_in_ref(self: &Context, module: &string, bare: &string, t: &Ty@compiler/source) -> Option[string] {
   let addressed = bare ++ address_mark@compiler/source ++ module;
-  let chosen = match self.for_receiver(addressed, t) {
+  let chosen = match self.for_receiver_ref(&addressed, t) {
     Some(value) => Some(value: value),
-    None() => self.for_receiver(bare, t)
+    None() => self.for_receiver_ref(bare, t)
   };
   match chosen {
     None() => None(),
-    Some(value) => if self.find_home(&value) == module { chosen } else { None() }
+    Some(chosen_name) => if self.find_home(&chosen_name) == module { Some(value: chosen_name) } else { None() }
   }
 }
 
@@ -199,12 +232,12 @@ pub fn dot_candidates(self: &Context, t: Ty@compiler/source, resolved: string) -
   let direct = self.for_receiver(resolved, &t).option_items();
   let direct_is_trait = direct.any(|c| self.find_home(&c) != self.module and match self.find_signature(&c) { Some(sig) => sig.is_trait_function(), None() => false });
   if direct_is_trait {
-    self.home_candidates(t, bare)
+    self.home_candidates_ref(&t, &bare)
       ++ self.found_in_language(&bare, &t)
       ++ direct
       ++ self.builtin_for(&bare, t)
   } else {
-    self.home_candidates(t, bare)
+    self.home_candidates_ref(&t, &bare)
       ++ direct
       ++ self.found_in_language(&bare, &t)
       ++ self.builtin_for(&bare, t)
@@ -214,11 +247,12 @@ pub fn dot_candidates(self: &Context, t: Ty@compiler/source, resolved: string) -
 pub fn check_operator_layers(self: Context, at: Pos@compiler/source, chosen: &string, homes: &[string]) -> i64 {
   if homes.contains(&chosen) { 0 }
   else {
-    self.tables.layers.check_found_use(self.module, self.find_home(chosen), chosen.bare_name@compiler/source(), at)
+    let home = self.find_home(chosen);
+    self.tables.layers.check_found_use(self.module, home, chosen.bare_name@compiler/source(), at)
   }
 }
 
-pub fn constraint_homes(self: &Context, constraints: &[TypeConstraint@compiler/source], p: &string, bare: string) -> Vec[string] {
+pub fn constraint_homes(self: &Context, constraints: &[TypeConstraint@compiler/source], p: &string, bare: &string) -> Vec[string] {
   match constraints {
     [] => empty_vec(),
     [head, ..tail] =>
@@ -243,7 +277,7 @@ pub fn find_library(self: &Context, bare: string, module: &string) -> string {
 pub fn first_visible(self: &Context, candidates: &[string]) -> Option[string] {
   match candidates {
     [] => None(),
-    [head, ..tail] => if self.visible_function(&head) { Some(value: head) } else { self.first_visible(tail) }
+    [head, ..tail] => if self.visible_function(&head) { Some(value: head.clone()) } else { self.first_visible(tail) }
   }
 }
 
@@ -260,9 +294,12 @@ pub fn unify(self: Ty@compiler/source, actual: Ty@compiler/source, bindings: Map
         bindings.with_entry(name, actual)
       }
     },
-    TRecord(name, args) | TUnion(name, args) =>
-      if actual.base_name() == name { args.unify_all(&actual.type_args_of(), bindings) }
-      else { bindings },
+    TRecord(name, args) | TUnion(name, args) => match actual {
+      TRecord(actual_name, actual_args) | TUnion(actual_name, actual_args) =>
+        if actual_name == name { args.unify_all(&actual_args, bindings) } else { bindings },
+      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_)
+        | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => bindings
+    },
     TFn(params, ret, _) => match actual {
       TFn(ap, ar, _) =>
         if params.len() == ap.len() {
@@ -296,7 +333,7 @@ pub fn unify(self: Ty@compiler/source, actual: Ty@compiler/source, bindings: Map
 fn unify_all(self: &Vec[Ty@compiler/source], actuals: &Vec[Ty@compiler/source],
   bindings: Map[string, Ty@compiler/source]) -> Map[string, Ty@compiler/source] {
   let mut known = bindings;
-  for i in 0..self.len().min(actuals.len()) { known = self.at(i).unify(actuals.at(i), known); }
+  for i in 0..self.len().min(actuals.len()) { known = self.at(i).clone().unify(actuals.at(i).clone(), known); }
   known
 }
 

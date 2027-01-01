@@ -15,11 +15,12 @@ pub union Itype {
 #[derive(Clone, Equal, Show, Report)]
 pub record TraitNeed { param: string, trait: string, args: Vec[Itype] }
 
-pub fn need_args(self: &Vec[TraitNeed]) -> Vec[Itype] { self.fold(empty_vec(), |args, need| args ++ need.args) }
+pub fn need_args(self: &Vec[TraitNeed]) -> Vec[Itype] { self.fold(empty_vec(), |args, need| args ++ need.args.clone()) }
 
 #[derive(Clone, Equal, Show, Report)]
 pub union VarKind { VkGeneral(), VkNumber(), VkInt(), VkFloat(), VkText(), VkChar(), VkTraits() }
 
+#[derive(Clone)]
 pub union VarOrigin {
   OInt(at: Pos@compiler/source),
   OFloat(at: Pos@compiler/source),
@@ -29,6 +30,7 @@ pub union VarOrigin {
   OResult(at: Pos@compiler/source)
 }
 
+#[derive(Clone)]
 pub record VarInfo {
   kind: VarKind,
   origin: VarOrigin,
@@ -78,27 +80,37 @@ pub fn new_solver(self: &Context) -> Solver {
 
 pub fn assign_types(self: &Solver) -> Map[string, Ty@compiler/source] {
   self.assigned.fold(empty_map(), |types, local| {
-    let concrete = self.concrete_ty(local.type);
+    let concrete = self.concrete_ty(local.type.clone());
     match types.value_of(&local.name) {
-      None() => types.with_entry(local.name, concrete),
+      None() => types.with_entry(local.name.clone(), concrete),
       Some(earlier) => if earlier == concrete { types }
-        else { panic("'{}' is assigned as both {} and {}, so its joins have no one type", local.name, earlier.type_name(), concrete.type_name()) }
+        else { panic("'{}' is assigned as both {} and {}, so its joins have no one type", local.name.clone(), earlier.type_name(), concrete.type_name()) }
     }
   })
 }
 
-pub fn var_of(self: &Solver, id: i64) -> VarInfo {
+pub fn var_of['s](self: &'s Solver, id: i64) -> &'s VarInfo {
   match self.vars.value_of(&id) {
     Some(info) => info,
     None() => panic("missing solver variable")
   }
 }
 
-pub fn resolve(self: &Solver, t: Itype) -> Itype {
+pub fn resolve_ref['a](self: &'a Solver, t: &'a Itype) -> &'a Itype {
   match t {
-    IvVar(id) => match self.var_of(id).bound {
+    IvVar(id) => match &self.var_of(id).bound {
       None() => t,
-      Some(inner) => self.resolve(inner)
+      Some(inner) => &self.resolve_ref(&inner)
+    },
+    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => t
+  }
+}
+
+pub fn resolve(self: &Solver, t: Itype) -> Itype {
+  match &t {
+    IvVar(id) => match &self.var_of(id).bound {
+      None() => t,
+      Some(_) => self.resolve_ref(&t).clone()
     },
     IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => t
   }
@@ -106,39 +118,79 @@ pub fn resolve(self: &Solver, t: Itype) -> Itype {
 
 pub fn origin_at(self: &VarOrigin) -> Pos@compiler/source {
   match self {
-    OInt(at) | OFloat(at) | OText(at) | OEmptyList(at) | OTypeParam(at, _, _) | OResult(at) => at
+    OInt(at) | OFloat(at) | OText(at) | OEmptyList(at) | OTypeParam(at, _, _) | OResult(at) => at.clone()
   }
 }
 
-fn fail_unresolved(origin: VarOrigin) -> never {
+fn fail_unresolved(origin: &VarOrigin) -> never {
   match origin {
     OEmptyList(at) => fail@compiler/report(&at,
       "the type of [] is not known here. Give the let a type, as in let items: List[i64] = []"),
     OTypeParam(at, param, owner) => fail@compiler/report(&at,
-      &("type parameter '" ++ param.shown_param@compiler/source() ++ "' of '" ++ owner ++ "' is not known here. Write it in brackets after '"
-        ++ owner ++ "'")),
+      &("type parameter '" ++ param.clone().shown_param@compiler/source() ++ "' of '" ++ owner.clone() ++ "' is not known here. Write it in brackets after '"
+        ++ owner.clone() ++ "'")),
     OResult(at) => fail@compiler/report(&at, "the type of this expression is not known here"),
     OInt(_) | OFloat(_) | OText(_) => panic("a literal variable was left unresolved")
   }
 }
 
-pub fn concrete_ty(self: &Solver, raw: Itype) -> Ty@compiler/source {
-  match self.resolve(raw) {
-    IvVar(id) => fail_unresolved(self.var_of(id).origin),
-    IvRecord(name, args) => TRecord(name: name, args: self.all_concrete_ty(&args)),
-    IvUnion(name, args) => TUnion(name: name, args: self.all_concrete_ty(&args)),
-    IvFn(params, ret, modes) => TFn(params: self.all_concrete_ty(&params), ret: box(self.concrete_ty(ret)), modes: modes),
-    IvPolyFn(tp, needs, params, ret, modes) => TPolyFn(type_params: tp, constraints: self.concrete_needs(&needs), params: self.all_concrete_ty(&params),
-      ret: box(self.concrete_ty(ret)), modes: modes),
-    IvVec(elem) => TVec(elem: box(self.concrete_ty(elem))),
-    IvTuple(items) => TTuple(items: self.all_concrete_ty(&items)),
+fn concrete_ty_vec(self: &Solver, items: Vec[Itype]) -> Vec[Ty@compiler/source] {
+  let mut out = vec_with_capacity(items.len());
+  for item in items.into_iter() { out = out.push(self.concrete_ty(item)); }
+  out
+}
+
+fn concrete_needs_vec(self: &Solver, needs: Vec[TraitNeed]) -> Vec[TypeConstraint@compiler/source] {
+  let mut out = vec_with_capacity(needs.len());
+  for n in needs.into_iter() {
+    out = out.push(TypeConstraint@compiler/source(param: n.param, trait: n.trait, args: self.concrete_ty_vec(n.args)));
+  }
+  out.open_sets@compiler/source()
+}
+
+fn concrete_ty_value(self: &Solver, raw: Itype) -> Ty@compiler/source {
+  match raw {
+    IvVar(id) => fail_unresolved(&self.var_of(id).origin),
+    IvRecord(name, args) => TRecord(name: name, args: self.concrete_ty_vec(args)),
+    IvUnion(name, args) => TUnion(name: name, args: self.concrete_ty_vec(args)),
+    IvFn(params, ret, modes) => TFn(params: self.concrete_ty_vec(params), ret: box(self.concrete_ty(ret.inside)), modes: modes),
+    IvPolyFn(tp, needs, params, ret, modes) => TPolyFn(type_params: tp, constraints: self.concrete_needs_vec(needs),
+      params: self.concrete_ty_vec(params), ret: box(self.concrete_ty(ret.inside)), modes: modes),
+    IvVec(elem) => TVec(elem: box(self.concrete_ty(elem.inside))),
+    IvTuple(items) => TTuple(items: self.concrete_ty_vec(items)),
     IvFixed(t) => t,
+    IvTraits(needs) => make_trait_set@compiler/source(&self.concrete_needs_vec(needs))
+  }
+}
+
+pub fn concrete_ty_ref(self: &Solver, raw: &Itype) -> Ty@compiler/source {
+  match self.resolve_ref(raw) {
+    IvVar(id) => fail_unresolved(&self.var_of(id).origin),
+    IvRecord(name, args) => TRecord(name: name.clone(), args: self.all_concrete_ty_ref(&args)),
+    IvUnion(name, args) => TUnion(name: name.clone(), args: self.all_concrete_ty_ref(&args)),
+    IvFn(params, ret, modes) => TFn(params: self.all_concrete_ty_ref(&params), ret: box(self.concrete_ty_ref(&ret.inside)), modes: modes.clone()),
+    IvPolyFn(tp, needs, params, ret, modes) => TPolyFn(type_params: tp.clone(), constraints: self.concrete_needs(&needs), params: self.all_concrete_ty_ref(&params),
+      ret: box(self.concrete_ty_ref(&ret.inside)), modes: modes.clone()),
+    IvVec(elem) => TVec(elem: box(self.concrete_ty_ref(&elem.inside))),
+    IvTuple(items) => TTuple(items: self.all_concrete_ty_ref(&items)),
+    IvFixed(t) => t.clone(),
     IvTraits(needs) => make_trait_set@compiler/source(&self.concrete_needs(&needs))
   }
 }
 
-pub fn concrete_needs(self: &Solver, needs: &Vec[TraitNeed]) -> Vec[TypeConstraint@compiler/source] {
-  needs.map(|n| TypeConstraint@compiler/source(param: n.param, trait: n.trait, args: self.all_concrete_ty(&n.args))).to_vec().open_sets@compiler/source()
+pub fn concrete_ty(self: &Solver, raw: Itype) -> Ty@compiler/source {
+  match &raw {
+    IvVar(id) => match &self.var_of(id).bound {
+      None() => fail_unresolved(&self.var_of(id).origin),
+      Some(_) => self.concrete_ty_ref(&raw)
+    },
+    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) | IvTraits(_) => self.concrete_ty_value(raw)
+  }
 }
 
-pub fn all_concrete_ty(self: &Solver, items: &Vec[Itype]) -> Vec[Ty@compiler/source] { items.map(|t| self.concrete_ty(t)) }
+pub fn concrete_needs(self: &Solver, needs: &Vec[TraitNeed]) -> Vec[TypeConstraint@compiler/source] {
+  needs.map(|n| TypeConstraint@compiler/source(param: n.param.clone(), trait: n.trait.clone(), args: self.all_concrete_ty_ref(&n.args))).to_vec().open_sets@compiler/source()
+}
+
+pub fn all_concrete_ty_ref(self: &Solver, items: &Vec[Itype]) -> Vec[Ty@compiler/source] { items.map(|t| self.concrete_ty_ref(t)) }
+pub fn all_concrete_ty(self: &Solver, items: &Vec[Itype]) -> Vec[Ty@compiler/source] { self.all_concrete_ty_ref(items) }
