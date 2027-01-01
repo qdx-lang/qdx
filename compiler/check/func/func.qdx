@@ -23,6 +23,20 @@ fn lift_closures(self: Vec[ClosureFound@compiler/check/context], tables: &Progra
 
 pub record CheckedBatch { funcs: Vec[Generic@compiler/check/context], errors: Vec[string] }
 
+record Shell { type_params: Vec[string], result: Ty@compiler/source, captures: bool, holds: Option[i64] }
+
+fn in_order_of(self: Vec[Func@compiler/check/checked], order: &Vec[string]) -> Vec[Func@compiler/check/checked] {
+  let places = order.fold(empty_map(), |places, name| { let next = places.len(); places.with_entry(name.clone(), next) });
+  let sorted = self.into_iter().fold(empty_ordered_map@std/collections/ordered_map(), |all, f| all.with_entry(places.value_of(&f.name).copied().unwrap(), f));
+  sorted.into_entries().into_iter().map(|e| e.value).collect()
+}
+test in_order_of_follows_the_given_names {
+  let named: fn(string) -> Func@compiler/check/checked = |name| Func@compiler/check/checked(modes: empty_vec(), name: name, params: empty_vec(), param_types: empty_vec(),
+    ret: t_i64@compiler/source(), bindings: empty_map(), assigned_types: empty_map(), is_const: false,
+    body: Block@compiler/check/checked(stmts: empty_vec(), result: Expr@compiler/check/checked(at: no_pos@compiler/source(), kind: box(KInt@compiler/check/checked(value: 0)))));
+  [named("c"), named("a"), named("b")].to_vec().in_order_of(&["a", "b", "c"].to_vec()).map(|f| f.name.clone()) == ["a", "b", "c"].to_vec()
+}
+
 pub fn check_func(self: Context@compiler/check/context, f: Func@compiler/source) -> CheckedBatch {
   region {
     let expected: Option[Itype@compiler/check/context] = match &f.test {
@@ -74,25 +88,21 @@ pub fn check_func(self: Context@compiler/check/context, f: Func@compiler/source)
       if f_is_const { self.check_const_body(&f_name, &finalized, &closures.map(|c| c.value.clone())) };
       let whole = Func@compiler/check/checked(modes: f_modes, name: f_name, params: f_param_names,
         param_types: f_param_types, ret: f_ret, bindings: empty_map(), assigned_types: solved.assign_types(&self.tables.files), body: finalized, is_const: f_is_const);
-      let named = whole.clone().with_names_numbered@compiler/check/naming(closures.map(|c| c.value.clone()));
-      let named_index = named.funcs_index@compiler/check/hash();
-      let made = [Generic@compiler/check/context(type_params: f_type_params, value: whole, result: res_type, captures: false, holds: None())].to_vec() ++ closures;
+      let order = [whole.name.clone()].to_vec() ++ closures.map(|c| c.value.name.clone());
+      let mut shells = [Shell(type_params: f_type_params, result: res_type, captures: false, holds: None())].to_vec();
+      let mut values: Vec[Func@compiler/check/checked] = empty_vec();
+      for c in closures.into_iter() {
+        shells = shells.push(Shell(type_params: c.type_params, result: c.result, captures: c.captures, holds: c.holds));
+        values = values.push(c.value);
+      }
+      let named = whole.with_names_numbered@compiler/check/naming(values).in_order_of(&order);
       let home = self.tables.files.module_at(&f_at);
       let typed = { let asked = self.with_asked(f_constraints); let mut updated = self; updated.constraints = asked; updated };
-      let moves = made.fold(empty_vec(), |found, g| found ++ typed.clone().check_moves@compiler/check/moves(&home,
-        match named_index.value_of(&g.value.name) {
-          Some(index) => named.at(index).clone(),
-          None() => g.value.clone()
-        }));
+      let moves = named.fold(empty_vec(), |found, f| found ++ typed.clone().check_moves@compiler/check/moves(&home, f));
       CheckedBatch(
-        funcs: made.into_iter().map(|g| {
-          let next_val = match named_index.value_of(&g.value.name) {
-            Some(index) => named.at(index).clone(),
-            None() => g.value.clone()
-          };
-          let mut updated = g;
-          updated.value = next_val;
-          updated
+        funcs: named.into_iter().zip(shells.into_iter()).map(|pair| {
+          let (value, shell) = pair;
+          Generic@compiler/check/context(type_params: shell.type_params, value: value, result: shell.result, captures: shell.captures, holds: shell.holds)
         }).collect(),
         errors: moves)
     }
