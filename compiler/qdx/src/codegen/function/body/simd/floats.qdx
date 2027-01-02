@@ -92,9 +92,9 @@ fn rounding_mode(self: FloatRounding@compiler/check/builtins) -> i64 {
 }
 
 fn apply_to_two(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], kind: FloatKind@compiler/source,
-  opcode: &bytes, args: &Vec[Atom@compiler/ir/tree], dst: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  operation: &FloatOperation@compiler/x86, args: &Vec[Atom@compiler/ir/tree], dst: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   let two = self.ymm_pair(&args.at(0), &args.at(1));
-  two.load.seq(apply_scalar@compiler/x86(opcode, kind.is_wide(), dst, two.r1, two.r2))
+  two.load.seq(apply_scalar@compiler/x86(operation, kind.is_wide(), dst, two.r1, two.r2))
 }
 
 fn multiply_and_add(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], files: &SourceMap@qdx_span, at: &Span@qdx_span,
@@ -132,9 +132,9 @@ fn control_set(mxcsr: i64) -> Code@compiler/x86[Destination@compiler/destination
 
 fn unstopped_result(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], op: UnstoppedOp@compiler/check/builtins,
   kind: FloatKind@compiler/source, args: &Vec[Atom@compiler/ir/tree], dst: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  let with_two: fn(bytes) -> UnstoppedStep = |opcode| {
+  let with_two: fn(FloatOperation@compiler/x86) -> UnstoppedStep = |operation| {
     let two = self.ymm_pair(&args.at(0), &args.at(1));
-    UnstoppedStep(load: two.load, step: apply_scalar@compiler/x86(&opcode, kind.is_wide(), dst, two.r1, two.r2))
+    UnstoppedStep(load: two.load, step: apply_scalar@compiler/x86(&operation, kind.is_wide(), dst, two.r1, two.r2))
   };
   let with_one: fn(fn(i64) -> Code@compiler/x86[Destination@compiler/destination]) -> UnstoppedStep = |step| {
     let source = self.ymm_src_reg@compiler/places(args.at(0).clone(), ymm_acc@compiler/places);
@@ -158,10 +158,10 @@ record UnstoppedStep {
 }
 
 fn calculate(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], files: &SourceMap@qdx_span, at: &Span@qdx_span, kind: FloatKind@compiler/source,
-  opcode: &bytes, args: &Vec[Atom@compiler/ir/tree], dst: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  operation: &FloatOperation@compiler/x86, args: &Vec[Atom@compiler/ir/tree], dst: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   let two = self.ymm_pair(&args.at(0), &args.at(1));
   let too_large = kind.result_too_large(files, at);
-  two.load.seq3(apply_scalar@compiler/x86(opcode, kind.is_wide(), dst, two.r1, two.r2)
+  two.load.seq3(apply_scalar@compiler/x86(operation, kind.is_wide(), dst, two.r1, two.r2)
     .watch_for(too_large.clone(), at.stop_for(files, "division by zero")), kind.round_in_place(dst, too_large))
 }
 
@@ -169,7 +169,7 @@ fn result_too_large(self: FloatKind@compiler/source, files: &SourceMap@qdx_span,
   at.stop_for(files, &("the result is too large for " ++ self.float_kind_name()))
 }
 
-fn flag_read(self: FloatComparison@compiler/check/builtins) -> bytes {
+fn flag_read(self: FloatComparison@compiler/check/builtins) -> Condition@qdx_x86 {
   match self {
     FcEqual() => if_equal@compiler/x86,
     FcNotEqual() => if_not_equal@compiler/x86,
@@ -183,12 +183,12 @@ fn flag_read(self: FloatComparison@compiler/check/builtins) -> bytes {
 fn convert_to(self: IntKind@compiler/source, to: FloatKind@compiler/source, dst: i64) -> Code@compiler/x86[Destination@compiler/destination] {
   let direct = vpxor@compiler/x86[Destination@compiler/destination](dst, dst, dst).seq(scalar_from_int@compiler/x86(to.is_wide(), dst, rax));
   if self != IkU64@compiler/source() { direct } else {
-    let halved = mov_rcx_rax@compiler/x86[Destination@compiler/destination]()
+    let halved = move@compiler/x86[Destination@compiler/destination](register_rcx@compiler/x86, register_rax@compiler/x86)
       .seq5(shift_into@compiler/x86(rax, &shift_right_zero_kind@compiler/x86, 1),
         masking@compiler/x86().apply_immediate(rcx, 1), merging@compiler/x86().with_rcx(), direct.clone())
       .seq3(apply_scalar@compiler/x86(&scalar_adding@compiler/x86, to.is_wide(), dst, dst, dst),
         jmp_over@compiler/x86(direct.size()));
-    test_rax_rax@compiler/x86()
+    test_register@compiler/x86(register_rax@compiler/x86, true)
       .seq4(jump_over@compiler/x86(opposite_jump@compiler/x86(&if_negative@compiler/x86), halved.size()), halved, direct)
   }
 }
@@ -201,7 +201,7 @@ fn whole_part_as(self: FloatKind@compiler/source, files: &SourceMap@qdx_span, at
     .watch_for(outside.clone(), outside.clone());
   match to {
     IkU8() | IkU16() | IkU32() | IkI8() | IkI16() | IkI32() => truncated
-      .seq5(mov_rcx_rax@compiler/x86(), extend_reg_into@compiler/codegen/function/operators(rcx, rcx, to), cmp_rax_rcx@compiler/x86(),
+      .seq5(move@compiler/x86(register_rcx@compiler/x86, register_rax@compiler/x86), extend_reg_into@compiler/codegen/function/operators(rcx, rcx, to), compare_to@compiler/x86(register_rax@compiler/x86, register_rcx@compiler/x86),
         stop_unless@compiler/runtime/start(files, &if_zero@compiler/x86, at, &misfit)),
     IkI64() => truncated,
     IkU64() => {
@@ -209,7 +209,7 @@ fn whole_part_as(self: FloatKind@compiler/source, files: &SourceMap@qdx_span, at
       let upper = apply_scalar@compiler/x86[Destination@compiler/destination](&scalar_subtracting@compiler/x86, self.is_wide(), middle, source, middle)
         .seq4(truncate_into@compiler/x86(self.is_wide(), rax, middle).watch_for(outside.clone(), outside),
           mov_register_number@compiler/x86(rcx, top_bit), flipping@compiler/x86().with_rcx());
-      let lower = truncated.seq4(test_rax_rax@compiler/x86(),
+      let lower = truncated.seq4(test_register@compiler/x86(register_rax@compiler/x86, true),
         stop_when@compiler/runtime/start(if_negative@compiler/x86, stop_message@compiler/runtime/start(files, at, &misfit)),
         jmp_over@compiler/x86(upper.size()));
       self.load_constant(middle, if self.is_wide() { two_to_the_63_as_f64 } else { two_to_the_63_as_f32 })

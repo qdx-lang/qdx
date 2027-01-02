@@ -1,0 +1,101 @@
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union NumberSize { NoNumber(), OneByte(), TwoBytes(), FourBytes(), EightBytes() }
+
+union Start { Rex(prefix: bytes), Vex(lanes: Lanes, prefix: VexPrefix, map: OpcodeMap) }
+
+pub opaque record Encoding { start: Start, opcode: bytes, is_wide: bool, digit: i64, register_in_bytes: bool, operand_in_bytes: bool, number: NumberSize }
+
+const rex_lowest: u8 = 0x40
+
+const rex_highest: u8 = 0x4F
+
+const fn is_prefix(self: u8) -> bool { self == 0x66 or self == 0xF2 or self == 0xF3 }
+
+pub const fn rex(opcode: bytes) -> Encoding {
+  let split = if opcode.len() > 1 and opcode.byte_at(0).is_prefix() { 1 } else { 0 };
+  Encoding(start: Rex(prefix: opcode.slice(0, split)), opcode: opcode.slice(split, opcode.len()), is_wide: false, digit: 0, register_in_bytes: false, operand_in_bytes: false, number: NoNumber())
+}
+
+pub const fn vex(lanes: Lanes, prefix: VexPrefix, map: OpcodeMap, opcode: bytes) -> Encoding {
+  Encoding(start: Vex(lanes: lanes, prefix: prefix, map: map), opcode: opcode, is_wide: false, digit: 0, register_in_bytes: false, operand_in_bytes: false, number: NoNumber())
+}
+
+pub const fn wide(self: Encoding) -> Encoding { let mut updated = self; updated.is_wide = true; updated }
+
+pub const fn with_digit(self: Encoding, digit: i64) -> Encoding { let mut updated = self; updated.digit = digit; updated }
+
+pub const fn of_bytes(self: Encoding) -> Encoding { let mut updated = self.from_byte(); updated.register_in_bytes = true; updated }
+
+pub const fn from_byte(self: Encoding) -> Encoding { let mut updated = self; updated.operand_in_bytes = true; updated }
+
+pub const fn with_number(self: Encoding, size: NumberSize) -> Encoding { let mut updated = self; updated.number = size; updated }
+
+const fn number_bytes(self: NumberSize, number: i64) -> bytes {
+  match self {
+    NoNumber() => "",
+    OneByte() => number.one_byte(),
+    TwoBytes() => u16(number).to_le_bytes(),
+    FourBytes() => number.four_bytes(),
+    EightBytes() => number.to_le_bytes()
+  }
+}
+
+const fn opening(self: &Encoding, middle: i64, second: i64, operand: &Operand) -> bytes {
+  let thread = match operand {
+    InThread(_) => "\x65",
+    InRegister(_) | InMemory(..) | InItems(..) | AtDistance() => ""
+  };
+  match &self.start {
+    Rex(prefix) => thread ++ prefix ++ rex_bytes(self.is_wide, middle, operand, self.register_in_bytes, self.operand_in_bytes),
+    Vex(lanes, prefix, map) => thread ++ vex_bytes(lanes, prefix, map, self.is_wide, middle, second, operand)
+  }
+}
+
+pub const fn write(self: &Encoding, register: i64, operand: &Operand, number: i64) -> bytes { self.write_three(register, 0, operand, number) }
+test write_gives_what_a_disassembler_reads_back {
+  let add = rex("\x03").wide();
+  add.write(r9, &InRegister(number: rdx), 0) == "\x4C\x03\xCA" and add.write(r9, &at_item(rbx, rsi, Eight(), 16), 0) == "\x4C\x03\x4C\xF3\x10"
+    and rex("\x8B").wide().write(r9, &InThread(offset: 4), 0) == "\x65\x4C\x8B\x0C\x25\x04\x00\x00\x00" and rex("\xF3\x0F\xBD").write(rax, &InRegister(number: rax), 0) == "\xF3\x0F\xBD\xC0"
+}
+
+test write_tells_the_low_byte_of_rsi_from_dh {
+  let from_byte = rex("\x0F\xB6").from_byte();
+  from_byte.write(rax, &InRegister(number: rsi), 0) == "\x40\x0F\xB6\xC6" and from_byte.write(rsi, &InRegister(number: rcx), 0) == "\x0F\xB6\xF1"
+    and rex("\x88").of_bytes().write(rsi, &at(rax, 0), 0) == "\x40\x88\x30" and rex("\x88").of_bytes().write(rcx, &at(rax, 0), 0) == "\x88\x08"
+}
+
+pub const fn write_three(self: &Encoding, register: i64, second: i64, operand: &Operand, number: i64) -> bytes {
+  self.opening(register, second, operand) ++ self.opcode ++ operand.bytes_with(register) ++ self.number.number_bytes(number)
+}
+test write_three_has_room_for_a_second_source {
+  vex(L256(), P66(), M0F(), "\x58").write_three(9, 2, &InRegister(number: 3), 0) == "\xC4\x61\x6D\x58\xCB"
+    and vex(L128(), P66(), M0F3A(), "\x22").wide().with_number(OneByte()).write_three(9, 2, &InRegister(number: rsp), 1) == "\xC4\x63\xE9\x22\xCC\x01"
+}
+test write_three_reads_through_gs_too {
+  vex(L128(), NoPrefix(), M0F38(), "\xF2").write_three(rax, rax, &InThread(offset: 0x60), 0) == "\x65\xC4\xE2\x78\xF2\x04\x25\x60\x00\x00\x00"
+}
+
+pub const fn write_one(self: &Encoding, operand: &Operand, number: i64) -> bytes { self.write_three(self.digit, 0, operand, number) }
+test write_one_uses_the_digit_of_the_instruction {
+  rex("\x83").wide().with_number(OneByte()).write_one(&InRegister(number: r9), 7) == "\x49\x83\xC1\x07" and rex("\xF7").wide().with_digit(3).write_one(&InRegister(number: rax), 0) == "\x48\xF7\xD8"
+}
+
+pub const fn write_changed(self: &Encoding, changed: i64, operand: &Operand, number: i64) -> bytes { self.write_three(self.digit, changed, operand, number) }
+test write_changed_names_its_target_beside_the_source { vex(L256(), P66(), M0F(), "\x72").with_digit(6).with_number(OneByte()).write_changed(9, &InRegister(number: 2), 5) == "\xC4\xE1\x35\x72\xF2\x05" }
+
+pub const fn write_in_opcode(self: &Encoding, register: i64, number: i64) -> bytes {
+  let last = self.opcode.len() - 1;
+  self.opening(0, 0, &InRegister(number: register)) ++ self.opcode.slice(0, last) ++ (i64(self.opcode.byte_at(last)) + register.low_part()).one_byte() ++ self.number.number_bytes(number)
+}
+test write_in_opcode_adds_the_register_to_the_last_byte {
+  rex("\x58").write_in_opcode(r9, 0) == "\x41\x59" and rex("\xB8").wide().with_number(EightBytes()).write_in_opcode(rcx, 7) == "\x48\xB9\x07\x00\x00\x00\x00\x00\x00\x00"
+}
+
+pub const fn write_alone(self: &Encoding, number: i64) -> bytes { self.opening(0, 0, &AtDistance()) ++ self.opcode ++ self.number.number_bytes(number) }
+test write_alone_is_for_an_instruction_without_operands { rex("\xC3").write_alone(0) == "\xC3" and rex("\x99").wide().write_alone(0) == "\x48\x99" and rex("\x68").with_number(FourBytes()).write_alone(7) == "\x68\x07\x00\x00\x00" }
+
+pub const fn write_with_rex(self: &Encoding, register: i64, operand: &Operand) -> bytes {
+  let plain = self.write(register, operand, 0);
+  if plain.byte_at(0) >= rex_lowest and plain.byte_at(0) <= rex_highest { plain } else { rex_mark.one_byte() ++ plain }
+}
+test write_with_rex_adds_one_only_where_there_is_none { rex("\x88").of_bytes().write_with_rex(rcx, &at(rax, 0)) == "\x40\x88\x08" and rex("\x88").of_bytes().write_with_rex(rsi, &at(rax, 0)) == "\x40\x88\x30" }

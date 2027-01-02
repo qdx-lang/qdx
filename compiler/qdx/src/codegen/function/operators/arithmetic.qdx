@@ -9,7 +9,7 @@ pub fn width_of(self: IntKind@compiler/source) -> Width@compiler/x86 {
   }
 }
 
-pub record Rotation { width: IntKind@compiler/source, kind: bytes }
+pub record Rotation { width: IntKind@compiler/source, kind: Shift@qdx_x86 }
 
 pub fn wide(self: &Rotation) -> bool { self.width.int_bits() == wide_width }
 
@@ -26,7 +26,7 @@ pub fn rotation_of(self: &MachineOp@compiler/check/builtins) -> Option[Rotation]
   }
 }
 
-pub fn condition_of(self: CompareOp@compiler/check/checked, compared: &Ty@compiler/source) -> bytes {
+pub fn condition_of(self: CompareOp@compiler/check/checked, compared: &Ty@compiler/source) -> Condition@qdx_x86 {
   let unsigned = match compared {
     TInt(kind) => not kind.int_signed(),
     TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
@@ -121,7 +121,7 @@ pub fn mask_operand(self: Value@compiler/ir/tree) -> Option[Atom@compiler/ir/tre
 pub fn atom_flags(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], op: CompareOp@compiler/check/checked, compared: &Ty@compiler/source, left: Atom@compiler/ir/tree,
   right: Atom@compiler/ir/tree) -> Code@compiler/x86[Destination@compiler/destination] {
   if compared.is_held_as_bytes() {
-    let compared_in_order = CCall@compiler/x86[Destination@compiler/destination](to: ToBytesOrder()).seq3(mov_ecx_imm32@compiler/x86(0), cmp_rax_rcx@compiler/x86());
+    let compared_in_order = CCall@compiler/x86[Destination@compiler/destination](to: ToBytesOrder()).seq3(move_number_32@compiler/x86(register_rcx@compiler/x86, 0), compare_to@compiler/x86(register_rax@compiler/x86, register_rcx@compiler/x86));
     let only_equality = op == CmpEq() or op == CmpNe();
     let lengths_first: Code@compiler/x86[Destination@compiler/destination] = if not only_equality { CEmpty() } else {
       load@compiler/x86(register_rdx@compiler/x86, register_rax@compiler/x86, 0)
@@ -158,11 +158,8 @@ pub fn emit_division(self: &OrderedMap@std/collections/ordered_map[string, Place
   left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree, wants_remainder: bool) -> Code@compiler/x86[Destination@compiler/destination] {
   let wide = kind.int_bits() == wide_width;
   if not kind.int_signed() {
-    let divide = if wide {
-      if wants_remainder { xor_edx_edx@compiler/x86().seq3(div_rcx@compiler/x86(), mov_rax_rdx@compiler/x86()) } else { xor_edx_edx@compiler/x86().seq(div_rcx@compiler/x86()) }
-    } else {
-      if wants_remainder { xor_edx_edx@compiler/x86().seq3(div_ecx@compiler/x86(), mov_rax_rdx@compiler/x86()) } else { xor_edx_edx@compiler/x86().seq(div_ecx@compiler/x86()) }
-    };
+    let divided = set_to_zero@compiler/x86(register_rdx@compiler/x86).seq(divide@compiler/x86(register_rcx@compiler/x86, wide));
+    let divide = if wants_remainder { divided.seq(move@compiler/x86(register_rax@compiler/x86, register_rdx@compiler/x86)) } else { divided };
     let fast_divisor = match right.written_int() {
       Some(divisor) => if divisor != 0 { Some(value: divisor) } else { None() },
       None() => None()
@@ -170,13 +167,13 @@ pub fn emit_division(self: &OrderedMap@std/collections/ordered_map[string, Place
     match fast_divisor {
       Some(divisor) => self.load_rax@compiler/places(&left).seq3(mov_register_number@compiler/x86(register_rcx@compiler/x86, divisor), divide),
       None() => self.load_operands@compiler/places(&left, &right)
-        .seq3(test_rcx_rcx@compiler/x86().seq(stop_when@compiler/runtime/start(if_zero@compiler/x86, stop_message@compiler/runtime/start(files, at, "division by zero"))), divide)
+        .seq3(test_register@compiler/x86(register_rcx@compiler/x86, true).seq(stop_when@compiler/runtime/start(if_zero@compiler/x86, stop_message@compiler/runtime/start(files, at, "division by zero"))), divide)
     }
   } else {
     let divide = if wide {
-      if wants_remainder { cqo@compiler/x86().seq3(idiv_rcx@compiler/x86(), mov_rax_rdx@compiler/x86()) } else { cqo@compiler/x86().seq(idiv_rcx@compiler/x86()) }
+      if wants_remainder { cqo@compiler/x86().seq3(divide_signed@compiler/x86(register_rcx@compiler/x86, true), move@compiler/x86(register_rax@compiler/x86, register_rdx@compiler/x86)) } else { cqo@compiler/x86().seq(divide_signed@compiler/x86(register_rcx@compiler/x86, true)) }
     } else {
-      if wants_remainder { cdq@compiler/x86().seq3(idiv_ecx@compiler/x86(), movsxd_rax_edx@compiler/x86()) } else { cdq@compiler/x86().seq3(idiv_ecx@compiler/x86(), movsxd_rax_eax@compiler/x86()) }
+      if wants_remainder { cdq@compiler/x86().seq3(divide_signed@compiler/x86(register_rcx@compiler/x86, false), extend_into@compiler/x86(register_rax@compiler/x86, register_rdx@compiler/x86, W32@compiler/x86(), true)) } else { cdq@compiler/x86().seq3(divide_signed@compiler/x86(register_rcx@compiler/x86, false), extend_into@compiler/x86(register_rax@compiler/x86, register_rax@compiler/x86, W32@compiler/x86(), true)) }
     };
     let minus_one = -1;
     let fast_divisor = match right.written_int() {
@@ -186,48 +183,21 @@ pub fn emit_division(self: &OrderedMap@std/collections/ordered_map[string, Place
     match fast_divisor {
       Some(divisor) => self.load_rax@compiler/places(&left).seq3(mov_register_number@compiler/x86(register_rcx@compiler/x86, divisor), divide),
       None() => {
-        let wrapped_result = if wants_remainder { xor_eax_eax@compiler/x86() } else if wide { neg_rax@compiler/x86() }
-          else { neg_eax@compiler/x86().seq(canonicalize_into(register_rax@compiler/x86, kind)) };
+        let wrapped_result = if wants_remainder { set_to_zero@compiler/x86(register_rax@compiler/x86) } else if wide { negate_into@compiler/x86(register_rax@compiler/x86, true) }
+          else { negate_into@compiler/x86(register_rax@compiler/x86, false).seq(canonicalize_into(register_rax@compiler/x86, kind)) };
         let by_minus_one = wrapped_result.seq(jmp_over@compiler/x86(divide.size()));
         self.load_operands@compiler/places(&left, &right)
-          .seq3(test_rcx_rcx@compiler/x86().seq(stop_when@compiler/runtime/start(if_zero@compiler/x86, stop_message@compiler/runtime/start(files, at, "division by zero"))),
-          cmp_rcx_imm8@compiler/x86(minus_one).seq4(jump_over@compiler/x86(if_not_zero@compiler/x86, by_minus_one.size()), by_minus_one, divide))
+          .seq3(test_register@compiler/x86(register_rcx@compiler/x86, true).seq(stop_when@compiler/runtime/start(if_zero@compiler/x86, stop_message@compiler/runtime/start(files, at, "division by zero"))),
+          compare_with_number@compiler/x86(register_rcx@compiler/x86, minus_one).seq4(jump_over@compiler/x86(if_not_zero@compiler/x86, by_minus_one.size()), by_minus_one, divide))
       }
     }
   }
 }
 
-pub const shlx_prefix: i64 = 0x01
-
-pub const sarx_prefix: i64 = 0x02
-
-pub const shrx_prefix: i64 = 0x03
-
-pub const shift_by_register_opcode: bytes = "\xF7"
-
-pub fn shift_prefix_of(kind: &bytes) -> i64 {
-  if kind == shift_left_kind@compiler/x86 { shlx_prefix } else if kind == shift_right_kind@compiler/x86 { sarx_prefix } else { shrx_prefix }
-}
-
-pub fn shift_operand(self: &RmOperand@compiler/x86, target: i64, wide: bool, kind: &bytes, count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
-  (vex_three_bytes@compiler/x86 ++ u8(self.vex_rm_bits(target) | vex_map_0f38@compiler/x86).byte()
-    ++ u8((if wide { vex_wide@compiler/x86 } else { 0 }) | ((~count & vex_register_bits@compiler/x86) << vex_register_shift@compiler/x86)
-      | shift_prefix_of(kind)).byte()
-    ++ shift_by_register_opcode ++ u8(self.modrm_low | reg_bits@compiler/x86(target)).byte() ++ self.disp).raw@compiler/x86()
-}
-test shift_operand_names_its_target_its_value_and_its_count {
-  let r9 = RmOperand@compiler/x86(modrm_low: register_direct@compiler/x86 | 1, extended: true, disp: "");
-  r9.shift_operand(register_rbx@compiler/x86, true, &shift_left_kind@compiler/x86, register_rcx@compiler/x86) == "\xC4\xC2\xF1\xF7\xD9".raw@compiler/x86()
-}
-
-pub fn shift_kind_of(self: ArithOp@compiler/check/checked, kind: IntKind@compiler/source) -> bytes {
+pub fn shift_kind_of(self: ArithOp@compiler/check/checked, kind: IntKind@compiler/source) -> Shift@qdx_x86 {
   if self == ArithShiftLeft@compiler/check/checked() { shift_left_kind@compiler/x86 }
   else if self == ArithShiftRight@compiler/check/checked() and kind.int_signed() { shift_right_kind@compiler/x86 }
   else { shift_right_zero_kind@compiler/x86 }
-}
-
-pub fn register_operand(self: i64) -> RmOperand@compiler/x86 {
-  RmOperand@compiler/x86(modrm_low: register_direct@compiler/x86 | (self & register_low_bits@compiler/x86), extended: self.is_extended@compiler/x86(), disp: "")
 }
 
 pub record CountHeld { code: Code@compiler/x86[Destination@compiler/destination], register: i64 }
@@ -243,15 +213,13 @@ pub fn hold_count(self: &OrderedMap@std/collections/ordered_map[string, Place@co
   match held {
     Some(number) => CountHeld(code: CEmpty(), register: number),
     None() => {
-      let kept_low = if bits < narrow_width { and_rcx_imm8@compiler/x86(bits - 1) } else { CEmpty() };
+      let kept_low = if bits < narrow_width { masking@compiler/x86().apply_immediate(register_rcx@compiler/x86, bits - 1) } else { CEmpty() };
       CountHeld(code: self.load_rcx@compiler/places(&count).seq(kept_low), register: register_rcx@compiler/x86)
     }
   }
 }
 
 pub const low_half_mask: i64 = (1 << 32) - 1
-
-pub const mov_32_from_rm: bytes = "\x8B"
 
 pub fn low_half_into_eax(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], p: &Pending, a: Atom@compiler/ir/tree) -> Code@compiler/x86[Destination@compiler/destination] {
   match p.sum_of(&a) {
@@ -290,10 +258,9 @@ pub fn narrow_sum_into_rax(self: &OrderedMap@std/collections/ordered_map[string,
 pub fn mask_low_half_into_eax(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], a: Atom@compiler/ir/tree) -> Code@compiler/x86[Destination@compiler/destination] {
   match a.kind {
     AVar(name) => match self.place_of@compiler/places(&name) {
-      InRegister(number) => ((if number.is_extended@compiler/x86() { rex_extends_only_rm@compiler/x86.byte() } else { "" }) ++ mov_32_from_rm
-        ++ u8(register_direct_rax@compiler/x86 | (number & register_low_bits@compiler/x86)).byte()).raw@compiler/x86(),
-      InFrame(disp) => (mov_32_from_rm ++ frame_operand@compiler/x86(register_rax@compiler/x86, disp)).raw@compiler/x86(),
-      InRax() => (mov_32_from_rm ++ u8(register_direct_rax@compiler/x86).byte()).raw@compiler/x86(),
+      InRegister(number) => extend_into@compiler/x86(register_rax@compiler/x86, number, W32@compiler/x86(), false),
+      InFrame(disp) => load_32_at@compiler/x86(register_rax@compiler/x86, register_rbp@compiler/x86, disp),
+      InRax() => extend_into@compiler/x86(register_rax@compiler/x86, register_rax@compiler/x86, W32@compiler/x86(), false),
       InYmmFrame(_) | InYmm(_) | InYmm0() => panic("expected a gpr place in masked_low_half")
     },
     AInt(value) => mov_register_number@compiler/x86(register_rax@compiler/x86,value & low_half_mask),
@@ -303,23 +270,13 @@ pub fn mask_low_half_into_eax(self: &OrderedMap@std/collections/ordered_map[stri
   }
 }
 
-pub fn andn_into_rax(first: i64, second: &RmOperand@compiler/x86, wide: bool) -> Code@compiler/x86[Destination@compiler/destination] {
-  (vex_three_bytes@compiler/x86 ++ u8(second.vex_rm_bits(register_rax@compiler/x86) | vex_map_0f38@compiler/x86).byte()
-    ++ u8((if wide { vex_wide@compiler/x86 } else { 0 }) | ((~first & vex_register_bits@compiler/x86) << vex_register_shift@compiler/x86) | vex_no_prefix@compiler/x86).byte()
-    ++ andn_opcode@compiler/x86 ++ u8(second.modrm_low).byte() ++ second.disp).raw@compiler/x86()
-}
-
-pub fn rcx_operand() -> RmOperand@compiler/x86 {
-  RmOperand(modrm_low: register_direct@compiler/x86 | register_rcx@compiler/x86, extended: false, disp: "")
-}
-
 pub fn not_and(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], inverted: Atom@compiler/ir/tree, kept: Atom@compiler/ir/tree, wide: bool) -> Code@compiler/x86[Destination@compiler/destination] {
-  let general = self.load_rcx@compiler/places(&kept).seq3(self.load_rax@compiler/places(&inverted), andn_into_rax(register_rax@compiler/x86, &rcx_operand(), wide));
+  let general = self.load_rcx@compiler/places(&kept).seq3(self.load_rax@compiler/places(&inverted), andn_into@compiler/x86(register_rax@compiler/x86, register_rax@compiler/x86, &register_operand@compiler/x86(register_rcx@compiler/x86), wide));
   match inverted.atom_name@compiler/places() {
     None() => general,
     Some(name) => match self.place_of@compiler/places(name) {
       InRegister(number) => match self.rm_of(&kept) {
-        Some(operand) => andn_into_rax(number, &operand, wide),
+        Some(operand) => andn_into@compiler/x86(register_rax@compiler/x86, number, &operand, wide),
         None() => general
       },
       InFrame(_) | InRax() | InYmmFrame(_) | InYmm(_) | InYmm0() => general
@@ -379,14 +336,13 @@ pub const narrow_width: i64 = 32
 
 pub const wide_width: i64 = 64
 
-pub fn rm_of(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], a: &Atom@compiler/ir/tree) -> Option[RmOperand@compiler/x86] {
+pub fn rm_of(self: &OrderedMap@std/collections/ordered_map[string, Place@compiler/places], a: &Atom@compiler/ir/tree) -> Option[Operand@qdx_x86] {
   match a.atom_name@compiler/places() {
     None() => None(),
     Some(name) => match self.place_of@compiler/places(name) {
-      InRegister(number) => Some(value: RmOperand@compiler/x86(modrm_low: register_direct@compiler/x86 | (number & register_low_bits@compiler/x86),
-        extended: number.is_extended@compiler/x86(), disp: "")),
-      InRax() => Some(value: RmOperand@compiler/x86(modrm_low: register_direct_rax@compiler/x86, extended: false, disp: "")),
-      InFrame(disp) => Some(value: RmOperand@compiler/x86(modrm_low: frame_modrm_low@compiler/x86(disp), extended: false, disp: frame_disp@compiler/x86(disp))),
+      InRegister(number) => Some(value: register_operand@compiler/x86(number)),
+      InRax() => Some(value: register_operand@compiler/x86(register_rax@compiler/x86)),
+      InFrame(disp) => Some(value: in_frame@compiler/x86(disp)),
       InYmmFrame(_) | InYmm(_) | InYmm0() => None()
     }
   }
@@ -404,7 +360,7 @@ pub fn emit_rotation(self: &OrderedMap@std/collections/ordered_map[string, Place
   match args.at(1).written_int() {
     Some(count) => match self.rm_of(&args.at(0)) {
       Some(source) => if r.has_rorx() {
-        source.rorx_into_rax(r.wide(), right_count(r, count)).seq(rax_canonical_after_narrow_op(r.width))
+        source.rorx_into@compiler/x86(register_rax@compiler/x86, r.wide(), right_count(r, count)).seq(rax_canonical_after_narrow_op(r.width))
       } else {
         self.load_rax@compiler/places(&args.at(0))
           .seq3(rotate_rax_by@compiler/x86(r.width.width_of(), &r.kind, within_width(r, count)), rax_canonical_after_narrow_op(r.width))

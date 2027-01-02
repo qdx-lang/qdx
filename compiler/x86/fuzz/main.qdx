@@ -1,0 +1,199 @@
+const byte_registers: string = "al cl dl bl spl bpl sil dil r8b r9b r10b r11b r12b r13b r14b r15b"
+
+const word_registers: string = "ax cx dx bx sp bp si di r8w r9w r10w r11w r12w r13w r14w r15w"
+
+const half_registers: string = "eax ecx edx ebx esp ebp esi edi r8d r9d r10d r11d r12d r13d r14d r15d"
+
+const whole_registers: string = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15"
+
+const registers_count: i64 = 16
+
+const most_instructions: i64 = 300
+
+const sizes_of_memory: string = "BYTE WORD DWORD QWORD XMMWORD YMMWORD"
+
+const distance_room: bytes = "\x00\x00\x00\x00"
+
+fn text_of(self: &Kind, number: i64) -> string {
+  match self {
+    Byte() => byte_registers.split(" ").at(number).clone(),
+    Word() => word_registers.split(" ").at(number).clone(),
+    Half() => half_registers.split(" ").at(number).clone(),
+    Whole() => whole_registers.split(" ").at(number).clone(),
+    HalfVector() => "xmm" ++ number.to_text(),
+    WholeVector() => "ymm" ++ number.to_text()
+  }
+}
+
+fn hex(value: u64) -> string {
+  let digit = "0123456789abcdef".slice(i64(value & 15), i64(value & 15) + 1);
+  if value < 16 { digit } else { hex(value >> 4) ++ digit }
+}
+
+fn hex_of_bits(value: i64, bits: i64) -> string {
+  let kept = if bits == 64 { u64(value) } else { u64(value) & ((1 << u64(bits)) - 1) };
+  "0x" ++ hex(kept)
+}
+
+fn offset_text(offset: i64) -> string { if offset < 0 { "-0x" ++ hex(u64(-offset)) } else { "+0x" ++ hex(u64(offset)) } }
+
+record Written { text: string, value: i64 }
+
+fn number_written(self: &Number, random: &mut Random@std/test/fuzz) -> Written {
+  match self {
+    WithoutNumber() | ToPlace() => Written(text: "", value: 0),
+    Plain(bits) => {
+      let value = if bits == 64 { i64(random.choice(0xFFFF_FFFF_FFFF_FFFF)) } else { random.number(0, (1 << bits) - 1) };
+      Written(text: hex_of_bits(value, bits), value: value)
+    },
+    Extended(from, to) => {
+      let value = random.number(-(1 << (from - 1)), (1 << (from - 1)) - 1);
+      Written(text: hex_of_bits(value, to), value: value)
+    },
+    Above(least) => { let value = random.number(least, 127); Written(text: hex_of_bits(value, 8), value: value) }
+  }
+}
+
+record Chosen { operand: Operand@qdx_x86, text: string, is_distance: bool }
+
+fn offset_chosen(random: &mut Random@std/test/fuzz) -> i64 {
+  if random.chance(1, 4) { 0 } else if random.chance(1, 2) { random.number(-128, 127) } else { random.number(-(1 << 31), (1 << 31) - 1) }
+}
+
+fn has_no_offset(base: i64, offset: i64) -> bool { offset == 0 and base != rbp@qdx_x86 and base != r13@qdx_x86 }
+
+fn in_memory(random: &mut Random@std/test/fuzz, may_be_distance: bool) -> Chosen {
+  let base = random.number(0, registers_count - 1);
+  let name = Whole().text_of(base);
+  let offset = offset_chosen(&mut random);
+  let offset_shown = if has_no_offset(base, offset) { "" } else { offset_text(offset) };
+  let kind = random.number(0, if may_be_distance { 4 } else { 3 });
+  if kind == 0 { Chosen(operand: at@qdx_x86(base, offset), text: "[" ++ name ++ offset_shown ++ "]", is_distance: false) }
+  else if kind == 1 {
+    Chosen(operand: InMemory@qdx_x86(base: base, offset: offset, size: InFourBytes@qdx_x86()), text: "[" ++ name ++ offset_text(offset) ++ "]", is_distance: false)
+  }
+  else if kind == 2 {
+    let picked = random.number(0, registers_count - 2);
+    let index = if picked == rsp@qdx_x86 { r15@qdx_x86 } else { picked };
+    let (scale, shown) = random.one_of(&[(One@qdx_x86(), "1"), (Two@qdx_x86(), "2"), (Four@qdx_x86(), "4"), (Eight@qdx_x86(), "8")].to_vec()).clone();
+    Chosen(operand: at_item@qdx_x86(base, index, scale, offset), text: "[" ++ name ++ "+" ++ Whole().text_of(index) ++ "*" ++ shown ++ offset_shown ++ "]", is_distance: false)
+  }
+  else if kind == 3 { let place = random.number(0, 0x7FFF_FFFF); Chosen(operand: InThread@qdx_x86(offset: place), text: "gs:0x" ++ hex(u64(place)), is_distance: false) }
+  else { Chosen(operand: AtDistance@qdx_x86(), text: "[rip+0x0]", is_distance: true) }
+}
+
+fn operand_chosen(self: &Form, kind: &Kind, random: &mut Random@std/test/fuzz) -> Chosen {
+  let in_register = match &self.place {
+    Anywhere() => random.chance(1, 2),
+    InMemoryOnly() => false,
+    InRegisterOnly() => true
+  };
+  let has_number = match &self.number {
+    WithoutNumber() => false,
+    Plain(_) | Extended(..) | Above(_) | ToPlace() => true
+  };
+  if in_register {
+    let number = random.number(0, registers_count - 1);
+    Chosen(operand: InRegister@qdx_x86(number: number), text: kind.text_of(number), is_distance: false)
+  } else { in_memory(&mut random, not has_number) }
+}
+
+#[derive(Clone, Equal, Show)]
+record Instruction { written: bytes, text: string }
+
+fn instruction(name: &string, operands: Vec[string], number: string, written: bytes, leaves_room: bool) -> Instruction {
+  let shown = operands.push(number).retain(|part| part != "").join(",");
+  Instruction(written: if leaves_room { written ++ distance_room } else { written }, text: if shown == "" { name.clone() } else { name ++ " " ++ shown })
+}
+
+fn instruction_of(self: &Form, random: &mut Random@std/test/fuzz) -> Instruction {
+  let first = random.number(0, registers_count - 1);
+  let second = random.number(0, registers_count - 1);
+  let number = self.number.number_written(&mut random);
+  let value = number.value;
+  let encoding = &self.encoding;
+  match &self.shape {
+    RegisterFirst(register, operand) => {
+      let chosen = self.operand_chosen(&operand, &mut random);
+      instruction(&self.name, [register.text_of(first), chosen.text].to_vec(), number.text, encoding.write(first, &chosen.operand, value), chosen.is_distance)
+    },
+    OperandFirst(register, operand) => {
+      let chosen = self.operand_chosen(&operand, &mut random);
+      instruction(&self.name, [chosen.text, register.text_of(first)].to_vec(), number.text, encoding.write(first, &chosen.operand, value), chosen.is_distance)
+    },
+    SecondBetween(register, between, operand) => {
+      let chosen = self.operand_chosen(&operand, &mut random);
+      instruction(&self.name, [register.text_of(first), between.text_of(second), chosen.text].to_vec(), number.text, encoding.write_three(first, second, &chosen.operand, value), chosen.is_distance)
+    },
+    SecondLast(register, last, operand) => {
+      let chosen = self.operand_chosen(&operand, &mut random);
+      instruction(&self.name, [register.text_of(first), chosen.text, last.text_of(second)].to_vec(), number.text, encoding.write_three(first, second, &chosen.operand, value), chosen.is_distance)
+    },
+    Changed(changed, operand) => {
+      let chosen = self.operand_chosen(&operand, &mut random);
+      instruction(&self.name, [changed.text_of(first), chosen.text].to_vec(), number.text, encoding.write_changed(first, &chosen.operand, value), chosen.is_distance)
+    },
+    OperandOnly(operand) => {
+      let chosen = self.operand_chosen(&operand, &mut random);
+      instruction(&self.name, [chosen.text].to_vec(), number.text, encoding.write_one(&chosen.operand, value), chosen.is_distance)
+    },
+    OperandBeforeCount(operand) => {
+      let chosen = self.operand_chosen(&operand, &mut random);
+      instruction(&self.name, [chosen.text].to_vec(), "cl", encoding.write_one(&chosen.operand, value), chosen.is_distance)
+    },
+    InOpcode(register) => instruction(&self.name, [register.text_of(first)].to_vec(), number.text, encoding.write_in_opcode(first, value), false),
+    Alone(operands) => instruction(&self.name, [operands.clone()].to_vec(), number.text, encoding.write_alone(value), match &self.number {
+      ToPlace() => true,
+      WithoutNumber() | Plain(_) | Extended(..) | Above(_) => false
+    })
+  }
+}
+
+fn as_written_here(line: &string) -> Option[string] {
+  let start = line.index_of(":\t", 0)? + 2;
+  let shown = line.slice(start, line.index_of("#", start).unwrap_or(line.len()));
+  let plain = sizes_of_memory.split(" ").fold(shown, |text, size| text.replace(&(" " ++ size ++ " PTR "), " ").replace(&("," ++ size ++ " PTR "), ","));
+  let words = plain.split(" ").retain(|word| word != "");
+  let name = words.at(0);
+  let goes_to_a_place = words.len() == 2 and words.at(1).starts_with("0x") and (name.starts_with("j") or name == "call");
+  Some(value: if goes_to_a_place { name.clone() } else { words.join(" ").trim() })
+}
+test as_written_here_leaves_out_the_size_of_memory {
+  as_written_here("   4:\tadd    rcx,QWORD PTR [rip+0x0]        # 0xb") == Some(value: "add rcx,[rip+0x0]") and as_written_here("   4:\tje     0x1f") == Some(value: "je")
+    and as_written_here("Disassembly of section .data:") == None()
+}
+
+fn read_back(written: &bytes) -> Vec[string] using (io) {
+  let path = "build/fuzz/x86-" ++ own_id@std/os().to_text() ++ ".bin";
+  make_directories@std/os("build/fuzz").unwrap();
+  write_file@std/os(&path, written, mode_plain@std/os).unwrap();
+  let made = command_of@std/os/exec("/usr/bin/objdump", &["-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", "--no-show-raw-insn", "-z", path]).output().unwrap();
+  remove_tree@std/os(&path).unwrap();
+  let mut found = empty_vec();
+  for line in &made.stdout.to_string().unwrap().lines() {
+    match as_written_here(&line) {
+      Some(shown) => { found = found.push(shown); },
+      None() => ()
+    }
+  }
+  found
+}
+
+fn is_read_back(instructions: Vec[Instruction]) -> bool using (io) {
+  let wanted = instructions.map(|one| one.text.clone());
+  let found = read_back(&instructions.map(|one| one.written.clone()).join(""));
+  if wanted == found { true } else {
+    for at in 0..wanted.len() {
+      if at >= found.len() or wanted.at(at) != found.at(at) {
+        print_error_part("instruction {} is '{}' but objdump reads '{}'\n", at, wanted.at(at), if at < found.len() { found.at(at).clone() } else { "" });
+        break;
+      }
+    }
+    false
+  }
+}
+
+fn main() -> i64 {
+  let forms = every_form();
+  fuzz@std/test/fuzz("objdump reads back every instruction", 100, |random| random.vec_of(most_instructions, |one| one.one_of(&forms).instruction_of(&mut one)), |made| is_read_back(made))
+}

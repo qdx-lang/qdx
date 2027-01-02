@@ -1,6 +1,6 @@
 # The packages of the compiler
 
-Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_target` is built and `qdx_x86` is designed. The others follow one at a time, from the lowest up.
+Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_target` is built. `qdx_x86` is built. The others follow one at a time, from the lowest up.
 
 ## How a package is designed
 
@@ -165,7 +165,9 @@ compiler/x86/src/
   rex.qdx             how most instructions begin, and how their operands are written
   vex.qdx             how vector instructions and some others begin
   encoding.qdx        the description of an instruction, and writing one from it
-  instructions/       the descriptions, a file for each kind, as mov.qdx, add.qdx, shift.qdx and jmp.qdx
+  instructions/       the descriptions, a file for each kind, as mov.qdx, add.qdx, shift.qdx and jmp.qdx,
+                      and the beginnings they share in forms.qdx
+compiler/x86/fuzz/    a program that has objdump read random instructions back
 ```
 
 | File | In `cranelift-assembler-x64` |
@@ -176,12 +178,12 @@ compiler/x86/src/
 | `encoding.qdx` | `meta/src/dsl/encoding.rs`, `meta/src/generate/format.rs` |
 | `instructions/` | `meta/src/instructions/` |
 
-- **An instruction is described once, on one line,** close to how the manual of Intel writes it. Cranelift writes `rex(0x3).w().r()` for adding a register or memory of 64 bits to a register. Here the same line is a constant made by a `const fn`, so the compiler works it out and no build script is needed. Cranelift generates Rust code from its lines.
-- **Registers are operands.** `mov_rcx_rax` and 169 others like it have a register in their name today and bytes of their own. They become one description for each form of an instruction.
-- **Each form has its own name.** Adding two registers can be written in two ways of the same length, and both are in the list. So the code generator can keep the form it uses today, and the programs stay the same byte for byte while it moves over.
-- **No other package writes the bytes of an instruction.** Today 90 places in 23 files do.
+- **An instruction is described once, on one line,** close to how the manual of Intel writes it. Cranelift writes `rex(0x3).w().r()` for adding a register or memory of 64 bits to a register. Here the same line is a constant made by a `const fn`, so the compiler works it out and no build script is needed. Cranelift generates Rust code from its lines. What many lines share is a `const fn` of its own in `forms.qdx`, so `vector("\xFE")` is the whole description of `vpaddd`.
+- **Registers are operands.** `mov_rcx_rax` and 169 others like it had a register in their name and bytes of their own. Now there is one description for each form of an instruction.
+- **Each form has its own name.** Adding two registers can be written in two ways of the same length. Where the code generator used both, it now uses one.
+- **No other package writes the bytes of an instruction.** Before, 90 places in 23 files did. What is left outside is data, and the `int3` that fills the room between functions.
 - **A distance that is not known yet** is left to the code generator. `qdx_x86` writes the bytes before it. Labels, jumps to them and the order of code stay in the code generator, as in `machinst/buffer.rs` of Cranelift. The tree of code in `x86/code.qdx` goes there.
-- **Tested against another program.** Cranelift writes random instructions and has a disassembler of Intel read them back. A fuzzer in `fuzz/x86` does the same with `objdump`. It is not part of `check`, which needs no other program, as `fuzz/windows` is not.
+- **Tested against another program.** Cranelift writes random instructions and has a disassembler of Intel read them back. The fuzzer in `compiler/x86/fuzz` does the same with `objdump`, for every description. It is not part of `check`, which needs no other program, as `fuzz/windows` is not.
 - **Left out** are AVX-512 (`evex.rs`), since programs need only an x86-64-v3 processor, and the list of what a processor can do (`features.rs`), since every program needs the same. Registers that are not chosen yet (the trait `Registers`) are left out too, because instructions are written here after the registers are chosen.
 
-The order is the package with its descriptions first, then the code generator, one kind of instruction at a time.
+Measured on 2 January 2027, writing the instructions of the compiler itself takes 1.47 s where it took 1.40 s, because an instruction is put together from several small pieces. The whole build takes as long as before, 17.8 s.

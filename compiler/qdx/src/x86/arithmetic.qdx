@@ -1,135 +1,158 @@
+#[derive(Copy)]
 pub union Source { FromRegister(number: i64), FromFrame(disp: i64), FromImmediate(value: i64) }
 
-const imul_immediate: bytes = "\x69"
+fn lea_into[T](target: i64, place: &Operand@qdx_x86, wide: bool) -> Code[T] {
+  (if wide { lea_rm64@qdx_x86/instructions.write(target, place, 0) } else { lea_rm32@qdx_x86/instructions.write(target, place, 0) }).raw()
+}
 
-const imul_small_immediate: bytes = "\x6B"
-
-const test_opcode: bytes = "\x85"
-
-const group_immediate: bytes = "\x81"
-
-const shift_by_immediate: bytes = "\xC1"
-
-const negate_group: bytes = "\xF7"
-
-const negate_digit: i64 = 0xD8
-
-pub const small_immediate_group: bytes = "\x83"
-
-pub const xor_digit: i64 = 0xF0
+const no_index: i64 = register_rsp
 
 pub fn sum_into[T](target: i64, base: i64, s: &Source, wide: bool) -> Option[Code[T]] {
   match s {
-    FromRegister(index) => Some(value: (lea_rex(wide, target, index, base) ++ lea_rm
-      ++ u8(modrm_with_sib | reg_bits(target)).byte()
-      ++ u8(((index & register_low_bits) << sib_index_shift) | (base & register_low_bits)).byte()).raw()),
-    FromImmediate(value) => Some(value: (lea_rex(wide, target, 0, base) ++ lea_rm
-      ++ u8(modrm_with_sib_disp32 | reg_bits(target)).byte() ++ u8(sib_no_index | (base & register_low_bits)).byte()
-      ++ value.imm32()).raw()),
+    FromRegister(index) => Some(value: lea_into(target, &at_item@qdx_x86(base, index, One@qdx_x86(), 0), wide)),
+    FromImmediate(value) => Some(value: lea_into(target, &InItems@qdx_x86(base: base, index: no_index, scale: One@qdx_x86(), offset: value, size: InFourBytes@qdx_x86()), wide)),
     FromFrame(_) => None()
   }
 }
 
 pub fn sum_three_into[T](target: i64, base: i64, index: i64, disp: i64, wide: bool) -> Option[Code[T]] {
-  let b = if index == 4 or index == 12 { index } else { base };
-  let x = if index == 4 or index == 12 { base } else { index };
-  if x == 4 or x == 12 { None() }
-  else {
-    Some(value: (lea_rex(wide, target, x, b) ++ lea_rm
-      ++ u8(modrm_with_sib_disp32 | reg_bits(target)).byte()
-      ++ u8(((x & register_low_bits) << sib_index_shift) | (b & register_low_bits)).byte()
-      ++ disp.imm32()).raw())
+  let b = if index == register_rsp or index == register_r12 { index } else { base };
+  let x = if index == register_rsp or index == register_r12 { base } else { index };
+  if x == register_rsp or x == register_r12 { None() }
+  else { Some(value: lea_into(target, &InItems@qdx_x86(base: b, index: x, scale: One@qdx_x86(), offset: disp, size: InFourBytes@qdx_x86()), wide)) }
+}
+
+#[derive(Copy, Equal)]
+pub union Calculation { Adds(), Subtracts(), Multiplies(), Masks(), Merges(), Flips(), Compares() }
+
+#[derive(Copy)]
+pub record Operation { kind: Calculation, commutes: bool, wide: bool }
+
+pub fn adding() -> Operation { Operation(kind: Adds(), commutes: true, wide: true) }
+
+pub fn subtracting() -> Operation { Operation(kind: Subtracts(), commutes: false, wide: true) }
+
+pub fn multiplying() -> Operation { Operation(kind: Multiplies(), commutes: true, wide: true) }
+
+pub fn masking() -> Operation { Operation(kind: Masks(), commutes: true, wide: true) }
+
+pub fn merging() -> Operation { Operation(kind: Merges(), commutes: true, wide: true) }
+
+pub fn flipping() -> Operation { Operation(kind: Flips(), commutes: true, wide: true) }
+
+pub fn comparing() -> Operation { Operation(kind: Compares(), commutes: false, wide: true) }
+
+pub fn set_width(self: Operation, wide: bool) -> Operation { let mut updated = self; updated.wide = wide; updated }
+
+pub fn is_adding(self: &Operation) -> bool { self.kind == Adds() }
+
+pub fn fits_immediate(self: &Operation, value: i64) -> bool { not self.wide or (value >= imm32_lowest and value <= imm32_highest) }
+
+fn reading(self: &Operation) -> Encoding@qdx_x86 {
+  match self.kind {
+    Adds() => if self.wide { add_rm64@qdx_x86/instructions } else { add_rm32@qdx_x86/instructions },
+    Subtracts() => if self.wide { sub_rm64@qdx_x86/instructions } else { sub_rm32@qdx_x86/instructions },
+    Multiplies() => if self.wide { imul_rm64@qdx_x86/instructions } else { imul_rm32@qdx_x86/instructions },
+    Masks() => if self.wide { and_rm64@qdx_x86/instructions } else { and_rm32@qdx_x86/instructions },
+    Merges() => if self.wide { or_rm64@qdx_x86/instructions } else { or_rm32@qdx_x86/instructions },
+    Flips() => if self.wide { xor_rm64@qdx_x86/instructions } else { xor_rm32@qdx_x86/instructions },
+    Compares() => if self.wide { cmp_rm64@qdx_x86/instructions } else { cmp_rm32@qdx_x86/instructions }
   }
 }
 
-pub fn is_adding(self: &Operation) -> bool { self.from_rm == adding().from_rm }
+fn with_number(self: &Operation) -> Encoding@qdx_x86 {
+  match self.kind {
+    Adds() => if self.wide { add_mi64@qdx_x86/instructions } else { add_mi32@qdx_x86/instructions },
+    Subtracts() => if self.wide { sub_mi64@qdx_x86/instructions } else { sub_mi32@qdx_x86/instructions },
+    Multiplies() => if self.wide { imul_rmi64@qdx_x86/instructions } else { imul_rmi32@qdx_x86/instructions },
+    Masks() => if self.wide { and_mi64@qdx_x86/instructions } else { and_mi32@qdx_x86/instructions },
+    Merges() => if self.wide { or_mi64@qdx_x86/instructions } else { or_mi32@qdx_x86/instructions },
+    Flips() => if self.wide { xor_mi64@qdx_x86/instructions } else { xor_mi32@qdx_x86/instructions },
+    Compares() => if self.wide { cmp_mi64@qdx_x86/instructions } else { cmp_mi32@qdx_x86/instructions }
+  }
+}
+
+fn with_small_number(self: &Operation) -> Encoding@qdx_x86 {
+  match self.kind {
+    Adds() => if self.wide { add_mi64_8@qdx_x86/instructions } else { add_mi32_8@qdx_x86/instructions },
+    Subtracts() => if self.wide { sub_mi64_8@qdx_x86/instructions } else { sub_mi32_8@qdx_x86/instructions },
+    Multiplies() => if self.wide { imul_rmi64_8@qdx_x86/instructions } else { imul_rmi32_8@qdx_x86/instructions },
+    Masks() => if self.wide { and_mi64_8@qdx_x86/instructions } else { and_mi32_8@qdx_x86/instructions },
+    Merges() => if self.wide { or_mi64_8@qdx_x86/instructions } else { or_mi32_8@qdx_x86/instructions },
+    Flips() => if self.wide { xor_mi64_8@qdx_x86/instructions } else { xor_mi32_8@qdx_x86/instructions },
+    Compares() => if self.wide { cmp_mi64_8@qdx_x86/instructions } else { cmp_mi32_8@qdx_x86/instructions }
+  }
+}
+
+fn apply_operand[T](self: &Operation, target: i64, from: &Operand@qdx_x86) -> Code[T] { self.reading().write(target, from, 0).raw() }
 
 pub fn apply_into[T](self: &Operation, target: i64, s: &Source) -> Code[T] {
   match s {
-    FromRegister(number) => (rex_bytes(self.wide, target, number) ++ self.from_rm
-      ++ u8(register_direct | reg_bits(target) | (number & register_low_bits)).byte()).raw(),
-    FromFrame(disp) => (rex_bytes(self.wide, target, 0) ++ self.from_rm ++ frame_operand(target, disp)).raw(),
+    FromRegister(number) => self.apply_operand(target, &register_operand(number)),
+    FromFrame(disp) => self.apply_operand(target, &in_frame(disp)),
     FromImmediate(value) => self.apply_immediate(target, value)
   }
 }
 
-pub fn apply_from_index[T](self: &Operation, target: i64, base: i64, index: i64, disp: i64) -> Code[T] {
-  let sib = sib_scale_eight | ((index & register_low_bits) << sib_index_shift) | (base & register_low_bits);
-  (lea_rex(self.wide, target, index, base) ++ self.from_rm ++ u8(modrm_with_sib_disp8 | reg_bits(target)).byte() ++ u8(sib).byte() ++ disp.imm8()).raw()
-}
+pub fn apply_from_index[T](self: &Operation, target: i64, base: i64, index: i64, disp: i64) -> Code[T] { self.apply_operand(target, &item_near(base, index, W64(), disp)) }
 
-pub fn apply_from_field[T](self: &Operation, target: i64, base: i64, disp: i64) -> Code[T] {
-  let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
-  (rex_bytes(self.wide, target, base) ++ self.from_rm ++ u8(rm_frame_base | reg_bits(target) | (base & register_low_bits)).byte()
-    ++ sib ++ disp.imm32()).raw()
-}
+pub fn apply_from_field[T](self: &Operation, target: i64, base: i64, disp: i64) -> Code[T] { self.apply_operand(target, &far(base, disp)) }
+
+pub fn apply_at[T](self: &Operation, target: i64, base: i64, disp: i64) -> Code[T] { self.apply_operand(target, &at@qdx_x86(base, disp)) }
 
 pub fn apply_immediate[T](self: &Operation, target: i64, value: i64) -> Code[T] {
-  let small = value >= imm8_lowest and value <= imm8_highest;
-  let number = if small { value.imm8() } else { value.imm32() };
-  let both = u8(register_direct | reg_bits(target) | (target & register_low_bits)).byte();
-  if self.from_rm == comparing().from_rm and value == 0 {
-    (rex_bytes(self.wide, target, target) ++ test_opcode ++ both).raw()
-  } else if self.from_rm == multiplying().from_rm {
-    (rex_bytes(self.wide, target, target) ++ (if small { imul_small_immediate } else { imul_immediate }) ++ both ++ number).raw()
-  } else {
-    (rex_bytes(self.wide, 0, target) ++ (if small { small_immediate_group } else { group_immediate })
-      ++ u8(register_direct | (i64(self.immediate.byte_at(1)) & modrm_digit_bits) | (target & register_low_bits)).byte()
-      ++ number).raw()
+  if self.kind == Compares() and value == 0 { test_register(target, self.wide) }
+  else {
+    let encoding = if value >= imm8_lowest and value <= imm8_highest { self.with_small_number() } else { self.with_number() };
+    (if self.kind == Multiplies() { encoding.write(target, &register_operand(target), value) } else { encoding.write_one(&register_operand(target), value) }).raw()
   }
 }
 
-pub fn size_shifted_into[T](target: i64, kind: &bytes, count: i64, wide: bool) -> Code[T] {
-  (rex_bytes(wide, 0, target) ++ shift_by_immediate
-    ++ u8((i64(kind.byte_at(0)) & modrm_without_rm) | (target & register_low_bits)).byte() ++ count.imm8()).raw()
+pub fn apply_number_32[T](self: &Operation, target: i64, value: i64) -> Code[T] { self.with_number().write_one(&register_operand(target), value).raw() }
+
+pub fn apply_number_8[T](self: &Operation, target: i64, value: i64) -> Code[T] { self.with_small_number().write_one(&register_operand(target), value).raw() }
+
+pub fn add_number_at[T](base: i64, value: i64) -> Code[T] { add_mi64@qdx_x86/instructions.write_one(&at@qdx_x86(base, 0), value).raw() }
+
+pub fn test_register[T](number: i64, wide: bool) -> Code[T] {
+  (if wide { test_mr64@qdx_x86/instructions.write(number, &register_operand(number), 0) } else { test_mr32@qdx_x86/instructions.write(number, &register_operand(number), 0) }).raw()
 }
 
-pub fn shift_into[T](target: i64, kind: &bytes, count: i64) -> Code[T] {
-  size_shifted_into(target, kind, count, true)
+pub fn shift_into[T](target: i64, kind: &Shift@qdx_x86, count: i64) -> Code[T] { size_shifted_into(target, kind, count, true) }
+
+pub fn size_shifted_into[T](target: i64, kind: &Shift@qdx_x86, count: i64, wide: bool) -> Code[T] {
+  (if wide { shift_mi64@qdx_x86/instructions(kind) } else { shift_mi32@qdx_x86/instructions(kind) }).write_one(&register_operand(target), count).raw()
+}
+
+pub fn shift_by_rcx[T](target: i64, kind: &Shift@qdx_x86) -> Code[T] { shift_mc64@qdx_x86/instructions(kind).write_one(&register_operand(target), 0).raw() }
+
+pub fn shift_by_register[T](self: &Operand@qdx_x86, target: i64, wide: bool, kind: &Shift@qdx_x86, count: i64) -> Code[T] {
+  let encoding = match kind {
+    ShiftLeft() => if wide { shlx_rmv64@qdx_x86/instructions } else { shlx_rmv32@qdx_x86/instructions },
+    ShiftRight() => if wide { sarx_rmv64@qdx_x86/instructions } else { sarx_rmv32@qdx_x86/instructions },
+    ShiftRightZero() => if wide { shrx_rmv64@qdx_x86/instructions } else { shrx_rmv32@qdx_x86/instructions },
+    RotateLeft() | RotateRight() => panic("a rotation takes its count from a number or from cl")
+  };
+  encoding.write_three(target, count, self, 0).raw()
+}
+test shift_by_register_names_its_target_its_value_and_its_count {
+  register_operand(register_r9).shift_by_register[i64](register_rbx, true, &shift_left_kind, register_rcx) == "\xC4\xC2\xF1\xF7\xD9".raw()
 }
 
 pub fn negate_into[T](target: i64, wide: bool) -> Code[T] {
-  (rex_bytes(wide, 0, target) ++ negate_group ++ u8(negate_digit | (target & register_low_bits)).byte()).raw()
+  (if wide { neg_m64@qdx_x86/instructions.write_one(&register_operand(target), 0) } else { neg_m32@qdx_x86/instructions.write_one(&register_operand(target), 0) }).raw()
 }
 
-pub record Operation { from_rm: bytes, immediate: bytes, commutes: bool, wide: bool }
+pub fn invert_32[T](target: i64) -> Code[T] { not_m32@qdx_x86/instructions.write_one(&register_operand(target), 0).raw() }
 
-pub fn set_width(self: Operation, wide: bool) -> Operation {
-  if wide == self.wide { self } else { let mut updated = self; updated.wide = wide; updated }
-}
-
-pub fn fits_immediate(self: &Operation, value: i64) -> bool {
-  not self.wide or (value >= imm32_lowest and value <= imm32_highest)
-}
-
-pub fn adding() -> Operation { Operation(from_rm: "\x03", immediate: "\x81\xC0", commutes: true, wide: true) }
-
-pub fn subtracting() -> Operation { Operation(from_rm: "\x2B", immediate: "\x81\xE8", commutes: false, wide: true) }
-
-pub fn multiplying() -> Operation { Operation(from_rm: "\x0F\xAF", immediate: "\x69\xC0", commutes: true, wide: true) }
-
-pub fn masking() -> Operation { Operation(from_rm: "\x23", immediate: "\x81\xE0", commutes: true, wide: true) }
-
-pub fn merging() -> Operation { Operation(from_rm: "\x0B", immediate: "\x81\xC8", commutes: true, wide: true) }
-
-pub fn flipping() -> Operation { Operation(from_rm: "\x33", immediate: "\x81\xF0", commutes: true, wide: true) }
-
-pub fn comparing() -> Operation { Operation(from_rm: "\x3B", immediate: "\x81\xF8", commutes: false, wide: true) }
-
-pub fn compare_with_thread[T](target: i64, at: i64) -> Code[T] {
-  (thread_segment ++ u8(rex_for(true, target, 0)).byte() ++ comparing().from_rm ++ thread_operand(target, at)).raw()
-}
+pub fn compare_with_thread[T](target: i64, at: i64) -> Code[T] { comparing().apply_operand(target, &InThread@qdx_x86(offset: at)) }
 test compare_to_thread_compares_a_register_with_a_place_through_gs {
   compare_with_thread[i64](register_rax, 0x10) == "\x65\x48\x3B\x04\x25\x10\x00\x00\x00".raw()
 }
 
-pub fn with_register[T](self: &Operation, number: i64) -> Code[T] {
-  (rex_bytes(self.wide, register_rax, number) ++ self.from_rm ++ u8(register_direct_rax | (number & register_low_bits)).byte()).raw()
-}
+pub fn with_register[T](self: &Operation, number: i64) -> Code[T] { self.apply_operand(register_rax, &register_operand(number)) }
 
-pub fn with_frame[T](self: &Operation, disp: i64) -> Code[T] {
-  (rex_bytes(self.wide, register_rax, 0) ++ self.from_rm ++ frame_operand(register_rax, disp)).raw()
-}
+pub fn with_frame[T](self: &Operation, disp: i64) -> Code[T] { self.apply_operand(register_rax, &in_frame(disp)) }
 
 pub fn with_immediate[T](self: &Operation, value: i64) -> Code[T] { self.apply_immediate(register_rax, value) }
 
@@ -145,41 +168,75 @@ pub fn plus_number[T](target: i64, value: i64) -> Code[T] { adding().apply_immed
 
 pub fn compare_with_number[T](target: i64, value: i64) -> Code[T] { comparing().apply_immediate(target, value) }
 
+pub fn plus_at[T](target: i64, base: i64, disp: i64) -> Code[T] { adding().apply_at(target, base, disp) }
+
+pub fn minus_at[T](target: i64, base: i64, disp: i64) -> Code[T] { subtracting().apply_at(target, base, disp) }
+
+pub fn compare_at[T](target: i64, base: i64, disp: i64) -> Code[T] { comparing().apply_at(target, base, disp) }
+
+pub fn reserve_stack[T](size: i64) -> Code[T] { subtracting().apply_number_32(register_rsp, size) }
+
+pub fn test_low_byte[T](number: i64, bits: i64) -> Code[T] { test_mi8@qdx_x86/instructions.write_one(&register_operand(number), bits).raw() }
+
+pub fn touch_before[T](base: i64) -> Code[T] { test_mr8@qdx_x86/instructions.write(register_rax, &at@qdx_x86(base, -1), 0).raw() }
+
+pub fn add_at_item[T](base: i64, index: i64, source: i64) -> Code[T] { add_mr64@qdx_x86/instructions.write(source, &at_item@qdx_x86(base, index, One@qdx_x86(), 0), 0).raw() }
+
+pub fn cmp_32_at[T](base: i64, source: i64) -> Code[T] { cmp_mr32@qdx_x86/instructions.write(source, &at@qdx_x86(base, 0), 0).raw() }
+
+pub fn cmp_number_32_at[T](base: i64, value: i64) -> Code[T] { cmp_mi32@qdx_x86/instructions.write_one(&at@qdx_x86(base, 0), value).raw() }
+
+pub fn multiply[T](target: i64, source: i64) -> Code[T] { multiplying().apply_into(target, &FromRegister(number: source)) }
+
+pub fn multiply_rax_signed[T](source: i64) -> Code[T] { imul_m64@qdx_x86/instructions.write_one(&register_operand(source), 0).raw() }
+
+pub fn multiply_rax[T](source: i64) -> Code[T] { mul_m64@qdx_x86/instructions.write_one(&register_operand(source), 0).raw() }
+
+pub fn divide_signed[T](by: i64, wide: bool) -> Code[T] {
+  (if wide { idiv_m64@qdx_x86/instructions.write_one(&register_operand(by), 0) } else { idiv_m32@qdx_x86/instructions.write_one(&register_operand(by), 0) }).raw()
+}
+
+pub fn divide[T](by: i64, wide: bool) -> Code[T] {
+  (if wide { div_m64@qdx_x86/instructions.write_one(&register_operand(by), 0) } else { div_m32@qdx_x86/instructions.write_one(&register_operand(by), 0) }).raw()
+}
+
+pub fn cqo[T]() -> Code[T] { cqo@qdx_x86/instructions.write_alone(0).raw() }
+
+pub fn cdq[T]() -> Code[T] { cdq@qdx_x86/instructions.write_alone(0).raw() }
+
+pub fn set_to_zero[T](number: i64) -> Code[T] { xor_mr32@qdx_x86/instructions.write(number, &register_operand(number), 0).raw() }
+
 pub const table_entry_size: i64 = 4
 
 pub fn table_entry[T](distance: i64) -> Code[T] { CRelative(prefix: "", distance: distance) }
 
 pub fn is_table_entry(prefix: &bytes) -> bool { prefix == "" }
 
-const entry_read_back: bytes = "\x48\x63\x41\xFC"
-
-const entry_added_to_rcx: bytes = "\x48\x01\xC8"
-
-const jmp_rax: bytes = "\xFF\xE0"
-
-const lea_rcx_rip: bytes = "\x48\x8D\x0D"
-
 pub fn jump_through_table[T](index: i64) -> Code[T] {
   let rcx = register_rcx;
-  let rex = rex_wide | (if index.is_extended() { rex_extends_index } else { 0 });
-  let sib = sib_scale_four | ((index & register_low_bits) << sib_index_shift) | rcx;
-  let to_entry_end = (u8(rex).byte() ++ lea_rm ++ u8(modrm_with_sib | reg_bits(rcx)).byte() ++ u8(sib).byte()).raw();
-  let rest = to_entry_end.seq4(entry_read_back.raw(), entry_added_to_rcx.raw(), jmp_rax.raw());
-  CRelative(prefix: lea_rcx_rip, distance: rest.size() + table_entry_size).seq(rest)
+  let to_entry_end = lea_item(rcx, rcx, index, W32());
+  let rest = to_entry_end.seq4(load_small(register_rax, &at@qdx_x86(rcx, -table_entry_size), W32(), true), plus(register_rax, rcx), jump_register(register_rax));
+  lea_distance(rcx, rest.size() + table_entry_size).seq(rest)
 }
 test jump_through_table_lands_on_the_target_an_entry_names {
-  jump_through_table[i64](register_rax) == CRelative(prefix: lea_rcx_rip, distance: 17)
-    .seq("\x48\x8D\x0C\x81".raw().seq4(entry_read_back.raw(), entry_added_to_rcx.raw(), jmp_rax.raw()))
-    and jump_through_table[i64](register_r12) == CRelative(prefix: lea_rcx_rip, distance: 17)
-      .seq("\x4A\x8D\x0C\xA1".raw().seq4(entry_read_back.raw(), entry_added_to_rcx.raw(), jmp_rax.raw()))
+  jump_through_table[i64](register_rax) == CRelative(prefix: "\x48\x8D\x0D", distance: 17).seq("\x48\x8D\x0C\x81".raw().seq4("\x48\x63\x41\xFC".raw(), "\x48\x03\xC1".raw(), "\xFF\xE0".raw()))
+    and jump_through_table[i64](register_r12) == CRelative(prefix: "\x48\x8D\x0D", distance: 17).seq("\x4A\x8D\x0C\xA1".raw().seq4("\x48\x63\x41\xFC".raw(), "\x48\x03\xC1".raw(), "\xFF\xE0".raw()))
 }
 
-const bit_test_opcode: bytes = "\x0F\xA3"
-
-pub fn test_bit[T](bits: i64, index: i64) -> Code[T] {
-  (u8(wide_rex(index, bits)).byte() ++ bit_test_opcode ++ u8(direct_modrm(index, bits)).byte()).raw()
-}
+pub fn test_bit[T](bits: i64, index: i64) -> Code[T] { bt_mr64@qdx_x86/instructions.write(index, &register_operand(bits), 0).raw() }
 test test_bit_reads_the_bit_an_index_register_names {
   test_bit[i64](register_rcx, register_rax) == "\x48\x0F\xA3\xC1".raw()
     and test_bit[i64](register_rcx, register_r10) == "\x4C\x0F\xA3\xD1".raw()
+}
+
+pub fn test_bit_at[T](base: i64, index: i64) -> Code[T] { bt_mr64@qdx_x86/instructions.write(index, &at@qdx_x86(base, 0), 0).raw() }
+
+pub fn set_bit_at[T](base: i64, index: i64) -> Code[T] { bts_mr64@qdx_x86/instructions.write(index, &at@qdx_x86(base, 0), 0).raw() }
+
+pub fn rorx_into[T](self: &Operand@qdx_x86, target: i64, wide: bool, count: i64) -> Code[T] {
+  (if wide { rorx_rmi64@qdx_x86/instructions.write(target, self, count) } else { rorx_rmi32@qdx_x86/instructions.write(target, self, count) }).raw()
+}
+
+pub fn andn_into[T](target: i64, first: i64, second: &Operand@qdx_x86, wide: bool) -> Code[T] {
+  (if wide { andn_rvm64@qdx_x86/instructions.write_three(target, first, second, 0) } else { andn_rvm32@qdx_x86/instructions.write_three(target, first, second, 0) }).raw()
 }

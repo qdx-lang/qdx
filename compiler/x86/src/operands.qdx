@@ -1,0 +1,118 @@
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union Scale { One(), Two(), Four(), Eight() }
+
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union OffsetSize { Shortest(), InOneByte(), InFourBytes() }
+
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union Operand {
+  InRegister(number: i64),
+  InMemory(base: i64, offset: i64, size: OffsetSize),
+  InItems(base: i64, index: i64, scale: Scale, offset: i64, size: OffsetSize),
+  InThread(offset: i64),
+  AtDistance()
+}
+
+pub const fn at(base: i64, offset: i64) -> Operand { InMemory(base: base, offset: offset, size: Shortest()) }
+
+pub const fn at_item(base: i64, index: i64, scale: Scale, offset: i64) -> Operand { InItems(base: base, index: index, scale: scale, offset: offset, size: Shortest()) }
+
+const operand_is_register: i64 = 0xC0
+
+const offset_of_one_byte: i64 = 0x40
+
+const offset_of_four_bytes: i64 = 0x80
+
+const operand_bits: i64 = 3
+
+const with_second_byte: i64 = 4
+
+const no_index: i64 = 4
+
+const no_base: i64 = 5
+
+const distance_from_here: i64 = 5
+
+const lowest_in_one_byte: i64 = -128
+
+const highest_in_one_byte: i64 = 127
+
+const fn one_byte(self: i64) -> bytes { u8(self).byte() }
+
+const fn four_bytes(self: i64) -> bytes { u32(self).to_le_bytes() }
+
+const fn size_for(self: OffsetSize, base: i64, offset: i64) -> Option[OffsetSize] {
+  match self {
+    InOneByte() | InFourBytes() => Some(value: self),
+    Shortest() =>
+      if offset == 0 and base.low_part() != rbp { None() }
+      else if offset >= lowest_in_one_byte and offset <= highest_in_one_byte { Some(value: InOneByte()) }
+      else { Some(value: InFourBytes()) }
+  }
+}
+test size_for_leaves_out_an_offset_of_zero_except_from_rbp_and_r13 {
+  Shortest().size_for(rax, 0) == None() and Shortest().size_for(rbp, 0) == Some(value: InOneByte()) and Shortest().size_for(r13, 0) == Some(value: InOneByte())
+    and Shortest().size_for(rax, -128) == Some(value: InOneByte()) and Shortest().size_for(rax, 128) == Some(value: InFourBytes()) and InFourBytes().size_for(rax, 0) == Some(value: InFourBytes())
+}
+
+const fn mark_of(size: &Option[OffsetSize]) -> i64 {
+  match size {
+    None() => 0,
+    Some(found) => if found == InOneByte() { offset_of_one_byte } else { offset_of_four_bytes }
+  }
+}
+
+const fn offset_bytes(size: &Option[OffsetSize], offset: i64) -> bytes {
+  match size {
+    None() => "",
+    Some(found) => if found == InOneByte() { offset.one_byte() } else { offset.four_bytes() }
+  }
+}
+
+const fn scale_mark(self: Scale) -> i64 {
+  match self {
+    One() => 0,
+    Two() => 0x40,
+    Four() => 0x80,
+    Eight() => 0xC0
+  }
+}
+
+const fn bytes_with(self: &Operand, middle: i64) -> bytes {
+  let shifted = middle.low_part() << operand_bits;
+  match self {
+    InRegister(number) => (operand_is_register | shifted | number.low_part()).one_byte(),
+    InMemory(base, offset, size) => {
+      let written = size.size_for(base, offset);
+      let second = if base.low_part() == rsp { ((no_index << operand_bits) | rsp).one_byte() } else { "" };
+      (mark_of(&written) | shifted | base.low_part()).one_byte() ++ second ++ offset_bytes(&written, offset)
+    },
+    InItems(base, index, scale, offset, size) => {
+      let written = size.size_for(base, offset);
+      (mark_of(&written) | shifted | with_second_byte).one_byte() ++ (scale.scale_mark() | (index.low_part() << operand_bits) | base.low_part()).one_byte() ++ offset_bytes(&written, offset)
+    },
+    InThread(offset) => (shifted | with_second_byte).one_byte() ++ ((no_index << operand_bits) | no_base).one_byte() ++ offset.four_bytes(),
+    AtDistance() => (shifted | distance_from_here).one_byte()
+  }
+}
+test bytes_with_writes_each_kind_of_operand {
+  InRegister(number: rdx).bytes_with(r9) == "\xCA" and at(rbp, 16).bytes_with(r9) == "\x4D\x10" and at(rax, 0).bytes_with(rcx) == "\x08"
+    and at(rsp, 0).bytes_with(rdx) == "\x14\x24" and at_item(rbx, rsi, Eight(), 16).bytes_with(r9) == "\x4C\xF3\x10"
+    and InMemory(base: rbx, offset: 16, size: InFourBytes()).bytes_with(r9) == "\x8B\x10\x00\x00\x00" and InThread(offset: 4).bytes_with(r9) == "\x0C\x25\x04\x00\x00\x00"
+    and AtDistance().bytes_with(rcx) == "\x0D"
+}
+
+const fn has_extended_base(self: &Operand) -> bool {
+  match self {
+    InRegister(number) => number.is_extended(),
+    InMemory(base, _, _) | InItems(base, _, _, _, _) => base.is_extended(),
+    InThread(_) | AtDistance() => false
+  }
+}
+
+const fn has_extended_index(self: &Operand) -> bool {
+  match self {
+    InItems(_, index, _, _, _) => index.is_extended(),
+    InRegister(_) | InMemory(..) | InThread(_) | AtDistance() => false
+  }
+}
