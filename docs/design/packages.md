@@ -38,8 +38,8 @@ The new way is built beside the old one. The tests and the fuzzer compare what t
 
 1. The features in `qdx_x86` and the level in `qdx_target`, then `qdx_object`. Nothing below changes their shape.
 2. `mir.md`, and `lir.md` brought up to it. Both decide what the packages beside them look like.
-3. `qdx_ast` with the parser, `qdx_ty`, and `qdx_hir` with `resolve`, which are built. Then `qdx_thir`, the checked tree, whose design is below.
-4. `qdx_mir`, and the check of moves and borrows on it.
+3. `qdx_ast` with the parser, `qdx_ty`, and `qdx_hir` with `resolve`, which are built. Then `qdx_thir`, the checked tree, which the checker writes.
+4. `qdx_mir`, and the check of moves and borrows on it, which are built. After that the copies and the macros are moved to `qdx_thir`.
 5. `qdx_lir`, made from it.
 6. `qdx_codegen` and `qdx_runtime`, made for `qdx_lir`. Picking the form of an instruction and the order of code, which are in `compiler/qdx/src/x86` today, are written again there.
 7. The folders `ir`, `codegen`, `places`, `destination`, `runtime` and `x86` are deleted.
@@ -316,7 +316,7 @@ All three are built, on 2 January 2027. These parts are left.
 
 ## `qdx_thir`
 
-Status: the table of types is built in `qdx_ty/context`, and nothing uses it yet. The machine operations and `qdx_ty_utils` are built too. The rest is a design. The model is THIR of `rustc` (`rustc_middle/src/thir.rs`, and `rustc_mir_build/src/thir`, which makes it), read on 2 January 2027 at commit `8fa4b7b`.
+Status: built on 2 January 2027, and the checker writes it. Macros, copies and the old `ir` still read the old tree, which is made from the new one in `check/checked/from_thir.qdx` and `old_matches.qdx`. Both files go with the old tree. The model is THIR of `rustc` (`rustc_middle/src/thir.rs`, and `rustc_mir_build/src/thir`, which makes it), read on 2 January 2027 at commit `8fa4b7b`.
 
 - **Job.** A program after its types are checked. Every name is looked up, every expression has its type, and an operator on a type of the program is already the call it stands for. `qdx_mir` is made from it.
 - **In.** The `qdx_hir` of a function and what the checker found out about it.
@@ -332,7 +332,7 @@ qdx_hir -> check -> qdx_thir -> macros and copies -> qdx_mir
 | | Today | In `qdx_thir` | In `rustc` |
 | --- | --- | --- | --- |
 | The type of an expression | In some kinds of expression, and worked out again elsewhere | On every expression | `Expr.ty` |
-| A type | The whole type, copied to each place | A number into one table | `Ty` and `TyKind` |
+| A type | The whole type, copied to each place | A number into the table of the function | `Ty` and `TyKind` |
 | A function that is called | Text, as `show[Point]@std/fmt` | The number of its declaration, and its types | `Instance` |
 | A variable | Text | A number, with a list of the variables in the function | `LocalVarId` |
 | Operators | `ArithOp` and `CompareOp` | `BinOp` of `qdx_ast` | `BinOp` of MIR |
@@ -350,10 +350,10 @@ qdx_hir -> check -> qdx_thir -> macros and copies -> qdx_mir
 
 ### Where it differs from THIR
 
+- **Each function has its own table of types,** with its own list of variables and of functions it calls. One table for the program would have to be copied whole for each function that is checked in a region. A copy of a generic function then fills in its table once, and its tree stays as it is.
 - **The tree stays nested.** `rustc` keeps the expressions of a function in lists, and an expression has the numbers of its parts. It can, since it makes THIR once and then only reads it. Here macros and the copies of generic functions write parts of the tree anew, which is simple when a part holds its own parts.
 - **It is copied for each set of types.** `rustc` copies MIR instead. `mir.md` says why this is not possible here yet.
 - **It has what macros need.** Those are code as a value, the place where code is put in, and an expression that depends on a type which is not known yet.
-- **A `match` is already one choice between cases.** `rustc` keeps the patterns and takes them apart when it makes MIR. The checker does this today, and that stays.
 - **Nothing says where a temporary value ends** (`Scope`, `temp_scope_id`). It is needed when values are dropped (`O1`).
 
 ### What does not go into it
@@ -388,7 +388,7 @@ Before them, on 2 January 2027, each file came to be read once for every OS, whi
 
 1. `Ty` and `TyKind`, and the table of types, with arrays and numbers as arguments. Built on 2 January 2027.
 2. `intrinsic.qdx`, and `qdx_ty_utils` with the layouts. Built on 2 January 2027.
-3. `qdx_thir`, and the checker writes it, with types, numbers for variables and the operators of `qdx_ast`.
+3. `qdx_thir`, and the checker writes it, with types, numbers for variables, places, patterns and the operators of `qdx_ast`. Built on 2 January 2027, with `qdx_mir` made from it.
 4. `Instance` in the place of names. The copies and the macros use it. A type is worked out once for each set of types a function is copied for, and not in every place it stands (`I3`).
 5. What else reads the tree, which is `ambient`, `loops`, `hash`, `test` and the old `ir`. `ir` and `codegen` go on with names as text, so each `Instance` has its text made once, for them.
 
@@ -397,4 +397,4 @@ Before them, on 2 January 2027, each file came to be read once for every OS, whi
 
 ### How the table of types is passed
 
-It is passed along as `&mut` to what makes a type, and as a borrow to what reads one, as the table of names is. Counted on 2 January 2027, about 140 functions of the compiler make a type. About 25 of them work on the finished tree, in `mono`, `macros`, `hash`, `ambient`, `loops` and `ir`, and the others are in the checker and before it. The functions that call those 25 pass it on too, and how many they are is not counted. Nothing global is needed.
+Each function has its own table. It is passed along as `&mut` to what makes a type, and as a borrow to what reads one. Counted on 2 January 2027, about 140 functions of the compiler make a type. About 25 of them work on the finished tree, in `mono`, `macros`, `hash`, `ambient`, `loops` and `ir`, and the others are in the checker and before it. The functions that call those 25 pass it on too, and how many they are is not counted. Nothing global is needed.

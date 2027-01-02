@@ -1,0 +1,146 @@
+record Living { words: i64, number: Vec[i64], after: Vec[i64] }
+
+const not_followed: i64 = -1
+
+fn ends_a_region(self: &PlaceUse@qdx_mir) -> bool { self.context == UseWrite@qdx_mir() and self.place.projection.is_empty() }
+
+fn numbered(borrows: &Vec[BorrowData], locals: i64) -> (Vec[i64], i64) {
+  let mut number = vec_from(locals, |_| not_followed);
+  let mut count = 0;
+  for borrow in borrows { for local in borrow.holders { if number.at(local) == not_followed { number = number.with_at(local, count); count = count + 1; } } }
+  (number, count)
+}
+
+fn living_holders(self: &Body@qdx_mir, order: &Vec[BasicBlock@qdx_mir], uses: &PlaceUses@qdx_mir, borrows: &Vec[BorrowData]) -> Living {
+  let (number, count) = numbered(borrows, self.locals.len());
+  let words = words_for@qdx_mir_dataflow(count);
+  let mut made = vec_from(self.blocks.len() * words, |_| 0);
+  let mut ended = vec_from(self.blocks.len() * words, |_| 0);
+  for b in 0..order.len() {
+    let start = order.at(b).index * words;
+    let end = uses.starts.at(b + 1);
+    for back in 0..(end - uses.starts.at(b)) {
+      let use = &uses.all.at(end - 1 - back);
+      let holder = number.at(use.local);
+      if holder != not_followed {
+        if use.ends_a_region() { made = made.without_bit@qdx_mir_dataflow(start, holder); ended = ended.with_bit@qdx_mir_dataflow(start, holder); }
+        else { made = made.with_bit@qdx_mir_dataflow(start, holder); ended = ended.without_bit@qdx_mir_dataflow(start, holder); }
+      }
+    }
+  }
+  let after = self.living@qdx_mir_dataflow(order, &Effects@qdx_mir_dataflow(words: words, made: made, ended: ended));
+  Living(words: words, number: number, after: after)
+}
+
+record Conflict { use: i64, holders: Vec[i64] }
+
+record InBlock { dead_at: i64, conflicts: Vec[Conflict] }
+
+fn without_local(self: Vec[i64], local: i64) -> Vec[i64] { self.into_iter().filter(|other| other != local).collect() }
+
+fn within_block(self: &Living, uses: &PlaceUses@qdx_mir, borrow: &BorrowData, block: i64, row: i64, from: i64) -> InBlock {
+  let mut alive: Vec[i64] = empty_vec();
+  for local in borrow.holders { if self.after.has_bit@qdx_mir_dataflow(row * self.words, self.number.at(local)) { alive = alive.push(local); } }
+  let end = uses.starts.at(block + 1);
+  let mut dead_at = if alive.is_empty() { end } else { end + 1 };
+  let mut written: Option[i64] = None();
+  let mut conflicts: Vec[Conflict] = empty_vec();
+  let mut i = end;
+  while i > from {
+    i = i - 1;
+    let use = &uses.all.at(i);
+    if use.conflicts_with(borrow) and not alive.is_empty() { conflicts = conflicts.push(Conflict(use: i, holders: alive.clone())); }
+    if borrow.holders.contains(&use.local) {
+      if use.ends_a_region() { written = Some(value: use.local); } else if not alive.contains(&use.local) { alive = alive.push(use.local); }
+    }
+    if i == from or uses.all.at(i - 1).statement != use.statement {
+      match written { Some(local) => if not uses.is_read_in(i, end, local) { alive = alive.without_local(local); }, None() => () };
+      written = None();
+      if alive.is_empty() { dead_at = i; }
+    }
+  }
+  InBlock(dead_at: dead_at, conflicts: conflicts)
+}
+
+fn is_read_in(self: &PlaceUses@qdx_mir, from: i64, end: i64, local: i64) -> bool {
+  let statement = self.all.at(from).statement;
+  let mut i = from;
+  while i < end and self.all.at(i).statement == statement and (self.all.at(i).local != local or self.all.at(i).ends_a_region()) { i = i + 1; }
+  i < end and self.all.at(i).statement == statement
+}
+
+fn conflicts_with(self: &PlaceUse@qdx_mir, borrow: &BorrowData) -> bool { self.local == borrow.root and self.changes() and borrow.place.overlaps(&self.place) }
+
+record Point { block: i64, use: i64 }
+
+fn check_borrow(self: &Body@qdx_mir, order: &Vec[BasicBlock@qdx_mir], ranks: &Vec[i64], uses: &PlaceUses@qdx_mir, living: &Living, borrow: &BorrowData, regions: &Regions, found: &mut Vec[Refusal]) -> () {
+  let mut seen = vec_from(order.len(), |_| false);
+  let mut waiting = [Point(block: borrow.block, use: borrow.use + 1)].to_vec();
+  let mut next = 0;
+  while next < waiting.len() {
+    let block = waiting.at(next).block;
+    let from = waiting.at(next).use;
+    next = next + 1;
+    let end = uses.starts.at(block + 1);
+    let inside = living.within_block(uses, borrow, block, order.at(block).index, from);
+    for conflict in &inside.conflicts {
+      if conflict.use < inside.dead_at {
+        self.refuse_uses(uses, &self.first_uses(order, ranks, uses, &conflict.holders, block, conflict.use + 1), &uses.all.at(conflict.use), regions, &mut found);
+      }
+    }
+    if inside.dead_at > end {
+      let terminator = &self.blocks.at(order.at(block).index).terminator;
+      let mut way = 0;
+      while terminator.successor(way) != None() {
+        let to = ranks.at(terminator.successor(way).unwrap().index);
+        if not seen.at(to) { seen = seen.with_at(to, true); waiting = waiting.push(Point(block: to, use: uses.starts.at(to))); };
+        way = way + 1;
+      }
+    }
+  }
+}
+
+fn first_uses(self: &Body@qdx_mir, order: &Vec[BasicBlock@qdx_mir], ranks: &Vec[i64], uses: &PlaceUses@qdx_mir, holders: &Vec[i64], block: i64, from: i64) -> Vec[i64] {
+  let mut seen = vec_from(order.len(), |_| false);
+  let mut waiting = [Point(block: block, use: from)].to_vec();
+  let mut next = 0;
+  let mut first: Vec[i64] = empty_vec();
+  while next < waiting.len() {
+    let now = waiting.at(next).block;
+    let mut i = waiting.at(next).use;
+    next = next + 1;
+    let end = uses.starts.at(now + 1);
+    while i < end and not holders.contains(&uses.all.at(i).local) { i = i + 1; }
+    if i < end { if not uses.all.at(i).ends_a_region() and not first.contains(&i) { first = first.push(i); } }
+    else {
+      let terminator = &self.blocks.at(order.at(now).index).terminator;
+      let mut way = 0;
+      while terminator.successor(way) != None() {
+        let to = ranks.at(terminator.successor(way).unwrap().index);
+        if not seen.at(to) { seen = seen.with_at(to, true); waiting = waiting.push(Point(block: to, use: uses.starts.at(to))); };
+        way = way + 1;
+      }
+    }
+  }
+  first
+}
+
+fn refuse_uses(self: &Body@qdx_mir, uses: &PlaceUses@qdx_mir, first: &Vec[i64], change: &PlaceUse@qdx_mir, regions: &Regions, found: &mut Vec[Refusal]) -> () {
+  if first.is_empty() { found.refuse(change.span, &self.locals.at(change.local).name, if change.context == UseMove@qdx_mir() { GivenAway(at: change.span) } else { Changed(at: change.span) }); }
+  for i in first {
+    let use = &uses.all.at(i);
+    if change.context == UseMove@qdx_mir() { found.refuse(use.span, &self.locals.at(change.local).name, GivenAway(at: change.span)); }
+    else { found.refuse(use.span, &self.shown_name(regions, use.local), Changed(at: change.span)); }
+  }
+}
+
+fn check_borrows(self: &Body@qdx_mir, order: &Vec[BasicBlock@qdx_mir], uses: &PlaceUses@qdx_mir, regions: &Regions, found: &mut Vec[Refusal]) -> () {
+  let borrows = self.borrows_of(uses, regions, order.len());
+  if not borrows.is_empty() {
+    let living = self.living_holders(order, uses, &borrows);
+    let mut ranks = vec_from(self.blocks.len(), |_| not_followed);
+    for b in 0..order.len() { ranks = ranks.with_at(order.at(b).index, b); }
+    let placed = ranks;
+    for borrow in &borrows { self.check_borrow(order, &placed, uses, &living, &borrow, regions, &mut found); }
+  }
+}

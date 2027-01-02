@@ -1,0 +1,72 @@
+pub record MoveOut { use: i64, next: i64 }
+
+pub record MoveData { outs: Vec[MoveOut], heads: Vec[i64], number: Vec[i64] }
+
+pub const no_move: i64 = -1
+
+pub fn gather_moves(uses: &PlaceUses@qdx_mir, locals: i64, counts: fn(&PlaceUse@qdx_mir) -> bool) -> MoveData {
+  let mut moves = MoveData(outs: empty_vec(), heads: empty_vec(), number: empty_vec());
+  for i in 0..uses.all.len() {
+    let use = &uses.all.at(i);
+    if use.context == UseMove@qdx_mir() and counts(use) {
+      if moves.outs.is_empty() {
+        moves.heads = vec_from(locals, |_| no_move);
+        moves.number = vec_from(uses.all.len(), |_| no_move);
+      };
+      let next = moves.outs.len();
+      moves.outs = moves.outs.push(MoveOut(use: i, next: moves.heads.at(use.local)));
+      moves.heads = moves.heads.with_at(use.local, next);
+      moves.number = moves.number.with_at(i, next);
+    }
+  }
+  moves
+}
+
+pub fn has_none(self: &MoveData) -> bool { self.outs.is_empty() }
+
+pub fn place_moved['a](self: &MoveData, uses: &'a PlaceUses@qdx_mir, move: i64) -> &'a PlaceUse@qdx_mir { &uses.all.at(self.outs.at(move).use) }
+
+fn first_covered(self: &MoveData, uses: &PlaceUses@qdx_mir, place: &Place@qdx_mir, from: i64) -> i64 {
+  let mut next = from;
+  while next != no_move and not place.covers(&self.place_moved(uses, next).place) { next = self.outs.at(next).next; }
+  next
+}
+
+pub fn effects(self: &MoveData, uses: &PlaceUses@qdx_mir, order: &Vec[BasicBlock@qdx_mir], blocks: i64) -> Effects {
+  let words = words_for(self.outs.len());
+  let mut made = vec_from(blocks * words, |_| 0);
+  let mut ended = vec_from(blocks * words, |_| 0);
+  for b in 0..order.len() {
+    let start = order.at(b).index * words;
+    for i in uses.starts.at(b)..uses.starts.at(b + 1) {
+      made = self.after_use(uses, i, made, start, true);
+      ended = self.after_use(uses, i, ended, start, false);
+    }
+  }
+  Effects(words: words, made: made, ended: ended)
+}
+
+pub fn after_use(self: &MoveData, uses: &PlaceUses@qdx_mir, i: i64, bits: Vec[i64], start: i64, sets_moved: bool) -> Vec[i64] {
+  let use = &uses.all.at(i);
+  let moved = self.number.at(i);
+  let mut state = bits;
+  if moved != no_move { state = if sets_moved { state.with_bit(start, moved) } else { state.without_bit(start, moved) }; }
+  else if use.context == UseWrite@qdx_mir() {
+    let mut next = self.first_covered(uses, &use.place, self.heads.at(use.local));
+    while next != no_move {
+      state = if sets_moved { state.without_bit(start, next) } else { state.with_bit(start, next) };
+      next = self.first_covered(uses, &use.place, self.outs.at(next).next);
+    }
+  }
+  state
+}
+
+fn needs_the_whole(self: &PlaceUse@qdx_mir, moved: &Place@qdx_mir) -> bool {
+  if self.context == UseWrite@qdx_mir() { moved.projection.len() < self.place.projection.len() and moved.covers(&self.place) } else { moved.overlaps(&self.place) }
+}
+
+pub fn moved_before(self: &MoveData, uses: &PlaceUses@qdx_mir, state: &Vec[i64], use: &PlaceUse@qdx_mir) -> i64 {
+  let mut next = self.heads.at(use.local);
+  while next != no_move and not (state.has_bit(0, next) and use.needs_the_whole(&self.place_moved(uses, next).place)) { next = self.outs.at(next).next; }
+  next
+}

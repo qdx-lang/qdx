@@ -1,30 +1,33 @@
 const put_name: string = "$"
 
-fn into(self: &mut Builder, from: &Source, dest: &Place@qdx_mir, e: &Expr@qdx_thir, takes: bool) -> () {
+fn into(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, dest: &Place@qdx_mir, e: &Expr@qdx_thir) -> () {
   let at = e.span;
   match &e.kind.inside {
-    ExprNumber(_) | ExprBool(_) | ExprText(_) | ExprLocal(_) | ExprAmbient(_) | ExprField(..) | ExprDeref(_) | ExprBorrowMut(_) => self.use_into(from, dest, e, takes),
-    ExprSameValue(_) => { let place = self.as_place(from, e, takes); self.push_assign(at, dest, RvalueUse@qdx_mir(operand: if takes { self.consume(from, at, place, e.type) } else { copied(at, place) })); },
-    ExprFn(callee, captures) => if captures.is_empty() { self.use_into(from, dest, e, takes) } else {
-      let held = self.as_operands(from, &captures, |_| false);
+    ExprNumber(_) | ExprBool(_) | ExprText(_) | ExprLocal(_) | ExprAmbient(_) | ExprField(..) | ExprDeref(_) | ExprBorrowMut(_) => self.use_into(from, dest, e),
+    ExprSameValue(_) => {
+      let place = self.as_place(from, e);
+      let value = self.consume(from, at, place, e.type);
+      self.push_assign(at, dest, RvalueUse@qdx_mir(operand: value));
+    },
+    ExprFn(callee, captures) => if captures.is_empty() { self.use_into(from, dest, e) } else {
+      let held = self.as_read_operands(from, &captures);
       self.push_assign(at, dest, RvalueClosure@qdx_mir(callee: callee.index, captures: held));
     },
-    ExprUnary(op, operand) => { let value = self.as_operand(from, &operand, false); self.push_assign(at, dest, RvalueUnary@qdx_mir(op: op, operand: value)); },
+    ExprUnary(op, operand) => { let value = self.as_operand(from, &operand); self.push_assign(at, dest, RvalueUnary@qdx_mir(op: op, operand: value)); },
     ExprBinary(op, left, right) => { let value = self.as_binary(from, op, &left, &right); self.push_assign(at, dest, value); },
-    ExprCast(operand) => { let value = self.as_operand(from, &operand, false); self.push_assign(at, dest, RvalueCast@qdx_mir(operand: value)); },
-    ExprBorrow(operand) => { let place = self.as_place(from, &operand, false); self.push_assign(operand.span, dest, RvalueRef@qdx_mir(place: place)); },
-    ExprIf(cond, then_block, else_block) => self.if_into(from, dest, &cond, &then_block, &else_block, takes),
+    ExprCast(operand) => { let value = self.as_operand(from, &operand); self.push_assign(at, dest, RvalueCast@qdx_mir(operand: value)); },
+    ExprBorrow(operand) => { let place = self.as_place(from, &operand); self.push_assign(operand.span, dest, RvalueRef@qdx_mir(place: place)); },
+    ExprIf(cond, then_block, else_block) => self.if_into(from, dest, &cond, &then_block, &else_block),
     ExprCall(callee, args) => {
-      let name = &from.body.callee_of(callee).name;
-      let given = self.as_operands(from, &args, |i| not (from.facts.is_kept)(name, i));
+      let given = if from.body.callee_of(callee).name.is_slice_maker@qdx_ty() { self.as_read_operands(from, &args) } else { self.as_operands(from, &args) };
       self.call_into(e, dest, CallFn@qdx_mir(callee: callee.index), given);
     },
     ExprCallValue(callee, type_args, args, _) => {
-      let called = self.operand_before(from, &callee, last_with_steps(&args) >= 0, false);
-      let given = self.as_operands(from, &args, |_| true);
+      let called = self.read_before(from, &callee, last_with_steps(&args) >= 0);
+      let given = self.as_operands(from, &args);
       self.call_into(e, dest, CallValue@qdx_mir(value: called, type_args: type_args.clone()), given);
     },
-    ExprMachine(op, args) => if op.is_vec_item() { self.use_into(from, dest, e, takes) } else {
+    ExprMachine(op, args) => if op.is_vec_item() { self.use_into(from, dest, e) } else {
       let given = self.as_machine_operands(from, &op, &args);
       self.push_assign(at, dest, RvalueMachine@qdx_mir(op: op.clone(), args: given));
       self.stop_if_never(e.type);
@@ -33,29 +36,25 @@ fn into(self: &mut Builder, from: &Source, dest: &Place@qdx_mir, e: &Expr@qdx_th
       let value = self.as_aggregate(from, e, case_index, &fields);
       self.push_assign(at, dest, value);
     },
-    ExprBlock(body) => self.block_into(from, dest, &body, takes),
+    ExprBlock(body) => self.block_into(from, dest, &body),
     ExprRegion(body) => {
       self.push(at, StmtRegionStart@qdx_mir());
       let depth = self.scopes.len();
-      self.enter(ExitRegion());
-      self.block_into(from, dest, &body, takes);
+      self.enter(ExitRegion@qdx_mir_build/builder());
+      self.block_into(from, dest, &body);
       self.leave(at, depth, &Some(value: dest.clone()));
     },
-    ExprMatch(scrutinee, arms) => self.match_into(from, dest, &scrutinee, &arms, takes),
-    ExprMatchSlice(slice, item, empty, first, rest, filled) => {
-      let parts = SliceParts(item: item, first: first, rest: rest);
-      self.match_slice_into(from, dest, &slice, &parts, &empty, &filled, takes)
-    },
+    ExprMatch(scrutinee, arms) => self.match_into(from, dest, &scrutinee, &arms),
     ExprTry(operand, returned) => self.try_into(from, dest, e, &operand, &returned),
-    ExprWith(bindings, body) => self.with_into(from, dest, e, &bindings, &body, takes),
+    ExprWith(bindings, body) => self.with_into(from, dest, e, &bindings, &body),
     ExprAssign(place, value) => self.assign(from, at, &place, &value),
     ExprLoop(cond, body, next, _) => self.repeat(from, at, &cond, &body, &next),
     ExprLeave(again) => self.leave_loop(at, again),
     ExprShape(shape, types, args) => {
-      let given = self.as_operands(from, &args, |_| false);
+      let given = self.as_read_operands(from, &args);
       self.call_into(e, dest, CallMacro@qdx_mir(shape: shape.clone(), types: types.clone()), given);
     },
-    ExprByType(_, _, other) => self.into(from, dest, &other, takes),
+    ExprByType(_, _, other) => self.into(from, dest, &other),
     ExprCode(_, _, reads) => { let held = self.read_locals(from, at, &reads); self.push_assign(at, dest, RvalueCode@qdx_mir(reads: held)); },
     ExprPut(value) => {
       let held = self.read_locals(from, at, &value.locals_in_code(empty_vec()));
@@ -64,58 +63,58 @@ fn into(self: &mut Builder, from: &Source, dest: &Place@qdx_mir, e: &Expr@qdx_th
   }
 }
 
-fn use_into(self: &mut Builder, from: &Source, dest: &Place@qdx_mir, e: &Expr@qdx_thir, takes: bool) -> () {
-  let value = self.as_operand(from, e, takes);
+fn use_into(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, dest: &Place@qdx_mir, e: &Expr@qdx_thir) -> () {
+  let value = self.as_operand(from, e);
   self.push_assign(e.span, dest, RvalueUse@qdx_mir(operand: value));
 }
 
-fn stop_if_never(self: &mut Builder, type: Ty@qdx_ty/context) -> () {
+fn stop_if_never(self: &mut Builder@qdx_mir_build/builder, type: Ty@qdx_ty/context) -> () {
   if self.types.kind_of(type) == TyNever@qdx_ty/context() { self.go_nowhere(TermUnreachable@qdx_mir()); }
 }
 
-fn call_into(self: &mut Builder, e: &Expr@qdx_thir, dest: &Place@qdx_mir, called: Called@qdx_mir, args: Vec[Operand@qdx_mir]) -> () {
+fn call_into(self: &mut Builder@qdx_mir_build/builder, e: &Expr@qdx_thir, dest: &Place@qdx_mir, called: Called@qdx_mir, args: Vec[Operand@qdx_mir]) -> () {
   self.push(e.span, StmtCall@qdx_mir(place: dest.clone(), called: called, args: args));
   self.stop_if_never(e.type);
 }
 
-fn if_into(self: &mut Builder, from: &Source, dest: &Place@qdx_mir, cond: &Expr@qdx_thir, then_block: &Block@qdx_thir, else_block: &Block@qdx_thir, takes: bool) -> () {
-  let holds = self.as_operand(from, cond, false);
+fn if_into(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, dest: &Place@qdx_mir, cond: &Expr@qdx_thir, then_block: &Block@qdx_thir, else_block: &Block@qdx_thir) -> () {
+  let holds = self.as_operand(from, cond);
   let yes = self.new_block();
   let no = self.new_block();
   let after = self.new_block();
   self.terminate(TermSwitch@qdx_mir(value: holds, targets: [SwitchTarget@qdx_mir(value: 1, block: yes)].to_vec(), otherwise: Some(value: no)));
   self.start_block(yes);
-  self.block_into(from, dest, then_block, takes);
+  self.block_into(from, dest, then_block);
   self.goto(after);
   self.start_block(no);
-  self.block_into(from, dest, else_block, takes);
+  self.block_into(from, dest, else_block);
   self.goto(after);
   self.start_block(after);
 }
 
-fn with_into(self: &mut Builder, from: &Source, dest: &Place@qdx_mir, e: &Expr@qdx_thir, bindings: &Vec[AmbientBind@qdx_thir], body: &Block@qdx_thir, takes: bool) -> () {
+fn with_into(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, dest: &Place@qdx_mir, e: &Expr@qdx_thir, bindings: &Vec[AmbientBind@qdx_thir], body: &Block@qdx_thir) -> () {
   let mut values: Vec[Operand@qdx_mir] = vec_with_capacity(bindings.len());
-  for b in bindings { values = values.push(self.operand_before(from, &b.value, true, true)); }
+  for b in bindings { values = values.push(self.operand_before(from, &b.value, true)); }
   let depth = self.scopes.len();
   let mut next = 0;
   for value in values.into_iter() {
     let name = bindings.at(next).name.clone();
     self.push(e.span, StmtAmbientStart@qdx_mir(name: name.clone(), value: value));
-    self.enter(ExitAmbient(name: name));
+    self.enter(ExitAmbient@qdx_mir_build/builder(name: name));
     next = next + 1;
   }
-  self.block_into(from, dest, body, takes);
+  self.block_into(from, dest, body);
   self.leave(e.span, depth, &None());
 }
 
-fn walked(self: &Builder, place: &Place@qdx_thir) -> Option[LocalId@qdx_thir] {
+fn walked(self: &Builder@qdx_mir_build/builder, place: &Place@qdx_thir) -> Option[LocalId@qdx_thir] {
   match &place.root { RootLocal(local) => if place.steps.is_empty() and self.walking.contains(&local) { Some(value: local) } else { None() }, RootAmbient(_) => None() }
 }
 
-fn assign(self: &mut Builder, from: &Source, at: Span@qdx_span, place: &Place@qdx_thir, value: &Expr@qdx_thir) -> () {
+fn assign(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, at: Span@qdx_span, place: &Place@qdx_thir, value: &Expr@qdx_thir) -> () {
   match self.walked(place) {
     Some(local) => {
-      let inside = self.as_place(from, value, false);
+      let inside = self.as_place(from, value);
       let holder = self.place_of(from, local).local_of().unwrap();
       self.push_assign(value.span, &whole@qdx_mir(holder), RvalueRef@qdx_mir(place: inside));
     },
@@ -123,18 +122,18 @@ fn assign(self: &mut Builder, from: &Source, at: Span@qdx_span, place: &Place@qd
   }
 }
 
-fn write(self: &mut Builder, from: &Source, at: Span@qdx_span, place: &Place@qdx_thir, value: &Expr@qdx_thir) -> () {
+fn write(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, at: Span@qdx_span, place: &Place@qdx_thir, value: &Expr@qdx_thir) -> () {
   if value.kind.inside.is_branching() {
-    let held = self.as_temp(from, value, true);
+    let held = self.as_temp(from, value);
     let changed = self.place_changed(from, place);
     self.push_assign(at, &changed, RvalueUse@qdx_mir(operand: moved(value.span, whole@qdx_mir(held))));
   } else {
     let changed = self.place_changed(from, place);
-    self.into(from, &changed, value, true);
+    self.into(from, &changed, value);
   }
 }
 
-fn repeat(self: &mut Builder, from: &Source, at: Span@qdx_span, cond: &Expr@qdx_thir, body: &Block@qdx_thir, next: &Block@qdx_thir) -> () {
+fn repeat(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, at: Span@qdx_span, cond: &Expr@qdx_thir, body: &Block@qdx_thir, next: &Block@qdx_thir) -> () {
   let head = self.new_block();
   let inside = self.new_block();
   let again = self.new_block();
@@ -143,20 +142,20 @@ fn repeat(self: &mut Builder, from: &Source, at: Span@qdx_span, cond: &Expr@qdx_
   let nothing = whole@qdx_mir(self.add_temp(unit, at));
   self.goto(head);
   self.start_block(head);
-  let holds = self.as_operand(from, cond, false);
+  let holds = self.as_operand(from, cond);
   self.terminate(TermSwitch@qdx_mir(value: holds, targets: [SwitchTarget@qdx_mir(value: 1, block: inside)].to_vec(), otherwise: Some(value: done)));
-  self.loops = self.loops.push(LoopEnds(next: again, done: done, depth: self.scopes.len()));
+  self.loops = self.loops.push(LoopEnds@qdx_mir_build/builder(next: again, done: done, depth: self.scopes.len()));
   self.start_block(inside);
-  self.block_into(from, &nothing, body, false);
+  self.block_into(from, &nothing, body);
   self.goto(again);
   self.start_block(again);
-  self.block_into(from, &nothing, next, false);
+  self.block_into(from, &nothing, next);
   self.goto(head);
   self.loops = self.loops.without_last();
   self.start_block(done);
 }
 
-fn leave_loop(self: &mut Builder, at: Span@qdx_span, again: bool) -> () {
+fn leave_loop(self: &mut Builder@qdx_mir_build/builder, at: Span@qdx_span, again: bool) -> () {
   let (depth, block) = match self.loops.last() { Some(ends) => (ends.depth, if again { ends.next } else { ends.done }), None() => panic("a 'break' or 'continue' has no loop around it") };
   self.push_exits(at, depth, &None());
   self.go_nowhere(TermGoto@qdx_mir(block: block));

@@ -1,0 +1,263 @@
+fn as_constant(self: &Builder@qdx_mir_build/builder, e: &Expr@qdx_thir) -> Option[Constant@qdx_mir] {
+  let kind = &e.kind.inside;
+  match kind {
+    ExprNumber(value) => Some(value: ConstNumber@qdx_mir(value: value)),
+    ExprBool(value) => Some(value: ConstBool@qdx_mir(value: value)),
+    ExprText(text) => Some(value: ConstText@qdx_mir(text: text.clone())),
+    ExprFn(callee, captures) => if captures.is_empty() { Some(value: ConstFn@qdx_mir(callee: callee.index)) } else { None() },
+    ExprMake(_, fields) => if fields.is_empty() and self.is_unit(e.type) { Some(value: ConstUnit@qdx_mir()) } else { None() },
+    others => kind.is_no_constant()
+  }
+}
+
+fn is_no_constant(self: &ExprKind@qdx_thir) -> Option[Constant@qdx_mir] { None() }
+
+fn copied(span: Span@qdx_span, place: Place@qdx_mir) -> Operand@qdx_mir { Operand@qdx_mir(span: span, kind: OperandCopy@qdx_mir(place: place)) }
+
+fn moved(span: Span@qdx_span, place: Place@qdx_mir) -> Operand@qdx_mir { Operand@qdx_mir(span: span, kind: OperandMove@qdx_mir(place: place)) }
+
+fn constant(span: Span@qdx_span, value: Constant@qdx_mir) -> Operand@qdx_mir { Operand@qdx_mir(span: span, kind: OperandConst@qdx_mir(value: value)) }
+
+fn is_moved_from(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, place: &Place@qdx_mir, type: Ty@qdx_ty/context) -> bool {
+  match &place.base { BaseLocal(local) => not self.constants.contains(&local.index) and not self.is_copied(from, type), BaseAmbient(..) => false }
+}
+
+fn consume(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, span: Span@qdx_span, place: Place@qdx_mir, type: Ty@qdx_ty/context) -> Operand@qdx_mir {
+  if self.is_moved_from(from, &place, type) { moved(span, place) } else { copied(span, place) }
+}
+
+fn as_operand(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir) -> Operand@qdx_mir {
+  let kind = &e.kind.inside;
+  match self.as_constant(e) {
+    Some(value) => constant(e.span, value),
+    None() => match kind {
+      ExprBorrowMut(place) => Operand@qdx_mir(span: e.span, kind: OperandMut@qdx_mir(place: self.place_changed(from, &place))),
+      others => kind.consumed(&mut self, from, e)
+    }
+  }
+}
+
+fn consumed(self: &ExprKind@qdx_thir, b: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir) -> Operand@qdx_mir {
+  if self.is_place() { let place = b.as_place(from, e); b.consume(from, e.span, place, e.type) } else { moved(e.span, whole@qdx_mir(b.as_temp(from, e))) }
+}
+
+fn as_read_operand(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir) -> Operand@qdx_mir {
+  if self.as_constant(e) != None() or self.is_copied(from, e.type) { self.as_operand(from, e) }
+  else { let place = self.as_place(from, e); self.borrowed(e.span, place, e.type) }
+}
+
+fn borrowed(self: &mut Builder@qdx_mir_build/builder, span: Span@qdx_span, place: Place@qdx_mir, type: Ty@qdx_ty/context) -> Operand@qdx_mir {
+  let lent = self.borrow_of(type);
+  let temp = whole@qdx_mir(self.add_temp(lent, span));
+  self.push_assign(span, &temp, RvalueRef@qdx_mir(place: place));
+  copied(span, temp)
+}
+
+fn last_with_steps(args: &[Expr@qdx_thir]) -> i64 {
+  let mut last = args.len() - 1;
+  while last >= 0 and args.at(last).kind.inside.is_read_in_place() { last = last - 1; }
+  last
+}
+
+fn operand_before(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir, others_follow: bool) -> Operand@qdx_mir {
+  if others_follow and e.kind.inside.is_place() { moved(e.span, whole@qdx_mir(self.as_temp(from, e))) } else { self.as_operand(from, e) }
+}
+
+fn read_before(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir, others_follow: bool) -> Operand@qdx_mir {
+  if self.is_copied(from, e.type) { self.operand_before(from, e, others_follow) } else { self.as_read_operand(from, e) }
+}
+
+fn as_operands(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, args: &[Expr@qdx_thir]) -> Vec[Operand@qdx_mir] {
+  let last = last_with_steps(args);
+  let mut made: Vec[Operand@qdx_mir] = vec_with_capacity(args.len());
+  for i in 0..args.len() { made = made.push(self.operand_before(from, &args.at(i), i < last)); }
+  made
+}
+
+fn as_read_operands(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, args: &[Expr@qdx_thir]) -> Vec[Operand@qdx_mir] {
+  let last = last_with_steps(args);
+  let mut made: Vec[Operand@qdx_mir] = vec_with_capacity(args.len());
+  for i in 0..args.len() { made = made.push(self.read_before(from, &args.at(i), i < last)); }
+  made
+}
+
+fn as_temp(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir) -> Local@qdx_mir {
+  let temp = self.add_temp(e.type, e.span);
+  self.into(from, &whole@qdx_mir(temp), e);
+  temp
+}
+
+fn as_place(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir) -> Place@qdx_mir {
+  let kind = &e.kind.inside;
+  match kind {
+    ExprLocal(local) => self.place_of(from, local),
+    ExprAmbient(name) => Place@qdx_mir(base: BaseAmbient@qdx_mir(name: name.clone(), type: e.type), projection: empty_vec()),
+    ExprField(target, index) => { let inside = self.as_place(from, &target); inside.project(ElemField@qdx_mir(index: index, type: e.type)) },
+    ExprDeref(operand) => { let inside = self.as_place(from, &operand); inside.project(ElemDeref@qdx_mir(type: e.type)) },
+    ExprSameValue(operand) => { let inside = self.as_place(from, &operand); inside.project(ElemOpaqueCast@qdx_mir(type: e.type)) },
+    ExprMachine(op, args) => if op.is_vec_item() { self.place_of_item(from, e, &op, &args) } else { whole@qdx_mir(self.as_temp(from, e)) },
+    others => kind.in_a_temp(&mut self, from, e)
+  }
+}
+
+fn in_a_temp(self: &ExprKind@qdx_thir, b: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir) -> Place@qdx_mir { whole@qdx_mir(b.as_temp(from, e)) }
+
+fn is_checked_item(self: &MachineOp@qdx_ty) -> bool {
+  match self {
+    MVec(op) => match op {
+      VoAt(_) => true,
+      VoAtUnchecked(_) | VoEmpty() | VoOfLength(_) | VoPutRange(_) | VoWithCapacity(_) | VoWithAt(_) | VoPushed(_) | VoTruncated(_) | VoWithAtInPlace(_)
+        | VoPushedInPlace(_) | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) => false
+    },
+    others => self.is_no_place()
+  }
+}
+
+fn place_of_item(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir, op: &MachineOp@qdx_ty, args: &Vec[Expr@qdx_thir]) -> Place@qdx_mir {
+  let items = self.as_place(from, &args.at(0));
+  let index = self.as_temp(from, &args.at(1));
+  if op.is_checked_item() { self.stop_unless_inside(e.span, &items, index); };
+  items.project(ElemIndex@qdx_mir(index: index, type: e.type))
+}
+
+fn stop_unless_inside(self: &mut Builder@qdx_mir_build/builder, span: Span@qdx_span, items: &Place@qdx_mir, index: Local@qdx_mir) -> () {
+  let number = self.add_kind(TyInt@qdx_ty/context(kind: IkI64@qdx_ty()));
+  let word = self.add_kind(TyInt@qdx_ty/context(kind: IkU64@qdx_ty()));
+  let truth = self.add_kind(TyBool@qdx_ty/context());
+  let length = self.add_temp(number, span);
+  let limit = self.add_temp(word, span);
+  let place = self.add_temp(word, span);
+  let holds = self.add_temp(truth, span);
+  self.push_assign(span, &whole@qdx_mir(length), RvalueLen@qdx_mir(place: items.clone()));
+  self.push_assign(span, &whole@qdx_mir(limit), RvalueCast@qdx_mir(operand: copied(span, whole@qdx_mir(length))));
+  self.push_assign(span, &whole@qdx_mir(place), RvalueCast@qdx_mir(operand: copied(span, whole@qdx_mir(index))));
+  self.push_assign(span, &whole@qdx_mir(holds), RvalueBinary@qdx_mir(op: BinLt@qdx_ast(), left: copied(span, whole@qdx_mir(place)), right: copied(span, whole@qdx_mir(limit))));
+  self.push(span, StmtStopUnless@qdx_mir(holds: copied(span, whole@qdx_mir(holds)),
+    reason: StopIndex@qdx_mir(index: copied(span, whole@qdx_mir(index)), length: copied(span, whole@qdx_mir(length)))));
+}
+
+fn place_changed(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, place: &Place@qdx_thir) -> Place@qdx_mir {
+  let mut made = match &place.root {
+    RootLocal(local) => self.place_of(from, local),
+    RootAmbient(name) => Place@qdx_mir(base: BaseAmbient@qdx_mir(name: name.clone(), type: place.type), projection: empty_vec())
+  };
+  for step in &place.steps {
+    made = made.project(match step { StepField(index, type) => ElemField@qdx_mir(index: index, type: type), StepDeref(type) => ElemDeref@qdx_mir(type: type) });
+  }
+  made
+}
+
+fn takes_argument(self: &MachineOp@qdx_ty, index: i64) -> bool {
+  match self {
+    MOpaque(_) => true,
+    MVec(op) => match op {
+      VoWithAt(_) | VoPushed(_) | VoTruncated(_) => true,
+      VoPutRange(_) => index == 0,
+      VoAt(_) | VoAtUnchecked(_) | VoEmpty() | VoOfLength(_) | VoWithCapacity(_) | VoWithAtInPlace(_) | VoPushedInPlace(_) | VoTruncatedInPlace(_)
+        | VoTruncatedUnchecked(_) => false
+    },
+    others => self.is_no_place()
+  }
+}
+test takes_argument_is_for_an_operation_that_changes_a_vec {
+  let number = t_i64@qdx_ty();
+  MVec@qdx_ty(op: VoPushed@qdx_ty(elem: number.clone())).takes_argument(1) and MVec@qdx_ty(op: VoPutRange@qdx_ty(elem: number.clone())).takes_argument(0)
+    and not MVec@qdx_ty(op: VoPutRange@qdx_ty(elem: number)).takes_argument(1) and not MLen@qdx_ty().takes_argument(0)
+}
+
+fn as_machine_operands(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, op: &MachineOp@qdx_ty, args: &[Expr@qdx_thir]) -> Vec[Operand@qdx_mir] {
+  let mut made: Vec[Operand@qdx_mir] = vec_with_capacity(args.len());
+  let last = last_with_steps(args);
+  for i in 0..args.len() {
+    let arg = &args.at(i);
+    made = made.push(if op.takes_argument(i) { self.as_operand(from, arg) } else { self.read_before(from, arg, i < last) });
+  }
+  made
+}
+
+fn as_aggregate(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, e: &Expr@qdx_thir, case_index: i64, fields: &Vec[FieldExpr@qdx_thir]) -> Rvalue@qdx_mir {
+  let is_slice = self.types.kind_of(e.type).is_slice@qdx_mir_build/builder();
+  let mut last = fields.len() - 1;
+  while last >= 0 and fields.at(last).value.kind.inside.is_read_in_place() { last = last - 1; }
+  let mut slots: Vec[Option[Operand@qdx_mir]] = vec_from(fields.len(), |_| None());
+  for i in 0..fields.len() {
+    let field = &fields.at(i);
+    let value = if is_slice { self.read_before(from, &field.value, i < last) } else { self.operand_before(from, &field.value, i < last) };
+    slots = slots.with_at(field.index, Some(value: value));
+  }
+  RvalueAggregate@qdx_mir(case_index: case_index, fields: slots.into_iter().map(|slot| slot.unwrap()).collect())
+}
+
+fn as_binary(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, op: BinOp@qdx_ast, left: &Expr@qdx_thir, right: &Expr@qdx_thir) -> Rvalue@qdx_mir {
+  let l = self.read_before(from, left, not right.kind.inside.is_read_in_place());
+  let r = self.as_read_operand(from, right);
+  RvalueBinary@qdx_mir(op: op, left: l, right: r)
+}
+
+fn read_locals(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, span: Span@qdx_span, reads: &Vec[LocalId@qdx_thir]) -> Vec[Operand@qdx_mir] {
+  let mut made: Vec[Operand@qdx_mir] = vec_with_capacity(reads.len());
+  for local in reads {
+    let place = self.place_of(from, local);
+    let type = from.body.local_of(local).type;
+    made = made.push(if self.is_copied(from, type) { copied(span, place) } else { self.borrowed(span, place, type) });
+  }
+  made
+}
+
+fn locals_in_code(self: &Expr@qdx_thir, found: Vec[LocalId@qdx_thir]) -> Vec[LocalId@qdx_thir] {
+  let kind = &self.kind.inside;
+  match kind {
+    ExprCode(_, _, reads) => found ++ reads.clone(),
+    others => kind.fold_parts[Expr@qdx_thir](found, |all, e| e.locals_in_code(all))
+  }
+}
+
+fn is_vec_item(self: &MachineOp@qdx_ty) -> bool {
+  match self {
+    MVec(op) => match op {
+      VoAt(_) | VoAtUnchecked(_) => true,
+      VoEmpty() | VoOfLength(_) | VoPutRange(_) | VoWithCapacity(_) | VoWithAt(_) | VoPushed(_) | VoTruncated(_) | VoWithAtInPlace(_) | VoPushedInPlace(_)
+        | VoTruncatedInPlace(_) | VoTruncatedUnchecked(_) => false
+    },
+    others => self.is_no_place()
+  }
+}
+
+fn is_no_place(self: &MachineOp@qdx_ty) -> bool { false }
+
+fn is_place(self: &ExprKind@qdx_thir) -> bool {
+  match self {
+    ExprLocal(_) | ExprAmbient(_) | ExprField(..) | ExprDeref(_) => true,
+    ExprSameValue(inside) => inside.kind.inside.is_place(),
+    ExprMachine(op, _) => op.is_vec_item(),
+    others => self.is_a_value()
+  }
+}
+
+fn is_a_value(self: &ExprKind@qdx_thir) -> bool { false }
+
+fn is_read_in_place(self: &ExprKind@qdx_thir) -> bool {
+  match self {
+    ExprNumber(_) | ExprBool(_) | ExprText(_) | ExprLocal(_) | ExprAmbient(_) | ExprBorrowMut(_) => true,
+    ExprField(inside, _) | ExprDeref(inside) | ExprSameValue(inside) => inside.kind.inside.is_read_in_place(),
+    ExprFn(_, captures) => captures.is_empty(),
+    ExprMake(_, fields) => fields.is_empty(),
+    others => self.is_a_value()
+  }
+}
+test is_read_in_place_is_for_what_needs_no_step_of_its_own {
+  let node: fn(ExprKind@qdx_thir) -> Expr@qdx_thir = |kind| Expr@qdx_thir(span: no_span@qdx_span(), type: Ty@qdx_ty/context(index: 0), kind: box(kind));
+  let local = ExprLocal@qdx_thir(local: LocalId@qdx_thir(index: 0));
+  let borrowed = ExprBorrow@qdx_thir(operand: node(local.clone()));
+  local.is_read_in_place() and ExprField@qdx_thir(target: node(local.clone()), index: 1).is_read_in_place() and not borrowed.is_read_in_place()
+    and not ExprField@qdx_thir(target: node(borrowed), index: 1).is_read_in_place()
+}
+
+fn is_branching(self: &ExprKind@qdx_thir) -> bool {
+  match self {
+    ExprIf(..) | ExprBlock(_) | ExprRegion(_) | ExprMatch(..) | ExprTry(..) | ExprWith(..) | ExprLoop(..) | ExprByType(..) => true,
+    others => self.is_a_value()
+  }
+}
+
+fn is_something(self: &TyKind@qdx_ty/context) -> bool { false }

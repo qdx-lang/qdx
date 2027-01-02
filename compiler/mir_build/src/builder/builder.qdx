@@ -1,0 +1,96 @@
+pub record Facts { is_copied: fn(&Ty@qdx_ty) -> bool, is_constant: fn(i64) -> bool }
+
+pub record Source['a] { body: &'a Body@qdx_thir, facts: &'a Facts }
+
+pub record LoopEnds { next: BasicBlock@qdx_mir, done: BasicBlock@qdx_mir, depth: i64 }
+
+pub union Copied { NotAsked(), IsCopied(), IsMoved() }
+
+pub record Builder {
+  types: Types@qdx_ty/context, copied: Vec[Copied], locals: Vec[LocalDecl@qdx_mir], constants: Vec[i64], places: Vec[Option[Place@qdx_mir]], walking: Vec[LocalId@qdx_thir],
+  statements: Vec[Statement@qdx_mir], blocks: Vec[BasicBlockData@qdx_mir], block: BasicBlock@qdx_mir, start: i64,
+  scopes: Vec[ScopeExit], loops: Vec[LoopEnds], end: BasicBlock@qdx_mir
+}
+
+pub fn add_type(self: &mut Builder, tree: &Ty@qdx_ty) -> Ty@qdx_ty/context {
+  let mut types = self.types;
+  self.types = no_types@qdx_ty/context();
+  let added = types.add_tree(tree);
+  self.types = types;
+  added
+}
+
+pub fn add_kind(self: &mut Builder, kind: TyKind@qdx_ty/context) -> Ty@qdx_ty/context {
+  let mut types = self.types;
+  self.types = no_types@qdx_ty/context();
+  let added = types.intern(kind);
+  self.types = types;
+  added
+}
+
+pub fn is_unit(self: &Builder, type: Ty@qdx_ty/context) -> bool {
+  let kind = &self.types.kind_of(type);
+  match kind { TyTuple(items) => items.is_empty(), others => kind.is_something() }
+}
+
+pub fn is_something(self: &TyKind@qdx_ty/context) -> bool { false }
+
+pub fn is_copied(self: &mut Builder, from: &Source, type: Ty@qdx_ty/context) -> bool {
+  let mut known = self.copied;
+  self.copied = empty_vec();
+  while known.len() <= type.index { known = known.push(NotAsked()); }
+  let answer = match known.at(type.index) { IsCopied() => true, IsMoved() => false, NotAsked() => (from.facts.is_copied)(&self.types.tree_of(type)) };
+  self.copied = known.with_at(type.index, if answer { IsCopied() } else { IsMoved() });
+  answer
+}
+
+pub fn add_local(self: &mut Builder, decl: LocalDecl@qdx_mir) -> Local@qdx_mir {
+  let next = self.locals.len();
+  self.locals = self.locals.push(decl);
+  Local@qdx_mir(index: next)
+}
+
+pub fn add_temp(self: &mut Builder, type: Ty@qdx_ty/context, span: Span@qdx_span) -> Local@qdx_mir {
+  self.add_local(LocalDecl@qdx_mir(name: "", span: span, type: type, is_mut: false))
+}
+
+pub fn add_variable(self: &mut Builder, from: &Source, local: LocalId@qdx_thir) -> Local@qdx_mir {
+  let decl = &from.body.local_of(local);
+  self.add_local(LocalDecl@qdx_mir(name: decl.name.clone(), span: decl.span, type: decl.type, is_mut: decl.is_mut))
+}
+
+pub fn set_place(self: &mut Builder, local: LocalId@qdx_thir, place: Place@qdx_mir) -> () { self.places = self.places.with_at(local.index, Some(value: place)); }
+
+pub fn place_of(self: &mut Builder, from: &Source, local: LocalId@qdx_thir) -> Place@qdx_mir {
+  match self.places.at(local.index).clone() {
+    Some(place) => place,
+    None() => {
+      let made = whole@qdx_mir(self.add_variable(from, local));
+      self.set_place(local, made.clone());
+      made
+    }
+  }
+}
+
+pub fn is_behind_a_borrow(self: &Builder, place: &Place@qdx_mir) -> bool {
+  let mut type = place.base_type(&self.locals);
+  let mut behind = false;
+  for elem in &place.projection {
+    let kind = &self.types.kind_of(type);
+    behind = behind or (match elem {
+      ElemDeref(_) | ElemField(..) => kind.is_borrow() or kind.is_slice(),
+      ElemIndex(..) | ElemConstantIndex(..) | ElemSubslice(..) => true,
+      ElemDowncast(_) | ElemOpaqueCast(_) => false
+    });
+    type = elem.type_after(type);
+  }
+  behind
+}
+
+pub fn is_borrow(self: &TyKind@qdx_ty/context) -> bool { match self { TyRecord(name, _) => name == borrow_type@qdx_ty, others => self.is_something() } }
+
+pub fn borrow_of(self: &mut Builder, type: Ty@qdx_ty/context) -> Ty@qdx_ty/context {
+  self.add_kind(TyRecord@qdx_ty/context(name: borrow_type@qdx_ty, args: [ArgType@qdx_ty/context(type: type)].to_vec()))
+}
+
+pub fn is_slice(self: &TyKind@qdx_ty/context) -> bool { match self { TyRecord(name, _) => name == slice_type@qdx_ty, others => self.is_something() } }

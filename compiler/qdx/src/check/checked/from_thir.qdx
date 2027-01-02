@@ -1,4 +1,4 @@
-pub record Old['a] { lists: &'a Lists@qdx_thir, field_count: fn(&Ty@qdx_ty) -> i64 }
+pub record Old['a] { lists: &'a Lists@qdx_thir, field_count: fn(&Ty@qdx_ty) -> i64, case_types: fn(&Ty@qdx_ty) -> Vec[Vec[Ty@qdx_ty]] }
 
 fn tree(self: &Old, type: Ty@qdx_ty/context) -> Ty@qdx_ty { self.lists.types.tree_of(type) }
 
@@ -19,16 +19,15 @@ fn old_captures(self: &Old, captures: &[Expr@qdx_thir]) -> Vec[Captured] {
   })
 }
 
-fn old_arm(self: &Old, arm: &Arm@qdx_thir) -> Arm {
-  Arm(cases: arm.cases.map(|c| CaseMatch(case_index: c.case_index, binders: c.binders.map(|b| match b { Some(local) => self.name_of(local), None() => ignored_field@qdx_hir }))),
-    body: self.old_expr(&arm.body))
-}
-
 pub fn old_block(self: &Old, b: &Block@qdx_thir) -> Block {
-  Block(stmts: b.stmts.map(|s| match s {
-    StmtLet(local, value) => SBind(name: self.name_of(local), value: self.old_expr(&value)),
-    StmtExpr(value) => SRun(value: self.old_expr(&value))
-  }), result: self.old_expr(&b.result))
+  let mut stmts: Vec[Stmt] = vec_with_capacity(b.stmts.len());
+  for s in &b.stmts {
+    match s {
+      StmtLet(pattern, value) => { stmts = self.old_let(stmts, &pattern, self.old_expr(&value), &("%tup" ++ value.span.start().to_text())); },
+      StmtExpr(value) => { stmts = stmts.push(SRun(value: self.old_expr(&value))); }
+    }
+  }
+  Block(stmts: stmts, result: self.old_expr(&b.result))
 }
 
 fn int_kind(self: &Old, type: Ty@qdx_ty/context) -> IntKind@qdx_ty { self.lists.types.kind_of(type).kind_or_word() }
@@ -151,30 +150,6 @@ fn rebuilt(self: &Old, at: Span@qdx_span, base: Expr, of: &Ty@qdx_ty, steps: &[P
   }
 }
 
-fn old_slice(self: &Old, e: &Expr@qdx_thir, slice: &Expr@qdx_thir, item: Ty@qdx_ty/context, empty: &Expr@qdx_thir, first: Option[LocalId@qdx_thir],
-  rest: Option[LocalId@qdx_thir], filled: &Expr@qdx_thir) -> ExprKind {
-  let at = slice.span;
-  let of = self.tree(slice.type);
-  let held = self.old_expr(slice);
-  let field: fn(i64) -> Expr = |index| mk_expr(at, KGet(target: held.clone(), index: index, of: of.clone()));
-  let length = mk_expr(at, KBuiltin(which: MLen@qdx_ty(), args: [field(0)].to_vec()));
-  let is_empty = mk_expr(at, KCompare(op: CmpGe(), compared: t_i64@qdx_ty(), left: field(1), right: length));
-  let mut stmts: Vec[Stmt] = empty_vec();
-  match first {
-    Some(local) => { stmts = stmts.push(SBind(name: self.name_of(local),
-      value: mk_expr(at, KBuiltin(which: MVec@qdx_ty(op: VoAtUnchecked@qdx_ty(elem: self.tree(item))), args: [field(0), field(1)].to_vec())))); },
-    None() => ()
-  };
-  match rest {
-    Some(local) => {
-      let next = mk_expr(at, KBinary(op: ArithAdd(), kind: IkI64@qdx_ty(), left: field(1), right: mk_expr(at, KInt(value: 1))));
-      stmts = stmts.push(SBind(name: self.name_of(local), value: mk_expr(at, KMake(of: of.clone(), case_index: 0, fields: [Placed(slot: 0, value: field(0)), Placed(slot: 1, value: next)].to_vec()))));
-    },
-    None() => ()
-  };
-  KIf(cond: is_empty, then_block: Block(stmts: empty_vec(), result: self.old_expr(empty)), else_block: Block(stmts: stmts, result: self.old_expr(filled)), made: self.tree(e.type))
-}
-
 pub fn old_expr(self: &Old, e: &Expr@qdx_thir) -> Expr {
   mk_expr(e.span, match &e.kind.inside {
     ExprNumber(value) => KInt(value: value),
@@ -200,7 +175,6 @@ pub fn old_expr(self: &Old, e: &Expr@qdx_thir) -> Expr {
       }
     } else { KMutArg(name: lent_name(e.span), is_ambient: false, type: self.tree(e.type)) },
     ExprAssign(place, value) => self.old_assign(e.span, &place, self.old_expr(&value)),
-    ExprMatchSlice(slice, item, empty, first, rest, filled) => self.old_slice(e, &slice, item, &empty, first, rest, &filled),
     ExprIf(cond, then_block, else_block) =>
       KIf(cond: self.old_expr(&cond), then_block: self.old_block(&then_block), else_block: self.old_block(&else_block), made: self.tree(e.type)),
     ExprCall(callee, args) => {
@@ -215,7 +189,7 @@ pub fn old_expr(self: &Old, e: &Expr@qdx_thir) -> Expr {
     ExprField(target, index) => KGet(target: self.old_expr(&target), index: index, of: self.tree(target.type)),
     ExprBlock(body) => KBlock(body: self.old_block(&body), made: self.tree(e.type)),
     ExprRegion(body) => KRegion(body: self.old_block(&body), kept: self.tree(e.type)),
-    ExprMatch(scrutinee, arms) => KSwitch(scrutinee: self.old_expr(&scrutinee), arms: arms.map(|a| self.old_arm(&a)), of: self.tree(scrutinee.type), made: self.tree(e.type)),
+    ExprMatch(scrutinee, arms) => self.old_match(e, &scrutinee, &arms),
     ExprTry(operand, left) => KTry(operand: self.old_expr(&operand), shape: TryShape(ok_index: left.ok_index, err_index: left.err_index, has_error: left.has_error,
       wrap_case: left.wrap_case, ret_union: left.returned_union.clone(), operand_type: self.tree(operand.type), made_type: self.tree(left.returned),
       returned_type: self.tree(left.returned), error_type: self.tree(left.error), kept: empty_vec(), kept_types: empty_vec())),

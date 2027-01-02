@@ -20,7 +20,14 @@ fn build_stmt(self: &mut Builder, from: &Solved, stmt: &PStmt@compiler/check/con
   match stmt {
     PsBind(name, value) => {
       let made = self.build(from, &value);
-      StmtLet@qdx_thir(local: self.bind(name.clone(), value.at, made.type, from.changed.contains(&name)), value: made)
+      let type = made.type;
+      let local = self.bind(name.clone(), value.at, type, from.changed.contains(&name));
+      StmtLet@qdx_thir(pattern: Pat@qdx_thir(span: value.at, type: type, kind: box(PatBinding@qdx_thir(local: local))), value: made)
+    },
+    PsLet(pattern, value) => {
+      let made = self.build(from, &value);
+      let type = self.lists.types.tree_of(made.type);
+      StmtLet@qdx_thir(pattern: self.build_let_pattern(from, &pattern, value.at, &type), value: made)
     },
     PsRun(value) => StmtExpr@qdx_thir(value: self.build(from, &value))
   }
@@ -95,22 +102,76 @@ fn case_field_types(self: &Builder, from: &Solved, of: &Ty@qdx_ty, case_index: i
   }
 }
 
+fn is_slice_tree(self: &Ty@qdx_ty) -> bool {
+  match self { TRecord(name, _) => name == slice_type@qdx_ty, others => self.is_no_slice() }
+}
+
+fn is_no_slice(self: &Ty@qdx_ty) -> bool { false }
+
+fn held_types(self: &Ty@qdx_ty) -> Vec[Ty@qdx_ty] {
+  match self {
+    TTuple(items) | TRecord(_, items) => items.clone(),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..)
+      | TVec(_) | TSimd(_) => panic("a pattern takes a type apart that holds nothing")
+  }
+}
+
+fn build_binding(self: &mut Builder, from: &Solved, name: &string, span: Span@qdx_span, type: &Ty@qdx_ty, is_first: bool) -> PatKind@qdx_thir {
+  PatBinding@qdx_thir(local: if is_first { let added = self.add_tree(type); self.bind(name.clone(), span, added, from.changed.contains(name)) } else { self.local_named(name, span, type) })
+}
+
+fn build_pattern(self: &mut Builder, from: &Solved, pattern: &Tpat@compiler/check/context, span: Span@qdx_span, type: &Ty@qdx_ty, is_first: bool) -> Pat@qdx_thir {
+  let kind = match pattern {
+    TpWild() => PatWild@qdx_thir(),
+    TpVar(name) => self.build_binding(from, &name, span, type, is_first),
+    TpOr(alts) => {
+      let mut built: Vec[Pat@qdx_thir] = vec_with_capacity(alts.len());
+      for i in 0..alts.len() { built = built.push(self.build_pattern(from, &alts.at(i), span, type, is_first and i == 0)); }
+      PatOr@qdx_thir(alts: built)
+    },
+    TpCase(_, case_index, _, total_cases, args) =>
+      if from.tables.context().is_read_through_type(type) { PatDeref@qdx_thir(inside: self.build_pattern(from, pattern, span, &type.held_types().at(0), is_first)) }
+      else if type.is_slice_tree() {
+        if args.is_empty() { PatSlice@qdx_thir(first: None(), rest: None()) } else {
+          let first = self.build_pattern(from, &args.at(0), span, &type.held_types().at(0), is_first);
+          PatSlice@qdx_thir(first: Some(value: first), rest: Some(value: self.build_pattern(from, &args.at(1), span, type, is_first)))
+        }
+      } else {
+        let types = self.case_field_types(from, type, case_index);
+        PatVariant@qdx_thir(case_index: case_index, case_count: total_cases, fields: self.build_patterns(from, &args, span, &types, is_first))
+      },
+    TpTuple(_, _, items) =>
+      if from.tables.context().is_read_through_type(type) { PatDeref@qdx_thir(inside: self.build_pattern(from, pattern, span, &type.held_types().at(0), is_first)) }
+      else { PatLeaf@qdx_thir(fields: self.build_patterns(from, &items, span, &type.held_types(), is_first)) }
+  };
+  Pat@qdx_thir(span: span, type: self.add_tree(type), kind: box(kind))
+}
+
+fn build_patterns(self: &mut Builder, from: &Solved, patterns: &Vec[Tpat@compiler/check/context], span: Span@qdx_span, types: &Vec[Ty@qdx_ty], is_first: bool) -> Vec[Pat@qdx_thir] {
+  let mut built: Vec[Pat@qdx_thir] = vec_with_capacity(patterns.len());
+  for i in 0..patterns.len() { built = built.push(self.build_pattern(from, &patterns.at(i), span, &types.at(i), is_first)); }
+  built
+}
+
+fn build_let_pattern(self: &mut Builder, from: &Solved, pattern: &LetPattern@qdx_hir, span: Span@qdx_span, type: &Ty@qdx_ty) -> Pat@qdx_thir {
+  let kind = match pattern {
+    LpName(name) => if name == ignored_field@qdx_hir { PatWild@qdx_thir() } else { self.build_binding(from, &name, span, type, true) },
+    LpTuple(items) => {
+      let mut built: Vec[Pat@qdx_thir] = vec_with_capacity(items.len());
+      if not items.is_empty() {
+        let types = type.held_types();
+        for i in 0..items.len() { built = built.push(self.build_let_pattern(from, &items.at(i), span, &types.at(i))); }
+      };
+      PatLeaf@qdx_thir(fields: built)
+    }
+  };
+  Pat@qdx_thir(span: span, type: self.add_tree(type), kind: box(kind))
+}
+
 fn build_arm(self: &mut Builder, from: &Solved, arm: &PArm@compiler/check/context, of: &Ty@qdx_ty) -> Arm@qdx_thir {
   let depth = self.shadowed.len();
-  let mut cases: Vec[CaseMatch@qdx_thir] = vec_with_capacity(arm.cases.len());
-  for c in &arm.cases {
-    let types = self.case_field_types(from, of, c.case_index);
-    let mut binders: Vec[Option[LocalId@qdx_thir]] = vec_with_capacity(c.binders.len());
-    for i in 0..c.binders.len() {
-      let name = &c.binders.at(i);
-      binders = binders.push(
-        if name == ignored_field@qdx_hir { None() }
-        else if cases.is_empty() { let type = self.add_tree(&types.at(i)); Some(value: self.bind(name.clone(), arm.body.at, type, false)) }
-        else { Some(value: self.local_named(name, arm.body.at, &types.at(i))) });
-    }
-    cases = cases.push(CaseMatch@qdx_thir(case_index: c.case_index, binders: binders));
-  }
+  let pattern = self.build_pattern(from, &arm.pattern, arm.body.at, of, true);
   let body = self.build(from, &arm.body);
   self.leave_scope(depth);
-  Arm@qdx_thir(cases: cases, body: body)
+  Arm@qdx_thir(pattern: pattern, body: body)
 }

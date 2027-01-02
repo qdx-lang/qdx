@@ -1,0 +1,340 @@
+#[derive(Clone)]
+record OldCol { name: string, direct: Option[Expr], type: Ty@qdx_ty }
+
+#[derive(Clone)]
+record OldBind { name: string, from: string }
+
+#[derive(Clone)]
+record OldRow { pats: Vec[Pat@qdx_thir], arm: i64, binds: Vec[OldBind] }
+
+record OldTree { expr: Option[Expr], leaf: i64, next: i64 }
+
+const no_leaf: i64 = -1
+
+record OldMatch['a] { at: Span@qdx_span, made: Ty@qdx_ty, arms: &'a Vec[Arm@qdx_thir] }
+
+record OldBranch { cases: CaseMatch, tree: OldTree }
+
+fn grown(self: OldTree, old: &Old, of: &OldMatch) -> Expr { match self.expr { Some(made) => made, None() => old.old_expr(&of.arms.at(self.leaf).body) } }
+
+fn local_bound(self: &Pat@qdx_thir) -> Option[LocalId@qdx_thir] {
+  match &self.kind.inside {
+    PatBinding(local) => Some(value: local),
+    PatWild() | PatDeref(_) | PatVariant(..) | PatLeaf(_) | PatSlice(..) | PatOr(_) => None()
+  }
+}
+
+fn is_wild(self: &Pat@qdx_thir) -> bool { self.kind.inside == PatWild@qdx_thir() }
+
+fn is_leaf(self: &Pat@qdx_thir) -> bool { self.is_wild() or self.local_bound() != None() }
+
+fn takes_apart(self: &Pat@qdx_thir) -> bool {
+  match &self.kind.inside {
+    PatOr(alts) => alts.any(|alt| alt.takes_apart()),
+    PatDeref(_) | PatVariant(..) | PatLeaf(_) | PatSlice(..) => true,
+    PatWild() | PatBinding(_) => false
+  }
+}
+
+fn alternatives(self: &Pat@qdx_thir) -> Vec[Pat@qdx_thir] {
+  match &self.kind.inside {
+    PatOr(alts) => alts.fold(empty_vec(), |all, alt| all ++ alt.alternatives()),
+    PatWild() | PatBinding(_) | PatDeref(_) | PatVariant(..) | PatLeaf(_) | PatSlice(..) => [self.clone()].to_vec()
+  }
+}
+
+fn wild(self: &Pat@qdx_thir) -> Pat@qdx_thir { Pat@qdx_thir(span: self.span, type: self.type, kind: box(PatWild@qdx_thir())) }
+
+fn parts_in(self: &Pat@qdx_thir, case_index: i64, count: i64) -> Option[Vec[Pat@qdx_thir]] {
+  match &self.kind.inside {
+    PatWild() | PatBinding(_) => Some(value: vec_from(count, |_| self.wild())),
+    PatDeref(inside) => inside.parts_in(case_index, count),
+    PatVariant(index, _, fields) => if index == case_index { Some(value: fields.clone()) } else { None() },
+    PatLeaf(fields) => Some(value: fields.clone()),
+    PatSlice(first, rest) => match (first, rest) {
+      (Some(one), Some(others)) => if case_index == 1 { Some(value: [one.clone(), others.clone()].to_vec()) } else { None() },
+      (_, _) => if case_index == 0 { Some(value: empty_vec()) } else { None() }
+    },
+    PatOr(_) => panic("a pattern with alternatives is not spread out")
+  }
+}
+
+fn with_first[T: Clone](self: &Vec[T], at: i64) -> Vec[T] {
+  let mut made = [self.at(at).clone()].to_vec();
+  for i in 0..self.len() { if i != at { made = made.push(self.at(i).clone()); } }
+  made
+}
+test with_first_moves_one_item_to_the_front_and_keeps_the_rest_in_order {
+  let items = [1, 2, 3, 4].to_vec();
+  items.with_first(2) == [3, 1, 2, 4].to_vec() and items.with_first(0) == items and items.with_first(3) == [4, 1, 2, 3].to_vec()
+}
+
+fn without_head[T: Clone](self: &Vec[T]) -> Vec[T] {
+  let mut made: Vec[T] = vec_with_capacity(self.len());
+  for i in 1..self.len() { made = made.push(self.at(i).clone()); }
+  made
+}
+
+fn is_taken_apart(rows: &Vec[OldRow], col: i64) -> bool { rows.any(|r| r.pats.at(col).takes_apart()) }
+
+fn split_at(rows: &Vec[OldRow], width: i64) -> i64 {
+  let mut col = 0;
+  while col < width and not is_taken_apart(rows, col) { col = col + 1; }
+  if col == width { 0 } else { col }
+}
+
+fn spread_first(rows: &Vec[OldRow]) -> Vec[OldRow] {
+  let mut spread: Vec[OldRow] = empty_vec();
+  for row in rows { for first in row.pats.at(0).alternatives() { spread = spread.push(OldRow(pats: row.pats.clone().with_at(0, first.clone()), arm: row.arm, binds: row.binds.clone())); } }
+  spread
+}
+
+fn opened(self: &Old, rows: &Vec[OldRow], from: &string, case_index: i64, count: i64) -> Vec[OldRow] {
+  let mut made: Vec[OldRow] = empty_vec();
+  for row in rows {
+    let first = &row.pats.at(0);
+    match first.parts_in(case_index, count) {
+      Some(parts) => {
+        let binds = match first.local_bound() { Some(local) => row.binds.clone().push(OldBind(name: self.name_of(local), from: from.clone())), None() => row.binds.clone() };
+        made = made.push(OldRow(pats: parts.append(row.pats.without_head()), arm: row.arm, binds: binds));
+      },
+      None() => ()
+    }
+  }
+  made
+}
+
+fn single_name(self: &Old, rows: &Vec[OldRow], col: i64) -> Option[string] {
+  let names = rows.fold(empty_vec(), |all, r| match r.pats.at(col).local_bound() { Some(local) => all.push(self.name_of(local)), None() => all });
+  if not names.is_empty() and names.all(|n| n == names.at(0)) and rows.all(|r| r.pats.at(col).is_leaf()) { Some(value: names.at(0).clone()) } else { None() }
+}
+
+record OldCols { cols: Vec[OldCol], next: i64 }
+
+fn field_cols(self: &Old, rows: &Vec[OldRow], types: &Vec[Ty@qdx_ty], live: Vec[string], next_id: i64) -> OldCols {
+  let mut cols: Vec[OldCol] = vec_with_capacity(types.len());
+  let mut used = live;
+  let mut next = next_id;
+  for type in types {
+    let col = cols.len();
+    let own = self.single_name(rows, col).unwrap_or("");
+    let is_own = own != "" and not used.contains(&own);
+    let name = if rows.all(|r| r.pats.at(col).is_wild()) { ignored_field@qdx_hir } else if is_own { own } else { "%pat" ++ next.to_text() };
+    if name != ignored_field@qdx_hir {
+      if not is_own { next = next + 1; }
+      used = used.push(name.clone());
+    }
+    cols = cols.push(OldCol(name: name, direct: None(), type: type.clone()));
+  }
+  OldCols(cols: cols, next: next)
+}
+
+fn live_names(cols: &Vec[OldCol], rows: &Vec[OldRow]) -> Vec[string] { rows.fold(cols.map(|c| c.name.clone()), |names, r| r.binds.fold(names, |all, b| all.push(b.from.clone()))) }
+
+fn is_opened_type(self: &Ty@qdx_ty) -> bool { match self { TRecord(name, _) => name == borrow_type@qdx_ty or name == box_type@qdx_ty, others => self.is_whole_type() } }
+
+fn is_whole_type(self: &Ty@qdx_ty) -> bool { false }
+
+fn held_args(self: &Ty@qdx_ty) -> Vec[Ty@qdx_ty] { match self { TRecord(_, args) | TTuple(args) => args.clone(), others => self.holds_no_args() } }
+
+fn holds_no_args(self: &Ty@qdx_ty) -> Vec[Ty@qdx_ty] { empty_vec() }
+
+fn read_through(value: Expr, type: &Ty@qdx_ty) -> OldCol {
+  if type.is_opened_type() { let inside = type.held_args().at(0).clone(); read_through(mk_expr(value.at, KGet(target: value, index: 0, of: type.clone())), &inside) }
+  else { OldCol(name: "", direct: Some(value: value), type: type.clone()) }
+}
+
+fn behind(self: Expr, at: Span@qdx_span, stmts: Vec[Stmt], made: &Ty@qdx_ty) -> Expr {
+  if stmts.is_empty() { self } else { mk_expr(at, KBlock(body: Block(stmts: stmts, result: self), made: made.clone())) }
+}
+
+fn leaf_stmts(self: &Old, at: Span@qdx_span, row: &OldRow, cols: &Vec[OldCol]) -> Vec[Stmt] {
+  let mut binds = row.binds.clone();
+  for col in 0..row.pats.len() {
+    match row.pats.at(col).local_bound() {
+      Some(local) => if self.name_of(local) != cols.at(col).name { binds = binds.push(OldBind(name: self.name_of(local), from: cols.at(col).name.clone())); },
+      None() => ()
+    }
+  }
+  binds.filter(|b| b.name != b.from).map(|b| SBind(name: b.name.clone(), value: mk_expr(at, KVar(name: b.from.clone()))))
+}
+
+fn merged(self: &Old, of: &OldMatch, branches: Vec[OldBranch]) -> Vec[Arm] {
+  let mut cases: Vec[Vec[CaseMatch]] = empty_vec();
+  let mut bodies: Vec[Expr] = empty_vec();
+  let mut leaves: Vec[i64] = empty_vec();
+  for b in branches.into_iter() {
+    let same = if b.tree.leaf == no_leaf { None() } else { leaves.index_of(&b.tree.leaf) };
+    match same {
+      Some(at) => { let more = cases.at(at).clone().push(b.cases); cases = cases.with_at(at, more); },
+      None() => { leaves = leaves.push(b.tree.leaf); cases = cases.push([b.cases].to_vec()); bodies = bodies.push(b.tree.grown(self, of)); }
+    }
+  }
+  cases.into_iter().zip(bodies.into_iter()).map(|arm| { let (held, body) = arm; Arm(cases: held, body: body) }).collect()
+}
+
+fn is_tuple_type(self: &Ty@qdx_ty) -> bool { match self { TTuple(_) => true, others => self.is_whole_type() } }
+
+fn is_slice_type(self: &Ty@qdx_ty) -> bool { match self { TRecord(name, _) => name == slice_type@qdx_ty, others => self.is_whole_type() } }
+
+fn old_tree(self: &Old, of: &OldMatch, cols: Vec[OldCol], rows: &Vec[OldRow], next_id: i64) -> OldTree {
+  if rows.is_empty() { panic("a match that covers every case has none left for a value") };
+  let at = of.at;
+  let first = &rows.at(0);
+  if first.pats.all(|p| p.is_leaf()) {
+    let stmts = self.leaf_stmts(at, first, &cols);
+    if stmts.is_empty() { OldTree(expr: None(), leaf: first.arm, next: next_id) }
+    else { OldTree(expr: Some(value: self.old_expr(&of.arms.at(first.arm).body).behind(at, stmts, &of.made)), leaf: no_leaf, next: next_id) }
+  } else {
+    let split = split_at(rows, cols.len());
+    let c0 = &cols.at(split);
+    let others = cols.with_first(split).without_head();
+    let now = spread_first(&rows.map(|r| OldRow(pats: r.pats.with_first(split), arm: r.arm, binds: r.binds.clone())));
+    let opened_type = read_through(mk_expr(at, KInt(value: 0)), &c0.type).type;
+    let is_tuple = opened_type.is_tuple_type();
+    let is_slice = opened_type.is_slice_type();
+    let needs_name = c0.direct != None() and (is_tuple or is_slice or now.any(|r| r.pats.at(0).local_bound() != None()));
+    let name = if needs_name { "%pat" ++ next_id.to_text() } else { c0.name.clone() };
+    let value = match &c0.direct { Some(direct) => direct.clone(), None() => mk_expr(at, KVar(name: c0.name.clone())) };
+    let named = if needs_name { [SBind(name: name.clone(), value: value.clone())].to_vec() } else { empty_vec() };
+    let first_id = if needs_name { next_id + 1 } else { next_id };
+    let held = match read_through(if needs_name { mk_expr(at, KVar(name: name.clone())) } else { value.clone() }, &c0.type).direct { Some(inside) => inside, None() => value };
+    if is_tuple {
+      let types = opened_type.held_args();
+      let sub_rows = self.opened(&now, &name, 0, types.len());
+      let fields = self.field_cols(&sub_rows, &types, [name.clone()].to_vec().append(live_names(&others, &sub_rows)), first_id);
+      let names = fields.cols.map(|c| c.name.clone());
+      let sub = self.old_tree(of, fields.cols.append(others), &sub_rows, fields.next);
+      let mut stmts = named;
+      for index in 0..names.len() {
+        if names.at(index) != ignored_field@qdx_hir { stmts = stmts.push(SBind(name: names.at(index).clone(), value: mk_expr(at, KGet(target: held.clone(), index: index, of: opened_type.clone())))); }
+      }
+      if stmts.is_empty() { sub } else { let next = sub.next; OldTree(expr: Some(value: sub.grown(self, of).behind(at, stmts, &of.made)), leaf: no_leaf, next: next) }
+    } else {
+      let cases = if is_slice { [empty_vec(), [opened_type.held_args().at(0).clone(), opened_type.clone()].to_vec()].to_vec() } else { (self.case_types)(&opened_type) };
+      let kept = if is_slice { [name.clone()].to_vec() } else { empty_vec() };
+      let mut branches: Vec[OldBranch] = vec_with_capacity(cases.len());
+      let mut next = first_id;
+      for types in &cases {
+        let index = branches.len();
+        let sub_rows = self.opened(&now, &name, index, types.len());
+        let fields = self.field_cols(&sub_rows, &types, kept.clone().append(live_names(&others, &sub_rows)), next);
+        let binders = fields.cols.map(|f| f.name.clone());
+        let sub = self.old_tree(of, fields.cols.append(others.clone()), &sub_rows, fields.next);
+        next = sub.next;
+        branches = branches.push(OldBranch(cases: CaseMatch(case_index: index, binders: binders), tree: sub));
+      }
+      if is_slice { self.old_slice(of, held, &opened_type, branches, named, next) }
+      else {
+        let switch = mk_expr(at, KSwitch(scrutinee: held, arms: self.merged(of, branches), of: opened_type, made: of.made.clone()));
+        OldTree(expr: Some(value: switch.behind(at, named, &of.made)), leaf: no_leaf, next: next)
+      }
+    }
+  }
+}
+
+fn old_slice(self: &Old, of: &OldMatch, held: Expr, type: &Ty@qdx_ty, branches: Vec[OldBranch], named: Vec[Stmt], next: i64) -> OldTree {
+  let at = of.at;
+  let mut parts = branches.into_iter();
+  let empty = parts.next().unwrap();
+  let filled = parts.next().unwrap();
+  let made = if empty.tree.leaf != no_leaf and empty.tree.leaf == filled.tree.leaf { empty.tree.grown(self, of) } else {
+    let field: fn(i64) -> Expr = |index| mk_expr(at, KGet(target: held.clone(), index: index, of: type.clone()));
+    let length = mk_expr(at, KBuiltin(which: MLen@qdx_ty(), args: [field(0)].to_vec()));
+    let is_empty = mk_expr(at, KCompare(op: CmpGe(), compared: t_i64@qdx_ty(), left: field(1), right: length));
+    let item = mk_expr(at, KBuiltin(which: MVec@qdx_ty(op: VoAtUnchecked@qdx_ty(elem: type.held_args().at(0).clone())), args: [field(0), field(1)].to_vec()));
+    let after = mk_expr(at, KBinary(op: ArithAdd(), kind: IkI64@qdx_ty(), left: field(1), right: mk_expr(at, KInt(value: 1))));
+    let rest = mk_expr(at, KMake(of: type.clone(), case_index: 0, fields: [Placed(slot: 0, value: field(0)), Placed(slot: 1, value: after)].to_vec()));
+    let names = filled.cases.binders;
+    let mut stmts: Vec[Stmt] = empty_vec();
+    if names.at(0) != ignored_field@qdx_hir { stmts = stmts.push(SBind(name: names.at(0).clone(), value: item)); }
+    if names.at(1) != ignored_field@qdx_hir { stmts = stmts.push(SBind(name: names.at(1).clone(), value: rest)); }
+    mk_expr(at, KIf(cond: is_empty, then_block: Block(stmts: empty_vec(), result: empty.tree.grown(self, of)), else_block: Block(stmts: stmts, result: filled.tree.grown(self, of)), made: of.made.clone()))
+  };
+  OldTree(expr: Some(value: made.behind(at, named, &of.made)), leaf: no_leaf, next: next)
+}
+
+fn flat_case(self: &Old, pattern: &Pat@qdx_thir) -> Option[CaseMatch] {
+  match &pattern.kind.inside {
+    PatVariant(case_index, _, fields) => if fields.all(|f| f.is_leaf()) {
+      Some(value: CaseMatch(case_index: case_index, binders: fields.map(|f| match f.local_bound() { Some(local) => self.name_of(local), None() => ignored_field@qdx_hir })))
+    } else { None() },
+    PatWild() | PatBinding(_) | PatDeref(_) | PatLeaf(_) | PatSlice(..) | PatOr(_) => None()
+  }
+}
+
+fn old_match(self: &Old, e: &Expr@qdx_thir, scrutinee: &Expr@qdx_thir, arms: &Vec[Arm@qdx_thir]) -> ExprKind {
+  let flat = arms.map(|arm| arm.pattern.alternatives().map(|alt| self.flat_case(&alt)));
+  let of = self.tree(scrutinee.type);
+  if flat.all(|cases| cases.all(|c| c != None())) {
+    let mut made: Vec[Arm] = vec_with_capacity(arms.len());
+    for cases in flat.into_iter() { let index = made.len(); made = made.push(Arm(cases: cases.into_iter().map(|c| c.unwrap()).collect(), body: self.old_expr(&arms.at(index).body))); }
+    KSwitch(scrutinee: self.old_expr(scrutinee), arms: made, of: of, made: self.tree(e.type))
+  } else {
+    let whole = OldMatch(at: e.span, made: self.tree(e.type), arms: arms);
+    let mut rows: Vec[OldRow] = vec_with_capacity(arms.len());
+    for arm in arms { let index = rows.len(); rows = rows.push(OldRow(pats: [arm.pattern.clone()].to_vec(), arm: index, binds: empty_vec())); }
+    match &scrutinee.kind.inside.made_fields() {
+      Some(fields) => if self.lists.types.kind_of(scrutinee.type).is_tuple() { self.old_columns(&whole, &fields, &rows) } else { self.old_value(&whole, scrutinee, of, &rows) },
+      None() => self.old_value(&whole, scrutinee, of, &rows)
+    }
+  }
+}
+
+fn is_tuple(self: &TyKind@qdx_ty/context) -> bool { match self { TyTuple(_) => true, others => self.not_whole() } }
+
+fn made_fields(self: &ExprKind@qdx_thir) -> Option[Vec[FieldExpr@qdx_thir]] { match self { ExprMake(_, fields) => Some(value: fields.clone()), others => self.makes_nothing() } }
+
+fn makes_nothing(self: &ExprKind@qdx_thir) -> Option[Vec[FieldExpr@qdx_thir]] { None() }
+
+fn old_value(self: &Old, of: &OldMatch, scrutinee: &Expr@qdx_thir, type: Ty@qdx_ty, rows: &Vec[OldRow]) -> ExprKind {
+  let value = self.old_expr(scrutinee);
+  let kind = &scrutinee.kind.inside;
+  let col = match kind {
+    ExprLocal(local) => OldCol(name: self.name_of(local), direct: None(), type: type),
+    others => kind.in_a_column(value, type)
+  };
+  self.old_tree(of, [col].to_vec(), rows, 0).grown(self, of).kind.inside
+}
+
+fn in_a_column(self: &ExprKind@qdx_thir, value: Expr, type: Ty@qdx_ty) -> OldCol { OldCol(name: "", direct: Some(value: value), type: type) }
+
+fn old_columns(self: &Old, of: &OldMatch, fields: &Vec[FieldExpr@qdx_thir], rows: &Vec[OldRow]) -> ExprKind {
+  let mut stmts: Vec[Stmt] = empty_vec();
+  let mut cols: Vec[OldCol] = vec_with_capacity(fields.len());
+  for f in fields {
+    let value = self.old_expr(&f.value);
+    let is_var = value.kind.is_var();
+    let name = if is_var { value.kind.var_name() } else { "%pat" ++ stmts.len().to_text() };
+    if not is_var { stmts = stmts.push(SBind(name: name.clone(), value: value)); }
+    cols = cols.push(OldCol(name: name, direct: None(), type: self.tree(f.value.type)));
+  }
+  let opened_rows = self.opened(&spread_first(rows), "", 0, cols.len());
+  self.old_tree(of, cols, &opened_rows, stmts.len()).grown(self, of).behind(of.at, stmts, &of.made).kind.inside
+}
+
+fn old_let(self: &Old, before: Vec[Stmt], pattern: &Pat@qdx_thir, value: Expr, name: &string) -> Vec[Stmt] {
+  match &pattern.kind.inside {
+    PatBinding(local) => before.push(SBind(name: self.name_of(local), value: value)),
+    PatLeaf(fields) => if fields.is_empty() { before.push(SRun(value: value)) } else {
+      let of = self.tree(pattern.type);
+      let is_kept = value.kind.is_var() and not self.binds(pattern, &value.kind.var_name());
+      let at = value.at;
+      let held = if is_kept { value.clone() } else { mk_expr(at, KVar(name: name.clone())) };
+      let mut stmts = if is_kept { before } else { before.push(SBind(name: name.clone(), value: value)) };
+      for index in 0..fields.len() {
+        stmts = self.old_let(stmts, &fields.at(index), mk_expr(at, KGet(target: held.clone(), index: index, of: of.clone())), &(name ++ "_" ++ index.to_text()));
+      }
+      stmts
+    },
+    PatWild() | PatDeref(_) | PatVariant(..) | PatSlice(..) | PatOr(_) => before.push(SRun(value: value))
+  }
+}
+
+fn binds(self: &Old, pattern: &Pat@qdx_thir, name: &string) -> bool {
+  match &pattern.kind.inside {
+    PatBinding(local) => &self.name_of(local) == name,
+    PatLeaf(fields) => fields.any(|f| self.binds(&f, name)),
+    PatWild() | PatDeref(_) | PatVariant(..) | PatSlice(..) | PatOr(_) => false
+  }
+}

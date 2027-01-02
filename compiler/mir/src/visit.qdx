@@ -1,0 +1,72 @@
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union PlaceContext { UseRead(), UseMove(), UseMut(), UseWrite() }
+
+#[derive(Clone, Equal, Show, Report)]
+pub record PlaceUse { local: i64, context: PlaceContext, place: Place, span: Span@qdx_span, statement: i64 }
+
+pub record PlaceUses { all: Vec[PlaceUse], starts: Vec[i64] }
+
+record NotedAt['a] { tracked: &'a Vec[bool], statement: i64 }
+
+const no_statement: i64 = -1
+
+fn note(self: &mut PlaceUses, at: &NotedAt, context: PlaceContext, place: &Place, span: Span@qdx_span) -> () {
+  match place.local_of() {
+    Some(local) => if at.tracked.at(local.index) { self.all = self.all.push(PlaceUse(local: local.index, context: context, place: place.clone(), span: span, statement: at.statement)); },
+    None() => ()
+  }
+}
+
+fn note_operand(self: &mut PlaceUses, at: &NotedAt, operand: &Operand) -> () {
+  match &operand.kind {
+    OperandCopy(place) => self.note(at, UseRead(), &place, operand.span),
+    OperandMove(place) => self.note(at, UseMove(), &place, operand.span),
+    OperandMut(place) => self.note(at, UseMut(), &place, operand.span),
+    OperandConst(_) => ()
+  }
+}
+
+fn note_operands(self: &mut PlaceUses, at: &NotedAt, operands: &Vec[Operand]) -> () { for operand in operands { self.note_operand(at, &operand); } }
+
+fn is_moved(self: &Operand) -> bool { match &self.kind { OperandMove(_) => true, OperandCopy(_) | OperandMut(_) | OperandConst(_) => false } }
+
+fn note_value(self: &mut PlaceUses, at: &NotedAt, value: &Rvalue, span: Span@qdx_span) -> () {
+  match value {
+    RvalueUse(operand) | RvalueUnary(_, operand) | RvalueCast(operand) => self.note_operand(at, &operand),
+    RvalueBinary(_, left, right) => { self.note_operand(at, &left); self.note_operand(at, &right); },
+    RvalueRef(place) | RvalueLen(place) | RvalueDiscriminant(place) => self.note(at, UseRead(), &place, span),
+    RvalueAggregate(_, operands) | RvalueClosure(_, operands) => self.note_operands(at, &operands),
+    RvalueMachine(_, operands) => {
+      for operand in operands { if not operand.is_moved() { self.note_operand(at, &operand); } }
+      for operand in operands { if operand.is_moved() { self.note_operand(at, &operand); } }
+    },
+    RvalueCode(_) => ()
+  }
+}
+
+fn note_statement(self: &mut PlaceUses, at: &NotedAt, statement: &Statement) -> () {
+  let span = statement.span;
+  match &statement.kind {
+    StmtAssign(place, value) => { self.note_value(at, &value, span); self.note(at, UseWrite(), &place, span); },
+    StmtCall(place, called, args) => {
+      match called { CallValue(value, _) => self.note_operand(at, &value), CallFn(_) | CallMacro(..) => () };
+      self.note_operands(at, &args);
+      self.note(at, UseWrite(), &place, span);
+    },
+    StmtStopUnless(holds, _) => self.note_operand(at, &holds),
+    StmtAmbientStart(_, value) => self.note_operand(at, &value),
+    StmtAmbientEnd(_) | StmtRegionStart() | StmtRegionEnd(_) | StmtScopeEnd(_) => ()
+  }
+}
+
+pub fn uses_of(self: &Body, order: &Vec[BasicBlock], tracked: &Vec[bool]) -> PlaceUses {
+  let mut found = PlaceUses(all: vec_with_capacity(self.statements.len()), starts: vec_with_capacity(order.len() + 1));
+  for block in order {
+    let data = &self.blocks.at(block.index);
+    found.starts = found.starts.push(found.all.len());
+    for i in data.start..data.end { found.note_statement(&NotedAt(tracked: tracked, statement: i), &self.statements.at(i)); }
+    match &data.terminator { TermSwitch(value, _, _) => found.note_operand(&NotedAt(tracked: tracked, statement: no_statement), &value), TermGoto(_) | TermReturn() | TermUnreachable() => () };
+  }
+  found.starts = found.starts.push(found.all.len());
+  found
+}

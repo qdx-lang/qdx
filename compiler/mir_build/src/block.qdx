@@ -1,65 +1,55 @@
-fn block_into(self: &mut Builder, from: &Source, dest: &Place@qdx_mir, b: &Block@qdx_thir, takes: bool) -> () {
+fn block_into(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, dest: &Place@qdx_mir, b: &Block@qdx_thir) -> () {
   let depth = self.scopes.len();
   for s in &b.stmts {
     match s {
-      StmtLet(local, value) => self.declare(from, local, &value),
-      StmtExpr(value) => { self.as_temp(from, &value, false); }
+      StmtLet(pattern, value) => self.declare(from, &pattern, &value),
+      StmtExpr(value) => self.run(from, &value)
     }
   }
-  self.into(from, dest, &b.result, takes);
+  self.into(from, dest, &b.result);
   self.leave(b.result.span, depth, &None());
 }
 
-fn is_named_by_the_compiler(self: &Source, local: LocalId@qdx_thir) -> bool { self.body.local_of(local).name.is_made_by_the_compiler() }
+fn is_helper(self: &Source@qdx_mir_build/builder, local: LocalId@qdx_thir) -> bool { self.body.local_of(local).is_helper }
 
-fn comes_from_a_pattern(self: &ExprKind@qdx_thir, from: &Source) -> bool {
+fn is_part_of_a_helper(self: &ExprKind@qdx_thir, from: &Source@qdx_mir_build/builder) -> bool {
   match self {
-    ExprLocal(local) => from.is_named_by_the_compiler(local),
-    ExprField(target, _) | ExprDeref(target) | ExprSameValue(target) => target.kind.inside.comes_from_a_pattern(from),
+    ExprLocal(local) => from.is_helper(local),
+    ExprField(target, _) | ExprDeref(target) | ExprSameValue(target) => target.kind.inside.is_part_of_a_helper(from),
     ExprMachine(op, _) => op.is_vec_item() and not op.is_checked_item(),
     others => self.is_a_value()
   }
 }
 
-fn declare(self: &mut Builder, from: &Source, local: LocalId@qdx_thir, value: &Expr@qdx_thir) -> () {
+fn declare(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, pattern: &Pat@qdx_thir, value: &Expr@qdx_thir) -> () {
+  match &pattern.kind.inside {
+    PatBinding(local) => self.declare_named(from, local, value),
+    PatWild() | PatDeref(_) | PatVariant(..) | PatLeaf(_) | PatSlice(..) | PatOr(_) => {
+      let held = self.as_place(from, value);
+      let taken = simplified@qdx_mir_build/matches(MatchPair@qdx_mir_build/matches(place: held, pattern: pattern.clone()), Candidate@qdx_mir_build/matches(pairs: empty_vec(), bindings: empty_vec(), arm: 0));
+      for bound in taken.bindings { self.bind_part(from, bound.local, bound.place.clone(), value.span); }
+    }
+  }
+}
+
+fn declare_named(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, local: LocalId@qdx_thir, value: &Expr@qdx_thir) -> () {
   let kind = &value.kind.inside;
-  if kind.is_place() and from.is_named_by_the_compiler(local) {
-    let place = self.as_place(from, value, false);
+  if kind.is_place() and from.is_helper(local) {
+    let place = self.as_place(from, value);
     if not from.body.local_of(local).is_mut { self.set_place(local, place); }
     else if self.is_behind_a_borrow(&place) and not self.is_copied(from, value.type) { self.walking = self.walking.push(local); self.bind_borrowed(from, local, place, value.span); }
     else { self.bind_part(from, local, place, value.span); }
   }
-  else if kind.is_place() and kind.comes_from_a_pattern(from) { let place = self.as_place(from, value, false); self.bind_part(from, local, place, value.span); }
+  else if kind.is_place() and kind.is_part_of_a_helper(from) { let place = self.as_place(from, value); self.bind_part(from, local, place, value.span); }
   else {
     let made = self.add_variable(from, local);
-    self.into(from, &whole@qdx_mir(made), value, true);
+    self.into(from, &whole@qdx_mir(made), value);
     self.set_place(local, whole@qdx_mir(made));
-    self.enter(ExitLocal(local: made));
+    self.enter(ExitLocal@qdx_mir_build/builder(local: made));
   }
 }
 
-fn is_behind_a_borrow(self: &Builder, place: &Place@qdx_mir) -> bool {
-  let mut type = place.base_type(&self.locals);
-  let mut behind = false;
-  for elem in &place.projection {
-    let kind = &self.types.kind_of(type);
-    behind = behind or (match elem {
-      ElemDeref(_) | ElemField(..) => kind.is_borrow() or kind.is_slice(),
-      ElemIndex(..) | ElemConstantIndex(..) | ElemSubslice(..) => true,
-      ElemDowncast(_) | ElemOpaqueCast(_) => false
-    });
-    type = elem.type_after(type);
-  }
-  behind
-}
-
-fn is_borrow(self: &TyKind@qdx_ty/context) -> bool { match self { TyRecord(name, _) => name == borrow_type@qdx_ty, others => self.is_something() } }
-
-fn borrow_of(self: &mut Builder, type: Ty@qdx_ty/context) -> Ty@qdx_ty/context {
-  self.add_kind(TyRecord@qdx_ty/context(name: borrow_type@qdx_ty, args: [ArgType@qdx_ty/context(type: type)].to_vec()))
-}
-
-fn bind_borrowed(self: &mut Builder, from: &Source, local: LocalId@qdx_thir, place: Place@qdx_mir, at: Span@qdx_span) -> () {
+fn bind_borrowed(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, local: LocalId@qdx_thir, place: Place@qdx_mir, at: Span@qdx_span) -> () {
   let decl = &from.body.local_of(local);
   let type = self.borrow_of(decl.type);
   let made = match self.places.at(local.index).clone() {
@@ -70,7 +60,7 @@ fn bind_borrowed(self: &mut Builder, from: &Source, local: LocalId@qdx_thir, pla
   self.bound(local, made, whole@qdx_mir(made).project(ElemDeref@qdx_mir(type: decl.type)));
 }
 
-fn bind_part(self: &mut Builder, from: &Source, local: LocalId@qdx_thir, place: Place@qdx_mir, at: Span@qdx_span) -> () {
+fn bind_part(self: &mut Builder@qdx_mir_build/builder, from: &Source@qdx_mir_build/builder, local: LocalId@qdx_thir, place: Place@qdx_mir, at: Span@qdx_span) -> () {
   let decl = &from.body.local_of(local);
   if not self.is_copied(from, decl.type) and not decl.is_mut and self.is_behind_a_borrow(&place) { self.bind_borrowed(from, local, place, at); }
   else {
@@ -81,7 +71,7 @@ fn bind_part(self: &mut Builder, from: &Source, local: LocalId@qdx_thir, place: 
   }
 }
 
-fn bound(self: &mut Builder, local: LocalId@qdx_thir, made: Local@qdx_mir, place: Place@qdx_mir) -> () {
+fn bound(self: &mut Builder@qdx_mir_build/builder, local: LocalId@qdx_thir, made: Local@qdx_mir, place: Place@qdx_mir) -> () {
   self.set_place(local, place);
-  self.enter(ExitLocal(local: made));
+  self.enter(ExitLocal@qdx_mir_build/builder(local: made));
 }

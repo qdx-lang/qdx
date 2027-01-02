@@ -1,0 +1,72 @@
+#[derive(Clone)]
+pub record Binding { local: LocalId@qdx_thir, place: Place@qdx_mir }
+
+#[derive(Clone)]
+pub record Candidate { pairs: Vec[MatchPair], bindings: Vec[Binding], arm: i64 }
+
+pub fn simplified(pair: MatchPair, into: Candidate) -> Candidate {
+  let mut candidate = into;
+  match &pair.pattern.kind.inside {
+    PatWild() => candidate,
+    PatBinding(local) => { candidate.bindings = candidate.bindings.push(Binding(local: local, place: pair.place)); candidate },
+    PatDeref(inside) => simplified(MatchPair(place: pair.place.project(ElemDeref@qdx_mir(type: inside.type)), pattern: inside.clone()), candidate),
+    PatLeaf(fields) => {
+      for i in 0..fields.len() { candidate = simplified(part_at(&pair.place, i, &fields), candidate); }
+      candidate
+    },
+    PatVariant(..) | PatSlice(..) | PatOr(_) => { candidate.pairs = candidate.pairs.push(pair.clone()); candidate }
+  }
+}
+
+pub fn expanded(candidates: &Vec[Candidate], place: &Place@qdx_mir) -> Vec[Candidate] {
+  let mut all: Vec[Candidate] = vec_with_capacity(candidates.len());
+  for candidate in candidates {
+    let at = candidate.pair_at(place);
+    match if at < candidate.pairs.len() { candidate.pairs.at(at).pattern.alternatives() } else { None() } {
+      Some(alts) => {
+        let mut opened: Vec[Candidate] = empty_vec();
+        for alt in alts { opened = opened.push(simplified(MatchPair(place: place.clone(), pattern: alt.clone()), candidate.without_pair(at))); }
+        all = all ++ expanded(&opened, place);
+      },
+      None() => { all = all.push(candidate.clone()); }
+    }
+  }
+  all
+}
+
+pub fn pair_at(self: &Candidate, place: &Place@qdx_mir) -> i64 {
+  let mut at = 0;
+  while at < self.pairs.len() and &self.pairs.at(at).place != place { at = at + 1; }
+  at
+}
+
+pub fn without_pair(self: &Candidate, at: i64) -> Candidate {
+  let mut kept: Vec[MatchPair] = vec_with_capacity(self.pairs.len());
+  for i in 0..self.pairs.len() { if i != at { kept = kept.push(self.pairs.at(i).clone()); } }
+  Candidate(pairs: kept, bindings: self.bindings.clone(), arm: self.arm)
+}
+
+pub fn sorted_into(candidates: &Vec[Candidate], place: &Place@qdx_mir, value: Option[i64]) -> Vec[Candidate] {
+  let mut kept: Vec[Candidate] = empty_vec();
+  for candidate in candidates {
+    let at = candidate.pair_at(place);
+    if at == candidate.pairs.len() { kept = kept.push(candidate.clone()); }
+    else {
+      let branch = candidate.pairs.at(at).branch_of();
+      if Some(value: branch.value) == value { kept = kept.push(branch.parts.into_iter().fold(candidate.without_pair(at), |inner, part| simplified(part, inner))); }
+    }
+  }
+  kept
+}
+test sorted_into_keeps_the_arms_that_a_case_can_reach {
+  let type = Ty@qdx_ty/context(index: 0);
+  let pat: fn(PatKind@qdx_thir) -> Pat@qdx_thir = |kind| Pat@qdx_thir(span: no_span@qdx_span(), type: type, kind: box(kind));
+  let case: fn(i64, Vec[Pat@qdx_thir]) -> Pat@qdx_thir = |index, fields| pat(PatVariant@qdx_thir(case_index: index, case_count: 3, fields: fields));
+  let place = whole@qdx_mir(Local@qdx_mir(index: 1));
+  let arm: fn(i64, Pat@qdx_thir) -> Candidate = |index, pattern| simplified(MatchPair(place: place.clone(), pattern: pattern), Candidate(pairs: empty_vec(), bindings: empty_vec(), arm: index));
+  let inner = pat(PatBinding@qdx_thir(local: LocalId@qdx_thir(index: 4)));
+  let arms = [arm(0, case(1, [inner].to_vec())), arm(1, case(0, empty_vec())), arm(2, pat(PatWild@qdx_thir()))].to_vec();
+  let in_one = sorted_into(&arms, &place, Some(value: 1));
+  let in_rest = sorted_into(&arms, &place, None());
+  in_one.map(|c| c.arm) == [0, 2].to_vec() and in_one.at(0).bindings.len() == 1 and in_one.at(0).pairs.is_empty() and in_rest.map(|c| c.arm) == [2].to_vec()
+}

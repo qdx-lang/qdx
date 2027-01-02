@@ -1,0 +1,124 @@
+pub union Lent { LentFrom(args: Vec[i64]), LentByAll(), LentInside(behind: Vec[bool]) }
+
+#[derive(Clone, Copy)]
+record Through { from: i64, into: i64 }
+
+record Regions { lends: Vec[bool], holds: Vec[bool], through: Vec[Through], into: Vec[Vec[i64]], from: Vec[i64] }
+
+const no_source: i64 = -1
+
+fn holds_a_borrow(self: &Body@qdx_mir, type: Ty@qdx_ty/context, lending: fn(&string) -> bool) -> bool {
+  let inside: fn(Ty@qdx_ty/context) -> bool = |t| self.holds_a_borrow(t, lending);
+  match &self.types.kind_of(type) {
+    TyRecord(name, args) | TyUnion(name, args) => name == borrow_type@qdx_ty or name == slice_type@qdx_ty or lending(&name)
+      or args.any(|arg| match arg { ArgType(t) => inside(t), ArgNumber(_) => false }),
+    TyTuple(items) => items.any(|item| inside(item)),
+    TyVec(elem) | TyArray(elem, _) => inside(elem),
+    TyInt(_) | TyFloat(_) | TyBool() | TyBytes() | TyString() | TyChar() | TyNever() | TyPointer() | TyParam(_) | TyFn(..) | TyPolyFn(..) | TySimd(_) | TyTraits(_) => false
+  }
+}
+
+fn is_lending(self: &Regions, body: &Body@qdx_mir, place: &Place@qdx_mir) -> bool { self.lends.at(place.type_in(&body.locals).index) }
+
+fn flows(self: &mut Regions, place: &Place@qdx_mir, local: i64) -> () {
+  match place.local_of() {
+    Some(source) => if self.holds.at(source.index) and source.index != local {
+      let known = self.into.at(source.index).clone();
+      if not known.contains(&local) { self.into = self.into.with_at(source.index, known.push(local)); }
+      if self.from.at(local) == no_source { self.from = self.from.with_at(local, source.index); }
+    },
+    None() => ()
+  }
+}
+
+fn operand_flows(self: &mut Regions, body: &Body@qdx_mir, operand: &Operand@qdx_mir, local: i64) -> () {
+  match operand.place_of() { Some(place) => if self.is_lending(body, place) { self.flows(place, local); }, None() => () }
+}
+
+fn all_flow(self: &mut Regions, body: &Body@qdx_mir, operands: &Vec[Operand@qdx_mir], local: i64) -> () { for operand in operands { self.operand_flows(body, &operand, local); } }
+
+fn value_flows(self: &mut Regions, body: &Body@qdx_mir, value: &Rvalue@qdx_mir, local: i64) -> () {
+  match value {
+    RvalueRef(place) => if body.is_behind_a_borrow(&place) { self.flows(&place, local) },
+    RvalueUse(operand) | RvalueCast(operand) => self.operand_flows(body, &operand, local),
+    RvalueAggregate(_, operands) | RvalueMachine(_, operands) => self.all_flow(body, &operands, local),
+    RvalueUnary(..) | RvalueBinary(..) | RvalueLen(_) | RvalueDiscriminant(_) | RvalueClosure(..) | RvalueCode(_) => ()
+  }
+}
+
+fn inside_flows(self: &mut Regions, operand: &Operand@qdx_mir, local: i64) -> () {
+  match operand.place_of() {
+    Some(place) => match place.local_of() { Some(source) => { self.through = self.through.push(Through(from: source.index, into: local)); }, None() => () },
+    None() => ()
+  }
+}
+
+fn add_through(self: &mut Regions, body: &Body@qdx_mir) -> () {
+  let through = self.through.clone();
+  if not through.is_empty() {
+    for statement in &body.statements {
+      match &statement.kind {
+        StmtAssign(place, value) => match (place.local_of(), value.root_lent(body)) {
+          (Some(temp), Some(root)) => if self.holds.at(root.index) {
+            let holders = self.holders_of(temp.index);
+            for t in &through { if holders.contains(&t.from) { self.flows(&whole@qdx_mir(root), t.into); } }
+          },
+          (_, _) => ()
+        },
+        StmtCall(..) | StmtStopUnless(..) | StmtAmbientStart(..) | StmtAmbientEnd(_) | StmtRegionStart() | StmtRegionEnd(_) | StmtScopeEnd(_) => ()
+      }
+    }
+  }
+}
+
+fn root_lent(self: &Rvalue@qdx_mir, body: &Body@qdx_mir) -> Option[Local@qdx_mir] {
+  match self {
+    RvalueRef(place) => if body.is_behind_a_borrow(&place) { None() } else { place.local_of() },
+    RvalueUse(_) | RvalueUnary(..) | RvalueBinary(..) | RvalueCast(_) | RvalueLen(_) | RvalueDiscriminant(_) | RvalueAggregate(..) | RvalueClosure(..) | RvalueMachine(..)
+      | RvalueCode(_) => None()
+  }
+}
+
+fn call_flows(self: &mut Regions, body: &Body@qdx_mir, called: &Called@qdx_mir, args: &Vec[Operand@qdx_mir], local: i64, lends: fn(&string) -> Lent) -> () {
+  match called {
+    CallFn(callee) => match lends(&body.callees.at(callee).name) {
+      LentFrom(lent) => { for i in lent { self.operand_flows(body, &args.at(i), local); } },
+      LentByAll() => self.all_flow(body, args, local),
+      LentInside(behind) => { for i in 0..args.len() { if i < behind.len() and behind.at(i) { self.inside_flows(&args.at(i), local); } else { self.operand_flows(body, &args.at(i), local); } } }
+    },
+    CallValue(..) | CallMacro(..) => self.all_flow(body, args, local)
+  }
+}
+
+fn regions_of(self: &Body@qdx_mir, lends: fn(&string) -> Lent, lending: fn(&string) -> bool) -> Regions {
+  let count = self.locals.len();
+  let lends_by_type = vec_from(self.types.count(), |i| self.holds_a_borrow(Ty@qdx_ty/context(index: i), lending));
+  let holds = self.locals.map(|decl| lends_by_type.at(decl.type.index));
+  let mut regions = Regions(lends: lends_by_type, holds: holds, through: empty_vec(), into: vec_from(count, |_| empty_vec()), from: vec_from(count, |_| no_source));
+  for statement in &self.statements {
+    match &statement.kind {
+      StmtAssign(place, value) => match place.local_of() { Some(local) => if regions.is_lending(self, &place) { regions.value_flows(self, &value, local.index); }, None() => () },
+      StmtCall(place, called, args) => match place.local_of() { Some(local) => if regions.is_lending(self, &place) { regions.call_flows(self, &called, &args, local.index, lends); }, None() => () },
+      StmtStopUnless(..) | StmtAmbientStart(..) | StmtAmbientEnd(_) | StmtRegionStart() | StmtRegionEnd(_) | StmtScopeEnd(_) => ()
+    }
+  }
+  regions.add_through(self);
+  regions
+}
+
+fn holders_of(self: &Regions, first: i64) -> Vec[i64] {
+  let mut holders = [first].to_vec();
+  let mut next = 0;
+  while next < holders.len() {
+    for local in self.into.at(holders.at(next)) { if not holders.contains(&local) { holders = holders.push(local); } }
+    next = next + 1;
+  }
+  holders
+}
+
+fn shown_name(self: &Body@qdx_mir, regions: &Regions, local: i64) -> string {
+  let mut now = local;
+  let mut steps = 0;
+  while self.locals.at(now).name == "" and regions.from.at(now) != no_source and steps < self.locals.len() { now = regions.from.at(now); steps = steps + 1; }
+  self.locals.at(now).name.clone()
+}

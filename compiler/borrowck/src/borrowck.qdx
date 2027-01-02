@@ -9,38 +9,39 @@ fn refuse(self: &mut Vec[Refusal], at: Span@qdx_span, name: &string, why: Why) -
   if not self.contains(&refusal) { self = self.push(refusal); }
 }
 
-pub fn borrow_check(body: &Body@qdx_mir, lends: fn(&string) -> Vec[i64]) -> Vec[Refusal] {
+pub fn borrowck(body: &Body@qdx_mir, lends: fn(&string) -> Lent, lending: fn(&string) -> bool) -> Vec[Refusal] {
   let order = body.reverse_postorder();
-  let accesses = body.accesses_of(&order, &body.tracked_locals());
-  let origins = body.origins_of(lends);
+  let regions = body.regions_of(lends, lending);
+  let tracked = vec_from(body.locals.len(), |i| body.locals.at(i).name != "" or regions.holds.at(i));
+  let uses = body.uses_of(&order, &tracked);
   let mut found: Vec[Refusal] = empty_vec();
-  body.check_moves(&order, &accesses, &origins, &mut found);
-  body.check_loans(&order, &accesses, &origins, &mut found);
+  body.check_moves(&order, &uses, &regions, &mut found);
+  body.check_borrows(&order, &uses, &regions, &mut found);
   found
 }
-test borrow_check_refuses_what_is_used_after_it_was_given_away_on_any_path {
+test borrowck_refuses_what_is_used_after_it_was_given_away_on_any_path {
   let t = trial();
   let eaten = t.branching(&[t.assign(2, RvalueUse@qdx_mir(operand: t.moved(1, 10)), 10)], &[], &[t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 30)]);
   let apart = t.branching(&[t.assign(2, RvalueUse@qdx_mir(operand: t.moved(1, 10)), 10)], &[t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 20)], &[]);
   let filled = t.branching(&[t.assign(2, RvalueUse@qdx_mir(operand: t.moved(1, 10)), 10), t.assign(1, t.text(), 11)], &[], &[t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 30)]);
-  borrow_check(&eaten, |_| empty_vec()) == [Refusal(at: span_of@qdx_span(30, 1), name: "p", why: GivenAway(at: span_of@qdx_span(10, 1)))].to_vec() and borrow_check(&apart, |_| empty_vec()).is_empty() and borrow_check(&filled, |_| empty_vec()).is_empty()
+  borrowck(&eaten, |_| LentByAll(), |_| false) == [Refusal(at: span_of@qdx_span(30, 1), name: "p", why: GivenAway(at: span_of@qdx_span(10, 1)))].to_vec() and borrowck(&apart, |_| LentByAll(), |_| false).is_empty() and borrowck(&filled, |_| LentByAll(), |_| false).is_empty()
 }
-test borrow_check_refuses_a_borrow_that_is_used_after_a_change {
+test borrowck_refuses_a_borrow_that_is_used_after_a_change {
   let t = trial();
   let lent = t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 10);
   let changed = t.assign(1, t.text(), 11);
   let read = t.assign(4, RvalueUse@qdx_mir(operand: t.copied(3, 30)), 30);
-  borrow_check(&t.branching(&[lent.clone(), changed.clone()], &[], &[read.clone()]), |_| empty_vec()).len() == 1
-    and borrow_check(&t.straight(&[lent.clone(), changed.clone(), read.clone()]), |_| empty_vec()) == [Refusal(at: span_of@qdx_span(30, 1), name: "r", why: Changed(at: span_of@qdx_span(11, 1)))].to_vec()
-    and borrow_check(&t.straight(&[lent, read, changed]), |_| empty_vec()).is_empty()
+  borrowck(&t.branching(&[lent.clone(), changed.clone()], &[], &[read.clone()]), |_| LentByAll(), |_| false).len() == 1
+    and borrowck(&t.straight(&[lent.clone(), changed.clone(), read.clone()]), |_| LentByAll(), |_| false) == [Refusal(at: span_of@qdx_span(30, 1), name: "r", why: Changed(at: span_of@qdx_span(11, 1)))].to_vec()
+    and borrowck(&t.straight(&[lent, read, changed]), |_| LentByAll(), |_| false).is_empty()
 }
-test borrow_check_refuses_to_give_away_or_change_what_is_only_borrowed {
+test borrowck_refuses_to_give_away_or_change_what_is_only_borrowed {
   let t = trial();
   let inside = t.local(3).project(ElemDeref@qdx_mir(type: t.string));
   let given = t.straight(&[t.assign(2, RvalueUse@qdx_mir(operand: Operand@qdx_mir(span: span_of@qdx_span(10, 1), kind: OperandMove@qdx_mir(place: inside.clone()))), 10)]);
   let changed = t.straight(&[Statement@qdx_mir(span: span_of@qdx_span(12, 1), kind: StmtAssign@qdx_mir(place: inside, value: t.text()))]);
-  borrow_check(&given, |_| empty_vec()) == [Refusal(at: span_of@qdx_span(10, 1), name: "r", why: OnlyBorrowed())].to_vec()
-    and borrow_check(&changed, |_| empty_vec()) == [Refusal(at: span_of@qdx_span(12, 1), name: "r", why: NotToChange())].to_vec()
+  borrowck(&given, |_| LentByAll(), |_| false) == [Refusal(at: span_of@qdx_span(10, 1), name: "r", why: OnlyBorrowed())].to_vec()
+    and borrowck(&changed, |_| LentByAll(), |_| false) == [Refusal(at: span_of@qdx_span(12, 1), name: "r", why: NotToChange())].to_vec()
 }
 
 record Trial { types: fn() -> Types@qdx_ty/context, string: Ty@qdx_ty/context, lent: Ty@qdx_ty/context }
@@ -53,6 +54,16 @@ fn trial_types() -> Types@qdx_ty/context {
 }
 
 fn trial() -> Trial { Trial(types: trial_types, string: Ty@qdx_ty/context(index: 0), lent: Ty@qdx_ty/context(index: 1)) }
+
+test borrowck_follows_each_borrow_only_while_it_is_held {
+  let t = trial();
+  let first = t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 10);
+  let second = t.assign(3, RvalueRef@qdx_mir(place: t.local(2)), 11);
+  let changed = t.assign(1, t.text(), 12);
+  let read = t.assign(4, RvalueUse@qdx_mir(operand: t.copied(3, 30)), 30);
+  borrowck(&t.straight(&[first.clone(), second, changed.clone(), read.clone()]), |_| LentByAll(), |_| false).is_empty()
+    and borrowck(&t.straight(&[first, changed, read]), |_| LentByAll(), |_| false).len() == 1
+}
 
 fn local(self: &Trial, index: i64) -> Place@qdx_mir { whole@qdx_mir(Local@qdx_mir(index: index)) }
 

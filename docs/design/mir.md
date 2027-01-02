@@ -1,6 +1,6 @@
 # The middle form (`B2`, first part)
 
-Status: 2 January 2027, a draft. Nothing here is built. It is the middle form that `packages.md` names, and it takes the place of `compiler/qdx/src/ir`. The model is MIR of `rustc`, read on 2 January 2027 at commit `8fa4b7b`. Its types (`rustc_middle/src/mir/syntax.rs`, `mod.rs`) and the list of its passes (`rustc_mir_transform/src/lib.rs`) were read. Of `rustc_mir_build`, `rustc_borrowck` and `rustc_mir_dataflow` only the names of the files were.
+Status: the form, its builder and the check of moves and borrows are built, on 2 January 2027. They run on every function the checker finishes. Code is still made by the old `compiler/qdx/src/ir`, and what comes after the check is a design. The model is MIR of `rustc`, whose `rustc_middle/src/mir`, `rustc_mir_build`, `rustc_mir_dataflow` and `rustc_borrowck` were read on that day.
 
 ## Where it stands
 
@@ -39,11 +39,11 @@ block 3    return
 | `Local` | A variable with its type, the name it has in the source if it has one, and where it was written. Variable 0 is the result, and the parameters follow |
 | `Block` | A list of steps and one ending, each with its place in the source |
 | `Place` | A variable and the way from it to a part of it |
-| `Operand` | `Copy(place)`, `Move(place)` or `Constant(value)` |
+| `Operand` | `Copy(place)`, `Move(place)`, `Constant(value)`, or `Mut(place)` for an argument that is passed as `&mut` |
 
 A part of a place is a field, an item of a `Vec` or a fixed array by number, an item at a fixed place from the start or the end, the items between two such places, the fields of one case of a union, or what a borrow or a `Box` points at. The fixed places are what `[first, ..rest]` takes apart. So `s.a[i]` is the variable `s`, field `a`, item `i`.
 
-Variables, blocks and fields are numbers into lists of the body. A type is a number into one table of the types of the program, so comparing two is comparing two numbers.
+Variables, blocks and fields are numbers into lists of the body. A type is a number into the table of its function, so comparing two is comparing two numbers.
 
 **Steps**
 
@@ -63,6 +63,8 @@ Variables, blocks and fields are numbers into lists of the body. A type is a num
 ## Where it differs from MIR of rustc
 
 - **A call is a step, and not the end of a block.** So are `Drop` and `StopUnless`. In `rustc` each of them has a second way on, which cleans up when something panics. A program of `qdx` ends when it stops with an error, and nothing of it runs after. So blocks are longer and there are fewer of them. Tasks do not change this, since a stop in a task stops the whole program (`tasks.md`).
+- **A `&mut` argument is an operand.** `rustc` makes a borrow first and moves it into the call. `qdx` has no value of the type `&mut T` yet, so the place stands in the call itself.
+- **The steps of a body are in one list,** and a block is a range of it. `rustc` has a list for each block. Changing a list inside a list would copy it here.
 - **A region is part of it.** `rustc` has nothing like it.
 - **A tail call is always one.** `qdx` promises it. A function that ends by calling itself becomes a jump to its first block.
 
@@ -123,16 +125,29 @@ Most questions have the same form. What is true at this step, given what was tru
 
 `ir/unique` and the check of moves each have a walk of their own for this today, and other passes may. `ir/unique` takes 4.2 s of the 17.5 s the compiler needs to build itself, counted on 2 January 2027. How much of that the walk is has not been measured.
 
+## How borrows are checked
+
+As in `rustc`, each `&` of a place is one borrow. It is followed from the step that makes it for as long as a variable that may hold it is used later. Changing, moving or assigning the place on the way is refused, and a field does not stand in the way of another field.
+
+- **Which variables may hold a borrow** follows from the steps, as the value goes from one to the next. A call passes on what its signature says. Without a written lifetime, a method lends from its `&self`, which is the rule of `rustc`.
+- **A record or union with a borrow in a field holds one too.** Which ones do is worked out once for a program.
+- **What is not seen yet.** One variable has one lifetime, and not one for each lifetime in its type. A `&mut` argument does not take up the borrows of the other arguments. A borrow of a variable that outlives its block is not refused here. What a closure captures is not followed.
+
 ## The packages
 
 | Package | Job | In `rustc` |
 | --- | --- | --- |
-| `qdx_mir` | The form, its text, `verify`, and the one analysis of paths | `rustc_middle/src/mir`, `rustc_mir_dataflow` |
+| `qdx_mir` | The form, its text, `verify`, and the uses of each place | `rustc_middle/src/mir` |
 | `qdx_mir_build` | Makes it from the checked tree | `rustc_mir_build` |
-| `qdx_borrow_check` | Moves and borrows | `rustc_borrowck` |
+| `qdx_mir_dataflow` | The one analysis of paths, and what is moved where | `rustc_mir_dataflow` |
+| `qdx_borrowck` | Moves and borrows | `rustc_borrowck` |
 | `qdx_mir_transform` | Places drops and runs the passes | `rustc_mir_transform` |
 
-Only `qdx_mir_build` sees the checked tree. `qdx_lir` is made from `qdx_mir` and sees none of the other three.
+Only `qdx_mir_build` sees the checked tree. `qdx_lir` is made from `qdx_mir` and sees none of the other four.
+
+- **`qdx_mir` is a package of its own.** In `rustc` it is a folder of `rustc_middle`, which also has the types and the tree before it. Those are `qdx_ty` and `qdx_thir` here.
+- **The folders of `qdx_mir_build` follow what needs what.** An expression can hold a block or a `match`, and those hold expressions, so the files that build them need each other and share one folder. Below it are `builder`, with the blocks and scopes made so far, and `matches`, which takes patterns apart. Neither uses anything above it. In `rustc` 16 of the 21 files in `builder` need each other, counted on 2 January 2027, and its folders `expr` and `matches` are only names.
+- **The tree is still made in `check/func/finalize`** and not in `qdx_mir_build`, since only the checker knows the types it found.
 
 ## The passes of today
 
@@ -147,7 +162,7 @@ Only `qdx_mir_build` sees the checked tree. `qdx_lir` is made from `qdx_mir` and
 
 `qdx_ty` is made before MIR and has to hold these.
 
-- **A table of types,** where a type is a number and equal types have the same one.
+- **A table of types for each function,** where a type is a number and equal types have the same one. Built.
 - **For each type,** whether it is copied or moved, whether it holds a borrow, whether dropping it does anything, and its fields by number.
 - **Nothing of the source,** so no place in a file and no written name of a parameter.
 
@@ -155,8 +170,8 @@ The syntax tree gets a written type of its own, as `rustc_ast` has. `resolve` an
 
 ## Order of work
 
-1. `qdx_mir` with its text and `verify`, and `qdx_mir_build` for every function of the compiler and `std`. Nothing uses it yet. Its size and the time to make it are measured.
-2. The analysis of paths, and the check of moves on it. Both checks run side by side until they refuse the same programs, and then the one on the tree goes.
+1. `qdx_mir` with its text and `verify`, and `qdx_mir_build` for every function of the compiler and `std`. Built.
+2. The analysis of paths, and the check of moves and borrows on it. Built. It ran beside the one on the tree until both refused the same functions, and that one is gone. The compiler takes the same time and memory as before.
 3. `&mut` by place and across statements, which finishes that part of step 3 of `ownership.md`.
 4. `qdx_lir` from MIR without any pass, and machine code from it. Programs are right and slow. The tests and the fuzzer compare them with those of today.
 5. The passes, the one that gains the most first, until the programs are about as fast as today's.

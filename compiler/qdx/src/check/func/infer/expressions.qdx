@@ -972,8 +972,8 @@ fn before_lending(self: PExpr@compiler/check/context) -> PExpr@compiler/check/co
       | PeNot(_) | PeBinary(..) | PeCast(..)
       | PeCompare(..) | PeIf(..) | PeCall(..)
       | PeFn(..) | PeClosure(..) | PeCallIndirect(..) | PeCallPoly(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
-      | PeSwitch(..) | PeShape(..) | PeTry(..)
-      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeSlice(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => self
+      | PeMatch(..) | PeShape(..) | PeTry(..)
+      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => self
   }
 }
 
@@ -1061,8 +1061,8 @@ fn compare_alike(self: &Typed@compiler/check/context) -> Option[ComparedSides] {
       | PeNot(_) | PeBinary(..) | PeCast(..) | PeCompare(..) | PeIf(..)
       | PeFn(..) | PeClosure(..) | PeCallIndirect(..) | PeCallPoly(..)
       | PeMake(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
-      | PeSwitch(..) | PeShape(..) | PeTry(..)
-      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeSlice(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => None()
+      | PeMatch(..) | PeShape(..) | PeTry(..)
+      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => None()
   }
 }
 
@@ -1226,27 +1226,6 @@ fn let_pat_type(self: &LetPattern@qdx_hir, at: Span@qdx_span, st: Solver@compile
   }
 }
 
-fn bind_tuple_items(self: Context@compiler/check/context, at: Span@qdx_span, items: &[LetPattern@qdx_hir],
-  elem_types: Vec[Itype@compiler/check/context], temp: string, tup_ty: Itype@compiler/check/context, index: i64, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], st: Solver@compiler/check/context) -> TypedStmts {
-  match items {
-    [] => TypedStmts(env: env, mut_locals: self.mut_locals, value: empty_vec(), state: st),
-    [head, ..tail] => {
-      let et = elem_types.itype_at(index);
-      let get_expr = PExpr@compiler/check/context(at: at, type: et, kind: box(PeGet(target: PExpr@compiler/check/context(at: at, type: not_typed@compiler/check/context, kind: box(PeVar(name: temp))).typed_as(tup_ty), index: index, of: tup_ty)));
-      let first = self.bind_let_pattern(at, head, et, get_expr, env, st);
-      let rest = ({ let mut updated = self; updated.mut_locals = first.mut_locals; updated }).bind_tuple_items(at, tail, elem_types, temp, tup_ty, index + 1, first.env, first.state);
-      TypedStmts(env: rest.env, mut_locals: rest.mut_locals, value: first.value ++ rest.value, state: rest.state)
-    }
-  }
-}
-
-fn binds_name(self: &LetPattern@qdx_hir, target: &string) -> bool {
-  match self {
-    LpName(name) => name == target,
-    LpTuple(items) => items.any(|item| item.binds_name(target))
-  }
-}
-
 fn plain_var_name(self: &PExprKind@compiler/check/context) -> Option[string] {
   match self {
     PeVar(name) => Some(value: name),
@@ -1254,9 +1233,30 @@ fn plain_var_name(self: &PExprKind@compiler/check/context) -> Option[string] {
       | PeClosure(..) | PeNeg(..) | PeComplement(..) | PeNot(_) | PeBinary(..)
       | PeCast(..) | PeCompare(..) | PeIf(..) | PeCall(..)
       | PeCallIndirect(..) | PeCallPoly(..) | PeMake(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
-      | PeSwitch(..) | PeShape(..) | PeTry(..)
-      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeSlice(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => None()
+      | PeMatch(..) | PeShape(..) | PeTry(..)
+      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => None()
   }
+}
+
+fn let_types(self: &Context@compiler/check/context, items: &[LetPattern@qdx_hir], tuple: Itype@compiler/check/context, done: TypedStmts) -> TypedStmts {
+  let types: Vec[Itype@compiler/check/context] = match done.state.resolve(tuple) {
+    IvTuple(held) => held,
+    IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTraits(_) | IvFixed(_) => empty_vec()
+  };
+  let mut bound = done;
+  for index in 0..items.len() {
+    bound = match &items.at(index) {
+      LpName(name) => if name == ignored_field@qdx_hir { bound } else {
+        let type = bound.state.resolve(types.itype_at(index));
+        let mut named = bound;
+        named.env = named.env.with_entry(name.clone(), type);
+        named.mut_locals = named.mut_locals.with_entry(name.clone(), ImmutableLocal@compiler/check/context());
+        named
+      },
+      LpTuple(inner) => self.let_types(&inner, types.itype_at(index), bound)
+    };
+  }
+  bound
 }
 
 fn bind_let_pattern(self: Context@compiler/check/context, at: Span@qdx_span, pat: LetPattern@qdx_hir,
@@ -1270,33 +1270,11 @@ fn bind_let_pattern(self: Context@compiler/check/context, at: Span@qdx_span, pat
           mut_locals: self.mut_locals.with_entry(name, ImmutableLocal@compiler/check/context()),
           value: [PsBind@compiler/check/context(name: name, value: value)].to_vec(), state: st)
       },
-    LpTuple(items) => match &items {
-      [] => TypedStmts(env: env, mut_locals: self.mut_locals, value: [PsRun@compiler/check/context(value: value)].to_vec(), state: st),
-      [_, ..] => {
-        let resolved = st.resolve(pat_ty);
-        let elem_types: Vec[Itype@compiler/check/context] = match resolved {
-          IvTuple(ts) => ts,
-          IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTraits(_) | IvFixed(_) => empty_vec()
-        };
-        match value.kind.plain_var_name() {
-          Some(var_name) => if not pat.binds_name(&var_name) {
-            self.bind_tuple_items(at, &items, elem_types, var_name, resolved, 0, env, st)
-          } else {
-            let hole_got = st.reserve_hole();
-            let temp = "%tup" ++ hole_got.hole.to_text();
-            let inner = self.bind_tuple_items(at, &items, elem_types, temp, resolved, 0, env, hole_got.state);
-            TypedStmts(env: inner.env, mut_locals: inner.mut_locals,
-              value: [PsBind@compiler/check/context(name: temp, value: value)].to_vec() ++ inner.value, state: inner.state)
-          },
-          None() => {
-            let hole_got = st.reserve_hole();
-            let temp = "%tup" ++ hole_got.hole.to_text();
-            let inner = self.bind_tuple_items(at, &items, elem_types, temp, resolved, 0, env, hole_got.state);
-            TypedStmts(env: inner.env, mut_locals: inner.mut_locals,
-              value: [PsBind@compiler/check/context(name: temp, value: value)].to_vec() ++ inner.value, state: inner.state)
-          }
-        }
-      }
+    LpTuple(items) => {
+      let names = self.let_types(&items, pat_ty, TypedStmts(env: env, mut_locals: self.mut_locals, value: empty_vec(), state: st));
+      let mut bound = names;
+      bound.value = [if items.is_empty() { PsRun@compiler/check/context(value: value) } else { PsLet@compiler/check/context(pattern: pat, value: value.typed_as(pat_ty)) }].to_vec();
+      bound
     }
   }
 }
