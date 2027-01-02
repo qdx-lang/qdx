@@ -1,0 +1,106 @@
+#[derive(Clone)]
+record Origins { places: Vec[Place@qdx_mir], from: Vec[i64] }
+
+fn add_source(self: Origins, local: i64) -> Origins { if self.from.contains(&local) { self } else { Origins(places: self.places, from: self.from.push(local)) } }
+
+fn add_place(self: Origins, place: &Place@qdx_mir) -> Origins { if self.places.contains(place) { self } else { Origins(places: self.places.push(place.clone()), from: self.from) } }
+
+fn reading(self: &Body@qdx_mir, origins: Origins, place: &Place@qdx_mir) -> Origins {
+  match place.local_of() {
+    Some(local) => if self.is_behind_a_borrow(place) and self.types.holds_a_borrow(self.locals.at(local.index).type) { origins.add_source(local.index) } else { origins.add_place(place) },
+    None() => origins
+  }
+}
+
+fn using(self: &Body@qdx_mir, origins: Origins, operand: &Operand@qdx_mir, in_slice: bool) -> Origins {
+  match operand.place_of() {
+    Some(place) => match place.local_of() {
+      Some(local) => if self.types.holds_a_borrow(self.locals.at(local.index).type) { origins.add_source(local.index) } else if in_slice { origins.add_place(place) } else { origins },
+      None() => origins
+    },
+    None() => origins
+  }
+}
+
+fn using_all(self: &Body@qdx_mir, origins: Origins, operands: &Vec[Operand@qdx_mir], in_slice: bool) -> Origins {
+  let mut all = origins;
+  for operand in operands { all = self.using(all, &operand, in_slice); }
+  all
+}
+
+fn is_slice_maker(self: &string) -> bool {
+  let name = self.bare_name@qdx_ty();
+  (name == slice_of_name@qdx_ty or name == slice_of_list_name@qdx_ty) and self.contains(&slice_module@qdx_ty)
+}
+
+fn origins_of_value(self: &Body@qdx_mir, before: Origins, value: &Rvalue@qdx_mir, in_slice: bool) -> Origins {
+  match value {
+    RvalueRef(place) => self.reading(before, &place),
+    RvalueUse(operand) | RvalueCast(operand) => self.using(before, &operand, false),
+    RvalueAggregate(_, operands) => self.using_all(before, &operands, in_slice),
+    RvalueMachine(_, operands) => self.using_all(before, &operands, false),
+    RvalueUnary(..) | RvalueBinary(..) | RvalueLen(_) | RvalueDiscriminant(_) | RvalueClosure(..) | RvalueCode(_) => before
+  }
+}
+
+fn origins_of_call(self: &Body@qdx_mir, before: Origins, called: &Called@qdx_mir, args: &Vec[Operand@qdx_mir], lends: fn(&string) -> Vec[i64]) -> Origins {
+  match called {
+    CallFn(callee) => {
+      let name = &self.callees.at(callee).name;
+      let lent = lends(name);
+      if lent.is_empty() { self.using_all(before, args, name.is_slice_maker()) }
+      else { lent.fold(before, |all, i| self.using(all, &args.at(i), name.is_slice_maker())) }
+    },
+    CallValue(..) | CallMacro(..) => self.using_all(before, args, false)
+  }
+}
+
+fn direct_origins(self: &Body@qdx_mir, lends: fn(&string) -> Vec[i64]) -> Vec[Origins] {
+  let holding = self.locals.map(|decl| self.types.holds_a_borrow(decl.type));
+  let mut all = vec_from(self.locals.len(), |_| Origins(places: empty_vec(), from: empty_vec()));
+  for statement in &self.statements {
+    match &statement.kind {
+      StmtAssign(place, value) => match place.local_of() {
+        Some(local) => if holding.at(local.index) {
+          let in_slice = self.types.kind_of(self.locals.at(local.index).type).is_read_only();
+          let before = all.at(local.index).clone();
+          all = all.with_at(local.index, self.origins_of_value(before, &value, in_slice));
+        },
+        None() => ()
+      },
+      StmtCall(place, called, args) => match place.local_of() {
+        Some(local) => if holding.at(local.index) {
+          let before = all.at(local.index).clone();
+          all = all.with_at(local.index, self.origins_of_call(before, &called, &args, lends));
+        },
+        None() => ()
+      },
+      StmtStopUnless(..) | StmtAmbientStart(..) | StmtAmbientEnd(_) | StmtRegionStart() | StmtRegionEnd(_) | StmtScopeEnd(_) => ()
+    }
+  }
+  all
+}
+
+fn origins_of(self: &Body@qdx_mir, lends: fn(&string) -> Vec[i64]) -> Vec[Origins] {
+  let direct = self.direct_origins(lends);
+  let mut all: Vec[Origins] = vec_with_capacity(direct.len());
+  for local in 0..direct.len() {
+    let mut reached = direct.at(local).clone();
+    let mut next = 0;
+    while next < reached.from.len() {
+      let source = &direct.at(reached.from.at(next));
+      for place in &source.places { reached = reached.add_place(&place); }
+      for other in source.from { reached = reached.add_source(other); }
+      next = next + 1;
+    }
+    all = all.push(reached);
+  }
+  all
+}
+
+fn source_name(self: &Body@qdx_mir, origins: &Vec[Origins], local: i64) -> string {
+  let own = &self.locals.at(local).name;
+  if own != "" { own.clone() } else {
+    match origins.at(local).from.first_where(|from| self.locals.at(from).name != "") { Some(from) => self.locals.at(from).name.clone(), None() => "" }
+  }
+}

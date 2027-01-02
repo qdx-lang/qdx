@@ -1,0 +1,147 @@
+#[derive(Clone, Copy, Equal, Hash, Show, Report)]
+pub record Local { index: i64 }
+
+#[derive(Clone, Copy, Equal, Hash, Show, Report)]
+pub record BasicBlock { index: i64 }
+
+#[derive(Clone, Equal, Show, Report)]
+pub record LocalDecl { name: string, span: Span@qdx_span, type: Ty@qdx_ty/context, is_mut: bool }
+
+#[derive(Clone, Equal, Hash, Show, Report)]
+pub record Callee { name: string, type_args: Vec[Ty@qdx_ty/context] }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union PlaceBase { BaseLocal(local: Local), BaseAmbient(name: string, type: Ty@qdx_ty/context) }
+
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union ProjectionElem {
+  ElemDeref(type: Ty@qdx_ty/context),
+  ElemField(index: i64, type: Ty@qdx_ty/context),
+  ElemDowncast(case_index: i64),
+  ElemIndex(index: Local, type: Ty@qdx_ty/context),
+  ElemConstantIndex(offset: i64, type: Ty@qdx_ty/context),
+  ElemSubslice(from: i64, type: Ty@qdx_ty/context),
+  ElemOpaqueCast(type: Ty@qdx_ty/context)
+}
+
+#[derive(Clone, Equal, Show, Report)]
+pub record Place { base: PlaceBase, projection: Vec[ProjectionElem] }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union Constant { ConstNumber(value: i64), ConstBool(value: bool), ConstText(text: bytes), ConstUnit(), ConstFn(callee: i64) }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union OperandKind { OperandCopy(place: Place), OperandMove(place: Place), OperandMut(place: Place), OperandConst(value: Constant) }
+
+#[derive(Clone, Equal, Show, Report)]
+pub record Operand { span: Span@qdx_span, kind: OperandKind }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union Rvalue {
+  RvalueUse(operand: Operand),
+  RvalueUnary(op: UnOp@qdx_ast, operand: Operand),
+  RvalueBinary(op: BinOp@qdx_ast, left: Operand, right: Operand),
+  RvalueCast(operand: Operand),
+  RvalueRef(place: Place),
+  RvalueLen(place: Place),
+  RvalueDiscriminant(place: Place),
+  RvalueAggregate(case_index: i64, fields: Vec[Operand]),
+  RvalueClosure(callee: i64, captures: Vec[Operand]),
+  RvalueMachine(op: MachineOp@qdx_ty, args: Vec[Operand]),
+  RvalueCode(reads: Vec[Operand])
+}
+
+#[derive(Clone, Equal, Show, Report)]
+pub union Called {
+  CallFn(callee: i64),
+  CallValue(value: Operand, type_args: Vec[Ty@qdx_ty/context]),
+  CallMacro(shape: string, types: Vec[Ty@qdx_ty/context])
+}
+
+#[derive(Clone, Equal, Show, Report)]
+pub union StopReason { StopIndex(index: Operand, length: Operand) }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union StatementKind {
+  StmtAssign(place: Place, value: Rvalue),
+  StmtCall(place: Place, called: Called, args: Vec[Operand]),
+  StmtStopUnless(holds: Operand, reason: StopReason),
+  StmtAmbientStart(name: string, value: Operand),
+  StmtAmbientEnd(name: string),
+  StmtRegionStart(),
+  StmtRegionEnd(kept: Option[Place]),
+  StmtScopeEnd(local: Local)
+}
+
+#[derive(Clone, Equal, Show, Report)]
+pub record Statement { span: Span@qdx_span, kind: StatementKind }
+
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub record SwitchTarget { value: i64, block: BasicBlock }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union Terminator {
+  TermGoto(block: BasicBlock),
+  TermSwitch(value: Operand, targets: Vec[SwitchTarget], otherwise: Option[BasicBlock]),
+  TermReturn(),
+  TermUnreachable()
+}
+
+#[derive(Clone, Equal, Show, Report)]
+pub record BasicBlockData { start: i64, end: i64, terminator: Terminator }
+
+pub record Body {
+  name: string, param_count: i64, types: Types@qdx_ty/context, locals: Vec[LocalDecl], callees: Vec[Callee],
+  statements: Vec[Statement], blocks: Vec[BasicBlockData]
+}
+
+pub const return_local: Local = Local(index: 0)
+
+pub const start_block: BasicBlock = BasicBlock(index: 0)
+
+pub fn whole(local: Local) -> Place { Place(base: BaseLocal(local: local), projection: empty_vec()) }
+
+pub fn project(self: Place, elem: ProjectionElem) -> Place { Place(base: self.base, projection: self.projection.push(elem)) }
+
+pub fn local_of(self: &Place) -> Option[Local] { match &self.base { BaseLocal(local) => Some(value: local), BaseAmbient(..) => None() } }
+
+pub fn type_after(self: ProjectionElem, before: Ty@qdx_ty/context) -> Ty@qdx_ty/context {
+  match self { ElemDeref(type) | ElemOpaqueCast(type) | ElemField(_, type) | ElemIndex(_, type) | ElemConstantIndex(_, type) | ElemSubslice(_, type) => type, ElemDowncast(_) => before }
+}
+
+pub fn base_type(self: &Place, locals: &[LocalDecl]) -> Ty@qdx_ty/context {
+  match &self.base { BaseLocal(local) => locals.at(local.index).type, BaseAmbient(_, type) => type }
+}
+
+pub fn type_in(self: &Place, locals: &[LocalDecl]) -> Ty@qdx_ty/context {
+  let mut type = self.base_type(locals);
+  for elem in &self.projection { type = elem.type_after(type); }
+  type
+}
+test type_in_is_the_type_of_the_last_part {
+  let mut types = no_types@qdx_ty/context();
+  let number = types.add_tree(&t_i64@qdx_ty());
+  let text = types.add_tree(&TString@qdx_ty());
+  let locals = [LocalDecl(name: "p", span: no_span@qdx_span(), type: text, is_mut: false)].to_vec();
+  let place = whole(Local(index: 0));
+  let inner = place.clone().project(ElemDowncast(case_index: 1));
+  place.type_in(&locals) == text and inner.type_in(&locals) == text and inner.clone().project(ElemField(index: 0, type: number)).type_in(&locals) == number
+}
+
+pub fn place_of['a](self: &'a Operand) -> Option[&'a Place] {
+  match &self.kind { OperandCopy(place) | OperandMove(place) | OperandMut(place) => Some(value: &place), OperandConst(_) => None() }
+}
+
+pub fn successor(self: &Terminator, index: i64) -> Option[BasicBlock] {
+  match self {
+    TermGoto(block) => if index == 0 { Some(value: block) } else { None() },
+    TermSwitch(_, targets, otherwise) => if index < targets.len() { Some(value: targets.at(index).block) } else if index == targets.len() { otherwise } else { None() },
+    TermReturn() | TermUnreachable() => None()
+  }
+}
+test successor_goes_through_every_block_a_switch_goes_to {
+  let truth = Operand(span: no_span@qdx_span(), kind: OperandConst(value: ConstBool(value: true)));
+  let block: fn(i64) -> BasicBlock = |index| BasicBlock(index: index);
+  let switch = TermSwitch(value: truth, targets: [SwitchTarget(value: 1, block: block(2))].to_vec(), otherwise: Some(value: block(3)));
+  switch.successor(0) == Some(value: block(2)) and switch.successor(1) == Some(value: block(3)) and switch.successor(2) == None() and TermReturn().successor(0) == None()
+}

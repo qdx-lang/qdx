@@ -9,8 +9,10 @@ fn param_env(self: &Func@qdx_hir, files: &SourceMap@qdx_span, params: &[Param@qd
   }
 }
 
+record Lifted { shown: Generic@compiler/check/context, body: Body@qdx_thir }
+
 fn lift_closures(self: Vec[ClosureFound@compiler/check/context], tables: &ProgramTables@compiler/check/context, solved: &Solver@compiler/check/context, type_params: &[string])
-  -> Vec[Generic@compiler/check/context] {
+  -> Vec[Lifted] {
   self.into_iter().map(|item| {
     let ret = solved.concrete_ty(&tables.files, item.ret);
     let takes = solved.all_concrete_ty(&tables.files, &item.param_types);
@@ -18,11 +20,14 @@ fn lift_closures(self: Vec[ClosureFound@compiler/check/context], tables: &Progra
     let from = solved@compiler/check/func/finalize(solved, tables);
     b.bind_params(&from, &item.params, &takes, item.body.at);
     let result = b.build(&from, &item.body);
-    Generic@compiler/check/context(type_params: item.type_params,
+    let old = Old@compiler/check/checked(lists: &b.lists, field_count: |t| tables.context().field_types(t.clone()).len()).old_expr(&result);
+    let assigned = solved.assign_types(&tables.files, b.lent_types.clone());
+    let body = b.lists.body_of(item.name.clone(), item.params.len(), item.modes.clone(), &ret, false, Block@qdx_thir(stmts: empty_vec(), result: result));
+    Lifted(body: body, shown: Generic@compiler/check/context(type_params: item.type_params,
       value: Func(modes: item.modes, name: item.name, params: item.params, param_types: takes,
-        ret: ret.clone(), bindings: empty_map(), assigned_types: solved.assign_types(&tables.files, b.lent_types.clone()),
-        body: Block@compiler/check/checked(stmts: empty_vec(), result: Old@compiler/check/checked(lists: &b.lists, field_count: |t| tables.context().field_types(t.clone()).len()).old_expr(&result)), is_const: false),
-      result: ret, captures: item.captures, holds: item.holds)
+        ret: ret.clone(), bindings: empty_map(), assigned_types: assigned,
+        body: Block@compiler/check/checked(stmts: empty_vec(), result: old), is_const: false),
+      result: ret, captures: item.captures, holds: item.holds))
   }).collect()
 }
 
@@ -93,10 +98,14 @@ pub fn check_func(self: Context@compiler/check/context, f: Func@qdx_hir) -> Chec
       };
       let found_closures = solved.closures;
       solved.closures = empty_vec();
-      let closures = found_closures.lift_closures(self.tables, &solved, &f_type_params);
+      let lifted = found_closures.lift_closures(self.tables, &solved, &f_type_params);
+      let mut closures: Vec[Generic@compiler/check/context] = vec_with_capacity(lifted.len());
+      let assigned = solved.assign_types(&self.tables.files, b.lent_types.clone());
+      let mut bodies = [b.lists.body_of(f_name.clone(), f_param_names.len(), f_modes.clone(), &f_ret, f_is_const, built)].to_vec();
+      for one in lifted.into_iter() { bodies = bodies.push(one.body); closures = closures.push(one.shown); }
       if f_is_const { self.check_const_body(&f_name, &finalized, &closures.map(|c| c.value.clone())) };
       let whole = Func@compiler/check/checked(modes: f_modes, name: f_name, params: f_param_names,
-        param_types: f_param_types, ret: f_ret, bindings: empty_map(), assigned_types: solved.assign_types(&self.tables.files, b.lent_types.clone()), body: finalized, is_const: f_is_const);
+        param_types: f_param_types, ret: f_ret, bindings: empty_map(), assigned_types: assigned, body: finalized, is_const: f_is_const);
       let order = [whole.name.clone()].to_vec() ++ closures.map(|c| c.value.name.clone());
       let mut shells = [Shell(type_params: f_type_params, result: res_type, captures: false, holds: None())].to_vec();
       let mut values: Vec[Func@compiler/check/checked] = empty_vec();
@@ -107,7 +116,7 @@ pub fn check_func(self: Context@compiler/check/context, f: Func@qdx_hir) -> Chec
       let named = whole.with_names_numbered@compiler/check/naming(values).in_order_of(&order);
       let home = self.tables.files.module_at(&f_at).clone();
       let typed = { let asked = self.with_asked(f_constraints); let mut updated = self; updated.constraints = asked; updated };
-      let moves = named.fold(empty_vec(), |found, f| found ++ typed.clone().check_moves@compiler/check/moves(&home, f));
+      let moves = bodies.into_iter().fold(empty_vec(), |found, body| found ++ typed.check_moves@compiler/check/moves(&home, body));
       CheckedBatch(
         funcs: named.into_iter().zip(shells.into_iter()).map(|pair| {
           let (value, shell) = pair;

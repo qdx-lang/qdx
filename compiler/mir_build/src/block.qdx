@@ -1,0 +1,87 @@
+fn block_into(self: &mut Builder, from: &Source, dest: &Place@qdx_mir, b: &Block@qdx_thir, takes: bool) -> () {
+  let depth = self.scopes.len();
+  for s in &b.stmts {
+    match s {
+      StmtLet(local, value) => self.declare(from, local, &value),
+      StmtExpr(value) => { self.as_temp(from, &value, false); }
+    }
+  }
+  self.into(from, dest, &b.result, takes);
+  self.leave(b.result.span, depth, &None());
+}
+
+fn is_named_by_the_compiler(self: &Source, local: LocalId@qdx_thir) -> bool { self.body.local_of(local).name.is_made_by_the_compiler() }
+
+fn comes_from_a_pattern(self: &ExprKind@qdx_thir, from: &Source) -> bool {
+  match self {
+    ExprLocal(local) => from.is_named_by_the_compiler(local),
+    ExprField(target, _) | ExprDeref(target) | ExprSameValue(target) => target.kind.inside.comes_from_a_pattern(from),
+    ExprMachine(op, _) => op.is_vec_item() and not op.is_checked_item(),
+    others => self.is_a_value()
+  }
+}
+
+fn declare(self: &mut Builder, from: &Source, local: LocalId@qdx_thir, value: &Expr@qdx_thir) -> () {
+  let kind = &value.kind.inside;
+  if kind.is_place() and from.is_named_by_the_compiler(local) {
+    let place = self.as_place(from, value, false);
+    if not from.body.local_of(local).is_mut { self.set_place(local, place); }
+    else if self.is_behind_a_borrow(&place) and not self.is_copied(from, value.type) { self.walking = self.walking.push(local); self.bind_borrowed(from, local, place, value.span); }
+    else { self.bind_part(from, local, place, value.span); }
+  }
+  else if kind.is_place() and kind.comes_from_a_pattern(from) { let place = self.as_place(from, value, false); self.bind_part(from, local, place, value.span); }
+  else {
+    let made = self.add_variable(from, local);
+    self.into(from, &whole@qdx_mir(made), value, true);
+    self.set_place(local, whole@qdx_mir(made));
+    self.enter(ExitLocal(local: made));
+  }
+}
+
+fn is_behind_a_borrow(self: &Builder, place: &Place@qdx_mir) -> bool {
+  let mut type = place.base_type(&self.locals);
+  let mut behind = false;
+  for elem in &place.projection {
+    let kind = &self.types.kind_of(type);
+    behind = behind or (match elem {
+      ElemDeref(_) | ElemField(..) => kind.is_borrow() or kind.is_slice(),
+      ElemIndex(..) | ElemConstantIndex(..) | ElemSubslice(..) => true,
+      ElemDowncast(_) | ElemOpaqueCast(_) => false
+    });
+    type = elem.type_after(type);
+  }
+  behind
+}
+
+fn is_borrow(self: &TyKind@qdx_ty/context) -> bool { match self { TyRecord(name, _) => name == borrow_type@qdx_ty, others => self.is_something() } }
+
+fn borrow_of(self: &mut Builder, type: Ty@qdx_ty/context) -> Ty@qdx_ty/context {
+  self.add_kind(TyRecord@qdx_ty/context(name: borrow_type@qdx_ty, args: [ArgType@qdx_ty/context(type: type)].to_vec()))
+}
+
+fn bind_borrowed(self: &mut Builder, from: &Source, local: LocalId@qdx_thir, place: Place@qdx_mir, at: Span@qdx_span) -> () {
+  let decl = &from.body.local_of(local);
+  let type = self.borrow_of(decl.type);
+  let made = match self.places.at(local.index).clone() {
+    Some(bound) => bound.local_of().unwrap(),
+    None() => self.add_local(LocalDecl@qdx_mir(name: decl.name.clone(), span: decl.span, type: type, is_mut: decl.is_mut))
+  };
+  self.push_assign(at, &whole@qdx_mir(made), RvalueRef@qdx_mir(place: place));
+  self.bound(local, made, whole@qdx_mir(made).project(ElemDeref@qdx_mir(type: decl.type)));
+}
+
+fn bind_part(self: &mut Builder, from: &Source, local: LocalId@qdx_thir, place: Place@qdx_mir, at: Span@qdx_span) -> () {
+  let decl = &from.body.local_of(local);
+  if not self.is_copied(from, decl.type) and not decl.is_mut and self.is_behind_a_borrow(&place) { self.bind_borrowed(from, local, place, at); }
+  else {
+    let value = self.consume(from, at, place, decl.type);
+    let made = self.place_of(from, local).local_of().unwrap();
+    self.push_assign(at, &whole@qdx_mir(made), RvalueUse@qdx_mir(operand: value));
+    self.bound(local, made, whole@qdx_mir(made));
+  }
+}
+
+fn bound(self: &mut Builder, local: LocalId@qdx_thir, made: Local@qdx_mir, place: Place@qdx_mir) -> () {
+  self.set_place(local, place);
+  self.enter(ExitLocal(local: made));
+}

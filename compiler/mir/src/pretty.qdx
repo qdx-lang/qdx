@@ -1,0 +1,119 @@
+fn local_text(local: Local) -> string { "_" ++ local.index.to_text() }
+
+fn block_text(block: BasicBlock) -> string { "block " ++ block.index.to_text() }
+
+fn elem_text(self: ProjectionElem) -> string {
+  match self {
+    ElemDeref(_) => ".*",
+    ElemField(index, _) => "." ++ index.to_text(),
+    ElemDowncast(case_index) => ".case " ++ case_index.to_text(),
+    ElemIndex(index, _) => "[" ++ local_text(index) ++ "]",
+    ElemConstantIndex(offset, _) => "[" ++ offset.to_text() ++ "]",
+    ElemOpaqueCast(_) => ".cast",
+    ElemSubslice(from, _) => "[" ++ from.to_text() ++ "..]"
+  }
+}
+
+pub fn place_text(self: &Place) -> string {
+  let base = match &self.base { BaseLocal(local) => local_text(local), BaseAmbient(name, _) => name.clone() };
+  self.projection.fold(base, |text, elem| text ++ elem.elem_text())
+}
+test place_text_shows_the_way_to_a_part {
+  let mut types = no_types@qdx_ty/context();
+  let number = types.add_tree(&t_i64@qdx_ty());
+  whole(Local(index: 2)).project(ElemDowncast(case_index: 1)).project(ElemField(index: 0, type: number)).project(ElemDeref(type: number)).project(ElemIndex(index: Local(index: 3), type: number)).place_text()
+    == "_2.case 1.0.*[_3]"
+}
+
+fn callee_text(self: &Body, callee: i64) -> string {
+  let f = &self.callees.at(callee);
+  if f.type_args.is_empty() { f.name.clone() } else { f.name ++ "[" ++ self.types_text(&f.type_args) ++ "]" }
+}
+
+fn types_text(self: &Body, types: &[Ty@qdx_ty/context]) -> string { types.map(|t| self.types.tree_of(t).type_name()).join(", ") }
+
+fn operand_text(self: &Body, operand: &Operand) -> string {
+  match &operand.kind {
+    OperandCopy(place) => place.place_text(),
+    OperandMove(place) => "move " ++ place.place_text(),
+    OperandMut(place) => "&mut " ++ place.place_text(),
+    OperandConst(value) => match value {
+      ConstNumber(number) => number.to_text(),
+      ConstBool(truth) => if truth { "true" } else { "false" },
+      ConstText(text) => text.show(),
+      ConstUnit() => "()",
+      ConstFn(callee) => self.callee_text(callee)
+    }
+  }
+}
+
+fn operands_text(self: &Body, operands: &[Operand]) -> string { operands.map(|operand| self.operand_text(operand)).join(", ") }
+
+fn value_text(self: &Body, value: &Rvalue) -> string {
+  match value {
+    RvalueUse(operand) => self.operand_text(&operand),
+    RvalueUnary(op, operand) => op.show() ++ " " ++ self.operand_text(&operand),
+    RvalueBinary(op, left, right) => op.show() ++ "(" ++ self.operand_text(&left) ++ ", " ++ self.operand_text(&right) ++ ")",
+    RvalueCast(operand) => "cast " ++ self.operand_text(&operand),
+    RvalueRef(place) => "&" ++ place.place_text(),
+    RvalueLen(place) => "len " ++ place.place_text(),
+    RvalueDiscriminant(place) => "case of " ++ place.place_text(),
+    RvalueAggregate(case_index, fields) => "make " ++ case_index.to_text() ++ "(" ++ self.operands_text(&fields) ++ ")",
+    RvalueClosure(callee, captures) => "closure " ++ self.callee_text(callee) ++ "(" ++ self.operands_text(&captures) ++ ")",
+    RvalueMachine(op, args) => op.show() ++ "(" ++ self.operands_text(&args) ++ ")",
+    RvalueCode(reads) => "code(" ++ self.operands_text(&reads) ++ ")"
+  }
+}
+
+fn called_text(self: &Body, called: &Called) -> string {
+  match called {
+    CallFn(callee) => self.callee_text(callee),
+    CallValue(value, type_args) => if type_args.is_empty() { self.operand_text(&value) } else { self.operand_text(&value) ++ "[" ++ self.types_text(&type_args) ++ "]" },
+    CallMacro(shape, types) => shape ++ "[" ++ self.types_text(&types) ++ "]"
+  }
+}
+
+fn statement_text(self: &Body, statement: &Statement) -> string {
+  match &statement.kind {
+    StmtAssign(place, value) => place.place_text() ++ " = " ++ self.value_text(&value),
+    StmtCall(place, called, args) => place.place_text() ++ " = " ++ self.called_text(&called) ++ "(" ++ self.operands_text(&args) ++ ")",
+    StmtStopUnless(holds, reason) => match reason { StopIndex(index, length) => "stop unless " ++ self.operand_text(&holds) ++ ", index " ++ self.operand_text(&index) ++ " of " ++ self.operand_text(&length) },
+    StmtAmbientStart(name, value) => "with " ++ name ++ " = " ++ self.operand_text(&value),
+    StmtAmbientEnd(name) => "end with " ++ name,
+    StmtRegionStart() => "region",
+    StmtRegionEnd(kept) => match kept { Some(place) => "end region, keep " ++ place.place_text(), None() => "end region" },
+    StmtScopeEnd(local) => "end " ++ local_text(local)
+  }
+}
+
+fn terminator_text(self: &Body, terminator: &Terminator) -> string {
+  match terminator {
+    TermGoto(block) => "goto " ++ block_text(block),
+    TermSwitch(value, targets, otherwise) => {
+      let named = targets.map(|t| t.value.to_text() ++ " -> " ++ block_text(t.block));
+      let rest = match otherwise { Some(block) => [("else -> " ++ block_text(block))].to_vec(), None() => empty_vec() };
+      "switch " ++ self.operand_text(&value) ++ " { " ++ (named ++ rest).join(", ") ++ " }"
+    },
+    TermReturn() => "return",
+    TermUnreachable() => "unreachable"
+  }
+}
+
+pub fn text(self: &Body) -> string {
+  let mut lines = ["fn " ++ self.name].to_vec();
+  for i in 0..self.locals.len() {
+    let decl = &self.locals.at(i);
+    let name = if decl.name == "" { "" } else { " " ++ decl.name };
+    lines = lines.push("  " ++ local_text(Local(index: i)) ++ name ++ ": " ++ self.types.tree_of(decl.type).type_name());
+  }
+  for b in 0..self.blocks.len() {
+    let data = &self.blocks.at(b);
+    lines = lines.push(block_text(BasicBlock(index: b)));
+    for i in data.start..data.end { lines = lines.push("  " ++ self.statement_text(&self.statements.at(i))); }
+    lines = lines.push("  " ++ self.terminator_text(&data.terminator));
+  }
+  lines.join("\n") ++ "\n"
+}
+test text_shows_each_block_with_its_steps {
+  body_of(return_local, BasicBlock(index: 1)).text() == "fn f\n  _0: i64\nblock 0\n  _0 = 1\n  goto block 1\nblock 1\n  return\n"
+}

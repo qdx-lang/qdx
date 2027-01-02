@@ -1,0 +1,88 @@
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union Why { GivenAway(at: Span@qdx_span), OnlyBorrowed(), NotToChange(), Changed(at: Span@qdx_span) }
+
+#[derive(Clone, Equal, Show, Report)]
+pub record Refusal { at: Span@qdx_span, name: string, why: Why }
+
+fn refuse(self: &mut Vec[Refusal], at: Span@qdx_span, name: &string, why: Why) -> () {
+  let refusal = Refusal(at: at, name: name.clone(), why: why);
+  if not self.contains(&refusal) { self = self.push(refusal); }
+}
+
+pub fn borrow_check(body: &Body@qdx_mir, lends: fn(&string) -> Vec[i64]) -> Vec[Refusal] {
+  let order = body.reverse_postorder();
+  let accesses = body.accesses_of(&order, &body.tracked_locals());
+  let origins = body.origins_of(lends);
+  let mut found: Vec[Refusal] = empty_vec();
+  body.check_moves(&order, &accesses, &origins, &mut found);
+  body.check_loans(&order, &accesses, &origins, &mut found);
+  found
+}
+test borrow_check_refuses_what_is_used_after_it_was_given_away_on_any_path {
+  let t = trial();
+  let eaten = t.branching(&[t.assign(2, RvalueUse@qdx_mir(operand: t.moved(1, 10)), 10)], &[], &[t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 30)]);
+  let apart = t.branching(&[t.assign(2, RvalueUse@qdx_mir(operand: t.moved(1, 10)), 10)], &[t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 20)], &[]);
+  let filled = t.branching(&[t.assign(2, RvalueUse@qdx_mir(operand: t.moved(1, 10)), 10), t.assign(1, t.text(), 11)], &[], &[t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 30)]);
+  borrow_check(&eaten, |_| empty_vec()) == [Refusal(at: span_of@qdx_span(30, 1), name: "p", why: GivenAway(at: span_of@qdx_span(10, 1)))].to_vec() and borrow_check(&apart, |_| empty_vec()).is_empty() and borrow_check(&filled, |_| empty_vec()).is_empty()
+}
+test borrow_check_refuses_a_borrow_that_is_used_after_a_change {
+  let t = trial();
+  let lent = t.assign(3, RvalueRef@qdx_mir(place: t.local(1)), 10);
+  let changed = t.assign(1, t.text(), 11);
+  let read = t.assign(4, RvalueUse@qdx_mir(operand: t.copied(3, 30)), 30);
+  borrow_check(&t.branching(&[lent.clone(), changed.clone()], &[], &[read.clone()]), |_| empty_vec()).len() == 1
+    and borrow_check(&t.straight(&[lent.clone(), changed.clone(), read.clone()]), |_| empty_vec()) == [Refusal(at: span_of@qdx_span(30, 1), name: "r", why: Changed(at: span_of@qdx_span(11, 1)))].to_vec()
+    and borrow_check(&t.straight(&[lent, read, changed]), |_| empty_vec()).is_empty()
+}
+test borrow_check_refuses_to_give_away_or_change_what_is_only_borrowed {
+  let t = trial();
+  let inside = t.local(3).project(ElemDeref@qdx_mir(type: t.string));
+  let given = t.straight(&[t.assign(2, RvalueUse@qdx_mir(operand: Operand@qdx_mir(span: span_of@qdx_span(10, 1), kind: OperandMove@qdx_mir(place: inside.clone()))), 10)]);
+  let changed = t.straight(&[Statement@qdx_mir(span: span_of@qdx_span(12, 1), kind: StmtAssign@qdx_mir(place: inside, value: t.text()))]);
+  borrow_check(&given, |_| empty_vec()) == [Refusal(at: span_of@qdx_span(10, 1), name: "r", why: OnlyBorrowed())].to_vec()
+    and borrow_check(&changed, |_| empty_vec()) == [Refusal(at: span_of@qdx_span(12, 1), name: "r", why: NotToChange())].to_vec()
+}
+
+record Trial { types: fn() -> Types@qdx_ty/context, string: Ty@qdx_ty/context, lent: Ty@qdx_ty/context }
+
+fn trial_types() -> Types@qdx_ty/context {
+  let mut types = no_types@qdx_ty/context();
+  types.add_tree(&TString@qdx_ty());
+  types.add_tree(&TRecord@qdx_ty(name: borrow_type@qdx_ty, args: [TString@qdx_ty()].to_vec()));
+  types
+}
+
+fn trial() -> Trial { Trial(types: trial_types, string: Ty@qdx_ty/context(index: 0), lent: Ty@qdx_ty/context(index: 1)) }
+
+fn local(self: &Trial, index: i64) -> Place@qdx_mir { whole@qdx_mir(Local@qdx_mir(index: index)) }
+
+fn moved(self: &Trial, index: i64, at: i64) -> Operand@qdx_mir { Operand@qdx_mir(span: span_of@qdx_span(at, 1), kind: OperandMove@qdx_mir(place: self.local(index))) }
+
+fn copied(self: &Trial, index: i64, at: i64) -> Operand@qdx_mir { Operand@qdx_mir(span: span_of@qdx_span(at, 1), kind: OperandCopy@qdx_mir(place: self.local(index))) }
+
+fn text(self: &Trial) -> Rvalue@qdx_mir { RvalueUse@qdx_mir(operand: Operand@qdx_mir(span: no_span@qdx_span(), kind: OperandConst@qdx_mir(value: ConstText@qdx_mir(text: "a")))) }
+
+fn assign(self: &Trial, index: i64, value: Rvalue@qdx_mir, at: i64) -> Statement@qdx_mir {
+  Statement@qdx_mir(span: span_of@qdx_span(at, 1), kind: StmtAssign@qdx_mir(place: self.local(index), value: value))
+}
+
+fn with_blocks(self: &Trial, statements: Vec[Statement@qdx_mir], blocks: Vec[BasicBlockData@qdx_mir]) -> Body@qdx_mir {
+  let named: fn(string, Ty@qdx_ty/context) -> LocalDecl@qdx_mir = |name, type| LocalDecl@qdx_mir(name: name, span: no_span@qdx_span(), type: type, is_mut: true);
+  Body@qdx_mir(name: "f", param_count: 1, types: (self.types)(), callees: empty_vec(), statements: statements, blocks: blocks,
+    locals: [named("", self.string), named("p", self.string), named("q", self.string), named("r", self.lent), named("s", self.lent)].to_vec())
+}
+
+fn straight(self: &Trial, steps: &[Statement@qdx_mir]) -> Body@qdx_mir {
+  self.with_blocks(steps.to_vec(), [BasicBlockData@qdx_mir(start: 0, end: steps.len(), terminator: TermReturn@qdx_mir())].to_vec())
+}
+
+fn branching(self: &Trial, one: &[Statement@qdx_mir], other: &[Statement@qdx_mir], after: &[Statement@qdx_mir]) -> Body@qdx_mir {
+  let block: fn(i64) -> BasicBlock@qdx_mir = |index| BasicBlock@qdx_mir(index: index);
+  let truth = Operand@qdx_mir(span: no_span@qdx_span(), kind: OperandConst@qdx_mir(value: ConstBool@qdx_mir(value: true)));
+  let first = one.len();
+  let second = first + other.len();
+  self.with_blocks(one.to_vec() ++ other.to_vec() ++ after.to_vec(), [
+    BasicBlockData@qdx_mir(start: 0, end: 0, terminator: TermSwitch@qdx_mir(value: truth, targets: [SwitchTarget@qdx_mir(value: 1, block: block(1))].to_vec(), otherwise: Some(value: block(2)))),
+    BasicBlockData@qdx_mir(start: 0, end: first, terminator: TermGoto@qdx_mir(block: block(3))), BasicBlockData@qdx_mir(start: first, end: second, terminator: TermGoto@qdx_mir(block: block(3))),
+    BasicBlockData@qdx_mir(start: second, end: second + after.len(), terminator: TermReturn@qdx_mir())].to_vec())
+}

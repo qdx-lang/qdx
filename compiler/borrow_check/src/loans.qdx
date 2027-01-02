@@ -1,0 +1,111 @@
+record Loans { holders: Vec[i64], number: Vec[i64] }
+
+const no_holder: i64 = -1
+
+fn is_change(self: &Access) -> bool { self.kind != AccessRead() }
+
+fn changed_locals(self: &Accesses, count: i64) -> Vec[bool] {
+  let mut changed = vec_from(count, |_| false);
+  for access in &self.all { if access.is_change() { changed = changed.with_at(access.local, true); } }
+  changed
+}
+
+fn loans_of(self: &Body@qdx_mir, accesses: &Accesses, origins: &Vec[Origins]) -> Loans {
+  let changed = accesses.changed_locals(self.locals.len());
+  let mut loans = Loans(holders: empty_vec(), number: empty_vec());
+  for local in 0..origins.len() {
+    let lent = origins.at(local).places.any(|place| match place.local_of() { Some(from) => from.index != local and changed.at(from.index), None() => false });
+    loans.number = loans.number.push(if lent { loans.holders.len() } else { no_holder });
+    if lent { loans.holders = loans.holders.push(local); };
+  }
+  loans
+}
+
+fn loan_effects(self: &Loans, accesses: &Accesses, order: &Vec[BasicBlock@qdx_mir], blocks: i64) -> Effects@qdx_mir/dataflow {
+  let words = words_for@qdx_mir/dataflow(self.holders.len());
+  let mut made = vec_from(blocks * words, |_| 0);
+  let mut ended = vec_from(blocks * words, |_| 0);
+  for b in 0..order.len() {
+    let start = order.at(b).index * words;
+    let first = accesses.starts.at(b);
+    let end = accesses.starts.at(b + 1);
+    for back in 0..(end - first) {
+      let access = &accesses.all.at(end - 1 - back);
+      let holder = self.number.at(access.local);
+      if holder != no_holder {
+        if access.ends_a_loan() { made = made.without_bit@qdx_mir/dataflow(start, holder); ended = ended.with_bit@qdx_mir/dataflow(start, holder); }
+        else { made = made.with_bit@qdx_mir/dataflow(start, holder); ended = ended.without_bit@qdx_mir/dataflow(start, holder); }
+      }
+    }
+  }
+  Effects@qdx_mir/dataflow(words: words, made: made, ended: ended)
+}
+
+fn ends_a_loan(self: &Access) -> bool { self.kind == AccessWrite() and self.place.projection.is_empty() }
+
+fn is_lent_by(self: &Access, origins: &Origins) -> bool { origins.places.any(|place| place.base == self.place.base and place.overlaps(&self.place)) }
+
+fn first_uses(self: &Body@qdx_mir, accesses: &Accesses, order: &Vec[BasicBlock@qdx_mir], holder: i64, block: i64, from: i64) -> Vec[i64] {
+  let mut ranks = vec_from(self.blocks.len(), |_| no_holder);
+  for b in 0..order.len() { ranks = ranks.with_at(order.at(b).index, b); }
+  let mut seen = vec_from(order.len(), |_| false);
+  let mut waiting = [(block, from)].to_vec();
+  let mut next = 0;
+  let mut uses: Vec[i64] = empty_vec();
+  while next < waiting.len() {
+    let (b, start) = waiting.at(next);
+    next = next + 1;
+    let mut i = start;
+    let end = accesses.starts.at(b + 1);
+    while i < end and accesses.all.at(i).local != holder { i = i + 1; }
+    if i < end { if not accesses.all.at(i).ends_a_loan() and not uses.contains(&i) { uses = uses.push(i); } }
+    else {
+      let terminator = &self.blocks.at(order.at(b).index).terminator;
+      let mut way = 0;
+      while terminator.successor(way) != None() {
+        let to = ranks.at(terminator.successor(way).unwrap().index);
+        if not seen.at(to) { seen = seen.with_at(to, true); waiting = waiting.push((to, accesses.starts.at(to))); };
+        way = way + 1;
+      }
+    }
+  }
+  uses
+}
+
+fn check_loans(self: &Body@qdx_mir, order: &Vec[BasicBlock@qdx_mir], accesses: &Accesses, origins: &Vec[Origins], found: &mut Vec[Refusal]) -> () {
+  let loans = self.loans_of(accesses, origins);
+  if not loans.holders.is_empty() {
+    let effects = loans.loan_effects(accesses, order, self.blocks.len());
+    let after = self.living@qdx_mir/dataflow(order, &effects);
+    for b in 0..order.len() {
+      let start = order.at(b).index * effects.words;
+      let first = accesses.starts.at(b);
+      let end = accesses.starts.at(b + 1);
+      let mut state = vec_from(effects.words, |w| after.at(start + w));
+      for back in 0..(end - first) {
+        let i = end - 1 - back;
+        let access = &accesses.all.at(i);
+        if access.is_change() {
+          for holder in 0..loans.holders.len() {
+            let local = loans.holders.at(holder);
+            if state.has_bit@qdx_mir/dataflow(0, holder) and local != access.local and access.is_lent_by(&origins.at(local)) {
+              self.refuse_uses(accesses, &self.first_uses(accesses, order, local, b, i + 1), access, local, &mut found);
+            }
+          }
+        };
+        let holder = loans.number.at(access.local);
+        if holder != no_holder {
+          state = if access.ends_a_loan() { state.without_bit@qdx_mir/dataflow(0, holder) } else { state.with_bit@qdx_mir/dataflow(0, holder) };
+        }
+      }
+    }
+  }
+}
+
+fn refuse_uses(self: &Body@qdx_mir, accesses: &Accesses, uses: &Vec[i64], change: &Access, holder: i64, found: &mut Vec[Refusal]) -> () {
+  for i in uses {
+    let span = accesses.all.at(i).span;
+    if change.kind == AccessMove() { found.refuse(span, &self.locals.at(change.local).name, GivenAway(at: change.span)); }
+    else { found.refuse(span, &self.locals.at(holder).name, Changed(at: change.span)); }
+  }
+}

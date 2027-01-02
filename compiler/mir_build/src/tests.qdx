@@ -1,0 +1,67 @@
+record Tree { lists: Lists@qdx_thir, number: Ty@qdx_ty/context, truth: Ty@qdx_ty/context, text: Ty@qdx_ty/context, maybe: Ty@qdx_ty/context, unit: Ty@qdx_ty/context }
+
+fn tree() -> Tree {
+  let mut lists = no_lists@qdx_thir();
+  let number = lists.add_type(&t_i64@qdx_ty());
+  let truth = lists.add_type(&TBool@qdx_ty());
+  let text = lists.add_type(&TString@qdx_ty());
+  let maybe = lists.add_type(&TUnion@qdx_ty(name: "Option@std/option", args: [TString@qdx_ty()].to_vec()));
+  let unit = lists.add_type(&TTuple@qdx_ty(items: empty_vec()));
+  Tree(lists: lists, number: number, truth: truth, text: text, maybe: maybe, unit: unit)
+}
+
+fn named(self: &mut Tree, name: string, type: Ty@qdx_ty/context) -> LocalId@qdx_thir {
+  self.lists.add_local(LocalDecl@qdx_thir(name: name, span: no_span@qdx_span(), type: type, is_mut: false))
+}
+
+fn node(type: Ty@qdx_ty/context, kind: ExprKind@qdx_thir) -> Expr@qdx_thir { Expr@qdx_thir(span: no_span@qdx_span(), type: type, kind: box(kind)) }
+
+fn ending(result: Expr@qdx_thir) -> Block@qdx_thir { Block@qdx_thir(stmts: empty_vec(), result: result) }
+
+fn built(tree: Tree, params: i64, result: Ty@qdx_ty/context, block: Block@qdx_thir) -> string {
+  let body = Body@qdx_thir(name: "f", params: vec_from(params, |i| LocalId@qdx_thir(index: i)), modes: empty_vec(), result: result, is_const: false, types: tree.lists.types,
+    locals: tree.lists.locals, callees: tree.lists.callees, block: block);
+  let facts = Facts(is_copied: |t| t == t_i64@qdx_ty() or t == TBool@qdx_ty(), is_kept: |_, _| false, is_constant: |_| false);
+  let mir = build_mir(body, &facts);
+  mir.verify();
+  let text = mir.text();
+  text.slice(text.index_of("block", 0).unwrap(), text.len())
+}
+test built_gives_a_moved_value_away_and_copies_a_number {
+  let mut t = tree();
+  let p = t.named("p", t.text);
+  let n = t.named("n", t.number);
+  let (text, number) = (t.text, t.number);
+  let mut u = tree();
+  u.named("p", u.text);
+  u.named("n", u.number);
+  built(t, 2, text, ending(node(text, ExprLocal@qdx_thir(local: p)))) == "block 0\n  _0 = move _1\n  goto block 1\nblock 1\n  return\n"
+    and built(u, 2, number, ending(node(number, ExprLocal@qdx_thir(local: n)))) == "block 0\n  _0 = _2\n  goto block 1\nblock 1\n  return\n"
+}
+test built_goes_both_ways_of_an_if_and_meets_after_it {
+  let mut t = tree();
+  let c = t.named("c", t.truth);
+  let (number, truth) = (t.number, t.truth);
+  let choice = ExprIf@qdx_thir(cond: node(truth, ExprLocal@qdx_thir(local: c)), then_block: ending(node(number, ExprNumber@qdx_thir(value: 1))), else_block: ending(node(number, ExprNumber@qdx_thir(value: 2))));
+  built(t, 1, number, ending(node(number, choice)))
+    == "block 0\n  switch _1 { 1 -> block 2, else -> block 3 }\nblock 1\n  return\nblock 2\n  _0 = 1\n  goto block 4\nblock 3\n  _0 = 2\n  goto block 4\nblock 4\n  goto block 1\n"
+}
+test built_takes_a_value_out_of_the_case_it_matched {
+  let mut t = tree();
+  let p = t.named("p", t.maybe);
+  let inside = t.named("x", t.text);
+  let (text, maybe) = (t.text, t.maybe);
+  let arms = [Arm@qdx_thir(cases: [CaseMatch@qdx_thir(case_index: 0, binders: empty_vec())].to_vec(), body: node(text, ExprText@qdx_thir(text: "a"))),
+    Arm@qdx_thir(cases: [CaseMatch@qdx_thir(case_index: 1, binders: [Some(value: inside)].to_vec())].to_vec(), body: node(text, ExprLocal@qdx_thir(local: inside)))].to_vec();
+  built(t, 1, text, ending(node(text, ExprMatch@qdx_thir(scrutinee: node(maybe, ExprLocal@qdx_thir(local: p)), arms: arms))))
+    == "block 0\n  _2 = case of _1\n  switch _2 { 0 -> block 3, 1 -> block 4 }\nblock 1\n  return\nblock 2\n  goto block 1\nblock 3\n  _0 = \"a\"\n  goto block 2\nblock 4\n  _3 = move _1.case 1.0\n  _0 = move _3\n  end _3\n  goto block 2\n"
+}
+test built_ends_the_variables_of_a_loop_before_leaving_it {
+  let mut t = tree();
+  let x = t.named("x", t.number);
+  let (number, truth, unit) = (t.number, t.truth, t.unit);
+  let nothing = ending(node(unit, ExprMake@qdx_thir(case_index: 0, fields: empty_vec())));
+  let body = Block@qdx_thir(stmts: [StmtLet@qdx_thir(local: x, value: node(number, ExprNumber@qdx_thir(value: 3)))].to_vec(), result: node(unit, ExprLeave@qdx_thir(again: false)));
+  let text = built(t, 0, unit, ending(node(unit, ExprLoop@qdx_thir(cond: node(truth, ExprBool@qdx_thir(value: true)), body: body, next: nothing, reads: empty_vec()))));
+  text.contains("switch true { 1 -> block 3, else -> block 5 }") and text.contains("block 3\n  _2 = 3\n  end _2\n  goto block 5\n")
+}

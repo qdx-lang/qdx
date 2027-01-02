@@ -1,0 +1,92 @@
+#[derive(Clone, Copy, Equal)]
+union AccessKind { AccessRead(), AccessMove(), AccessMut(), AccessWrite() }
+
+record Access { local: i64, kind: AccessKind, place: Place@qdx_mir, span: Span@qdx_span }
+
+record Accesses { all: Vec[Access], starts: Vec[i64] }
+
+fn is_read_only(self: &TyKind@qdx_ty/context) -> bool {
+  match self { TyRecord(name, _) => name == borrow_type@qdx_ty or name == slice_type@qdx_ty, others => self.is_no_borrow() }
+}
+
+fn is_no_borrow(self: &TyKind@qdx_ty/context) -> bool { false }
+
+fn holds_a_borrow(self: &Types@qdx_ty/context, type: Ty@qdx_ty/context) -> bool {
+  let kind = &self.kind_of(type);
+  kind.is_read_only() or (match kind {
+    TyRecord(_, args) | TyUnion(_, args) => args.any(|arg| match arg { ArgType(inner) => self.holds_a_borrow(inner), ArgNumber(_) => false }),
+    TyTuple(items) => items.any(|item| self.holds_a_borrow(item)),
+    TyVec(elem) | TyArray(elem, _) => self.holds_a_borrow(elem),
+    TyInt(_) | TyFloat(_) | TyBool() | TyBytes() | TyString() | TyChar() | TyNever() | TyPointer() | TyParam(_) | TyFn(..) | TyPolyFn(..) | TySimd(_) | TyTraits(_) => false
+  })
+}
+test holds_a_borrow_looks_inside_of_a_type {
+  let mut types = no_types@qdx_ty/context();
+  let text = types.add_tree(&TString@qdx_ty());
+  let lent = types.add_tree(&TRecord@qdx_ty(name: borrow_type@qdx_ty, args: [TString@qdx_ty()].to_vec()));
+  let pair = types.intern(TyTuple@qdx_ty/context(items: [text, lent].to_vec()));
+  types.holds_a_borrow(lent) and types.holds_a_borrow(pair) and not types.holds_a_borrow(text)
+}
+
+fn tracked_locals(self: &Body@qdx_mir) -> Vec[bool] { self.locals.map(|decl| decl.name != "" or self.types.holds_a_borrow(decl.type)) }
+
+fn note(self: &mut Accesses, tracked: &Vec[bool], kind: AccessKind, place: &Place@qdx_mir, span: Span@qdx_span) -> () {
+  match place.local_of() {
+    Some(local) => if tracked.at(local.index) { self.all = self.all.push(Access(local: local.index, kind: kind, place: place.clone(), span: span)); },
+    None() => ()
+  }
+}
+
+fn note_operand(self: &mut Accesses, tracked: &Vec[bool], operand: &Operand@qdx_mir) -> () {
+  match &operand.kind {
+    OperandCopy(place) => self.note(tracked, AccessRead(), &place, operand.span),
+    OperandMove(place) => self.note(tracked, AccessMove(), &place, operand.span),
+    OperandMut(place) => self.note(tracked, AccessMut(), &place, operand.span),
+    OperandConst(_) => ()
+  }
+}
+
+fn note_operands(self: &mut Accesses, tracked: &Vec[bool], operands: &Vec[Operand@qdx_mir]) -> () { for operand in operands { self.note_operand(tracked, &operand); } }
+
+fn is_moved(self: &Operand@qdx_mir) -> bool { match &self.kind { OperandMove(_) => true, OperandCopy(_) | OperandMut(_) | OperandConst(_) => false } }
+
+fn note_value(self: &mut Accesses, tracked: &Vec[bool], value: &Rvalue@qdx_mir, span: Span@qdx_span) -> () {
+  match value {
+    RvalueUse(operand) | RvalueUnary(_, operand) | RvalueCast(operand) => self.note_operand(tracked, &operand),
+    RvalueBinary(_, left, right) => { self.note_operand(tracked, &left); self.note_operand(tracked, &right); },
+    RvalueRef(place) | RvalueLen(place) | RvalueDiscriminant(place) => self.note(tracked, AccessRead(), &place, span),
+    RvalueAggregate(_, operands) | RvalueClosure(_, operands) => self.note_operands(tracked, &operands),
+    RvalueMachine(_, operands) => {
+      for operand in operands { if not operand.is_moved() { self.note_operand(tracked, &operand); } }
+      for operand in operands { if operand.is_moved() { self.note_operand(tracked, &operand); } }
+    },
+    RvalueCode(_) => ()
+  }
+}
+
+fn note_statement(self: &mut Accesses, tracked: &Vec[bool], statement: &Statement@qdx_mir) -> () {
+  let span = statement.span;
+  match &statement.kind {
+    StmtAssign(place, value) => { self.note_value(tracked, &value, span); self.note(tracked, AccessWrite(), &place, span); },
+    StmtCall(place, called, args) => {
+      match called { CallValue(value, _) => self.note_operand(tracked, &value), CallFn(_) | CallMacro(..) => () };
+      self.note_operands(tracked, &args);
+      self.note(tracked, AccessWrite(), &place, span);
+    },
+    StmtStopUnless(holds, _) => self.note_operand(tracked, &holds),
+    StmtAmbientStart(_, value) => self.note_operand(tracked, &value),
+    StmtAmbientEnd(_) | StmtRegionStart() | StmtRegionEnd(_) | StmtScopeEnd(_) => ()
+  }
+}
+
+fn accesses_of(self: &Body@qdx_mir, order: &Vec[BasicBlock@qdx_mir], tracked: &Vec[bool]) -> Accesses {
+  let mut found = Accesses(all: vec_with_capacity(self.statements.len()), starts: vec_with_capacity(order.len() + 1));
+  for block in order {
+    let data = &self.blocks.at(block.index);
+    found.starts = found.starts.push(found.all.len());
+    for i in data.start..data.end { found.note_statement(tracked, &self.statements.at(i)); }
+    match &data.terminator { TermSwitch(value, _, _) => found.note_operand(tracked, &value), TermGoto(_) | TermReturn() | TermUnreachable() => () };
+  }
+  found.starts = found.starts.push(found.all.len());
+  found
+}
