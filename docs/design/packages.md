@@ -1,6 +1,6 @@
 # The packages of the compiler
 
-Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with `qdx_target`. The others follow one at a time, from the lowest up.
+Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_x86` and `qdx_target` are designed. The others follow one at a time, from the lowest up.
 
 ## How a package is designed
 
@@ -84,8 +84,8 @@ They divide the work as `rustc` does.
 | Package | What it does | Uses |
 | --- | --- | --- |
 | `qdx_abi` | The rules for layouts and for passing values, without any type of a program | nothing |
-| `qdx_target` | The targets, and which registers each one uses | `x86`, `abi` |
-| `qdx_ty_utils` | How one type is stored, and how the arguments of one function are passed, by describing the fields to `qdx_abi` and asking `qdx_target` for registers | `checked`, `abi`, `target`, and what they use |
+| `qdx_target` | Which targets there are, and what each one needs | nothing |
+| `qdx_ty_utils` | How one type is stored, and how the arguments of one function are passed, by describing the fields to `qdx_abi` | `checked`, `abi`, and what they use |
 
 Read on 1 January 2027 at commit `8fa4b7b`. The work is in three layers, and the lowest one knows no types of the language.
 
@@ -127,8 +127,61 @@ compiler/abi/src/
 - **Fields are described, not given as types.** The rules need to know how a field is stored, how many different values it has, whether it is always an address, and the cases it has if it is a union. `CaseShape` holds this for one case. One function, `number_union`, numbers a union alone and a union with others nested in it, where there were two. `qdx_ty_utils` will work these out from a type and ask `qdx_abi`. Until it is a package, `compiler/check/checked` does. `rustc` does it the same way.
 - **This removes the circle inside `check/checked`.** `Shapes` keeps the numbers of union cases, and the code that makes those numbers reads `Shapes`. Once the numbers are a type of `qdx_abi`, `qdx_checked` uses `qdx_abi` and nothing of `qdx_ty_utils`. `AddressCase` and `NestedCase` had a type and have none now, since it is always the type of the only field of that case. `NumberRead`, which `BlockForm` contains, moved from `compiler/check/builtins` with the numbers themselves.
 - **The kinds of numbers** of the language, such as `u8`, are turned into a size by `qdx_ty_utils`, so `qdx_abi` needs no package for them.
-- **Which registers** take arguments and results is decided in `qdx_target`, since it differs between processors. `qdx_abi` says only which kind a word needs. The lists are in `places/places.qdx` today.
+- **Which registers** take arguments and results is decided in the code generator, as in Cranelift and LLVM. `qdx_abi` says only which kind a word needs. The lists are in `places/places.qdx` today, and only `codegen`, `runtime` and `places` read them.
 - **Left out** are `layout/coroutine.rs`, vectors without a fixed size and the `repr` options, which qdx does not have, and `layout/ty.rs`, whose trait asks a type for its fields while the layout is worked out. Here the fields are described first.
 - **One difference in the folders.** `rustc` has `layout.rs` beside `layout/`. In qdx a folder is a module of its own and two modules cannot use each other, so `layout.qdx` is inside `layout/`.
 
 The compiler writes the same programs as before it was built.
+
+## `qdx_target`
+
+- **Job.** Say which targets there are and what each one needs.
+- **In.** The name of a target, as `x86_64-linux`.
+- **Out.** Its processor, its OS, the oldest version it runs on, and whether its programs can run from memory.
+- **Must not know.** Registers, instructions, file formats, and the types of a program.
+- **Uses.** Nothing.
+
+```
+compiler/target/src/
+  target.qdx          the targets, found by name, and what each one needs
+```
+
+`rustc_target` has one file for each of its targets, and with them how each one passes arguments and the names of its registers. Two targets fit in one file here. Registers and the passing of arguments are not in it, because `rustc` gives that work to LLVM, and `qdx` does it in the code generator.
+
+## `qdx_x86`
+
+- **Job.** Turn one instruction into bytes.
+- **In.** An instruction, its registers, its place in memory and its number.
+- **Out.** The bytes.
+- **Must not know.** What a register is used for, labels, where the code will be, the OS, and anything of `qdx`.
+- **Uses.** Nothing.
+
+The model is `cranelift-assembler-x64`, read on 2 January 2027 at commit `85de7f2`. `rustc` has no package for this, since LLVM or Cranelift writes its instructions. In both of those it is a part of its own, below the one that chooses instructions and registers.
+
+```
+compiler/x86/src/
+  registers.qdx       the registers and their numbers
+  operands.qdx        a register, or a place in memory made of a base, an index and an offset
+  rex.qdx             how most instructions begin, and how their operands are written
+  vex.qdx             how vector instructions and some others begin
+  encoding.qdx        the description of an instruction, and writing one from it
+  instructions/       the descriptions, a file for each kind, as mov.qdx, add.qdx, shift.qdx and jmp.qdx
+```
+
+| File | In `cranelift-assembler-x64` |
+| --- | --- |
+| `registers.qdx` | `gpr.rs`, `xmm.rs` |
+| `operands.qdx` | `mem.rs` |
+| `rex.qdx`, `vex.qdx` | `rex.rs`, `vex.rs` |
+| `encoding.qdx` | `meta/src/dsl/encoding.rs`, `meta/src/generate/format.rs` |
+| `instructions/` | `meta/src/instructions/` |
+
+- **An instruction is described once, on one line,** close to how the manual of Intel writes it. Cranelift writes `rex(0x3).w().r()` for adding a register or memory of 64 bits to a register. Here the same line is a constant made by a `const fn`, so the compiler works it out and no build script is needed. Cranelift generates Rust code from its lines.
+- **Registers are operands.** `mov_rcx_rax` and 169 others like it have a register in their name today and bytes of their own. They become one description for each form of an instruction.
+- **Each form has its own name.** Adding two registers can be written in two ways of the same length, and both are in the list. So the code generator can keep the form it uses today, and the programs stay the same byte for byte while it moves over.
+- **No other package writes the bytes of an instruction.** Today 90 places in 23 files do.
+- **A distance that is not known yet** is left to the code generator. `qdx_x86` writes the bytes before it. Labels, jumps to them and the order of code stay in the code generator, as in `machinst/buffer.rs` of Cranelift. The tree of code in `x86/code.qdx` goes there.
+- **Tested against another program.** Cranelift writes random instructions and has a disassembler of Intel read them back. A fuzzer in `fuzz/x86` does the same with `objdump`. It is not part of `check`, which needs no other program, as `fuzz/windows` is not.
+- **Left out** are AVX-512 (`evex.rs`), since programs need only an x86-64-v3 processor, and the list of what a processor can do (`features.rs`), since every program needs the same. Registers that are not chosen yet (the trait `Registers`) are left out too, because instructions are written here after the registers are chosen.
+
+The order is the package with its descriptions first, then the code generator, one kind of instruction at a time.
