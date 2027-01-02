@@ -1,0 +1,115 @@
+#[derive(Clone, Show, Report)]
+pub record SourceFile { name: string, module: string, text: string, start: i64, line_starts: Vec[i64] }
+
+fn end(self: &SourceFile) -> i64 { self.start + self.text.len() }
+
+#[derive(Clone, Show, Report)]
+pub record SourceMap { files: Vec[SourceFile] }
+
+pub record AddedFile { files: SourceMap, start: i64 }
+
+const outside_any_module: string = "."
+
+const most_source: i64 = (1 << 32) - 1
+
+pub fn no_files() -> SourceMap { SourceMap(files: [SourceFile(name: "", module: outside_any_module, text: "", start: 0, line_starts: empty_vec())].to_vec()) }
+
+fn line_starts_in(text: &string, start: i64) -> Vec[i64] {
+  let data = &text.to_bytes();
+  let mut found: Vec[i64] = [start].to_vec();
+  let mut end = data.index_of_byte('\n', 0);
+  while end < data.len() {
+    found = found.push(start + end + 1);
+    end = data.index_of_byte('\n', end + 1);
+  }
+  found
+}
+test line_starts_in_counts_from_the_start_of_the_file { line_starts_in("ab\n\nc", 10) == [10, 13, 14].to_vec() }
+
+pub fn add_file(self: SourceMap, name: string, module: string, text: string) -> AddedFile {
+  let mut map = self;
+  let start = map.files.at(map.files.len() - 1).end() + 1;
+  if start + text.len() > most_source { panic("the source of a program cannot be larger than {} bytes", most_source) };
+  let line_starts = line_starts_in(&text, start);
+  map.files = map.files.push(SourceFile(name: name, module: module, text: text, start: start, line_starts: line_starts));
+  AddedFile(files: map, start: start)
+}
+test add_file_puts_each_file_after_the_one_before {
+  let first = no_files().add_file("app/a.qdx", "app", "fn f");
+  let second = first.files.add_file("app/b.qdx", "app", "fn g");
+  first.start == 1 and second.start == 6 and second.files.name_at(&span_of(5, 0)) == "app/a.qdx" and second.files.name_at(&span_of(6, 2)) == "app/b.qdx"
+}
+
+pub fn one_file(name: &string) -> SourceMap { no_files().add_file(name.clone(), outside_any_module, "").files }
+
+fn last_before(count: i64, starts_before: fn(i64) -> bool) -> i64 {
+  let mut low = 0;
+  let mut high = count;
+  while high - low > 1 {
+    let middle = (low + high) / 2;
+    if starts_before(middle) { low = middle; } else { high = middle; }
+  }
+  low
+}
+test last_before_finds_the_part_a_place_is_in {
+  let starts = [0, 4, 9].to_vec();
+  last_before(3, |index| starts.at(index) <= 0) == 0 and last_before(3, |index| starts.at(index) <= 3) == 0
+    and last_before(3, |index| starts.at(index) <= 4) == 1 and last_before(3, |index| starts.at(index) <= 40) == 2
+}
+
+pub fn file_at['a](self: &'a SourceMap, at: &Span) -> &'a SourceFile {
+  self.files.at(last_before(self.files.len(), |index| self.files.at(index).start <= at.start()))
+}
+
+pub fn name_at['a](self: &'a SourceMap, at: &Span) -> &'a string { &self.file_at(at).name }
+
+pub fn module_at(self: &SourceMap, at: &Span) -> string { self.file_at(at).module.clone() }
+test module_at_gives_the_module_the_file_was_added_with {
+  no_files().add_file("compiler/abi/src/a.qdx", "qdx_abi", "").files.module_at(&span_of(1, 0)) == "qdx_abi" and one_file("a.qdx").module_at(&span_of(1, 0)) == "."
+}
+
+#[derive(Equal, Show, Report)]
+pub record LineAndColumn { line: i64, column: i64 }
+
+fn line_index(self: &SourceFile, at: &Span) -> i64 { last_before(self.line_starts.len(), |index| self.line_starts.at(index) <= at.start()) }
+
+pub fn line_and_column(self: &SourceMap, at: &Span) -> LineAndColumn {
+  let file = &self.file_at(at);
+  if file.line_starts.is_empty() { LineAndColumn(line: 0, column: 0) }
+  else {
+    let index = file.line_index(at);
+    LineAndColumn(line: index + 1, column: at.start() - file.line_starts.at(index) + 1)
+  }
+}
+test line_and_column_count_from_one_in_each_file {
+  let files = no_files().add_file("a.qdx", "", "fn f").files.add_file("b.qdx", "", "ab\ncd\n").files;
+  files.line_and_column(&span_of(1, 2)) == LineAndColumn(line: 1, column: 1) and files.line_and_column(&span_of(10, 1)) == LineAndColumn(line: 2, column: 2)
+    and files.line_and_column(&span_of(12, 0)) == LineAndColumn(line: 3, column: 1) and files.line_and_column(&no_span()) == LineAndColumn(line: 0, column: 0)
+}
+
+pub fn are_on_one_line(self: &SourceMap, one: &Span, other: &Span) -> bool {
+  let file = &self.file_at(one);
+  other.start() >= file.start and other.start() <= file.end() and file.line_index(one) == file.line_index(other)
+}
+test are_on_one_line_needs_one_file_as_well {
+  let files = no_files().add_file("a.qdx", "", "ab\ncd").files.add_file("b.qdx", "", "ef").files;
+  files.are_on_one_line(&span_of(1, 1), &span_of(2, 1)) and not files.are_on_one_line(&span_of(1, 1), &span_of(4, 1)) and not files.are_on_one_line(&span_of(1, 1), &span_of(7, 1))
+}
+
+pub fn span_at(self: &SourceMap, name: &string, place: &LineAndColumn) -> Span {
+  match self.files.first_where(|file| file.name == name) {
+    Some(file) => if place.line < 1 or place.line > file.line_starts.len() { no_span() } else { span_of(file.line_starts.at(place.line - 1) + place.column - 1, 0) },
+    None() => no_span()
+  }
+}
+test span_at_turns_a_line_and_a_column_back_into_a_place {
+  let files = no_files().add_file("a.qdx", "", "ab\ncd\n").files;
+  let at = files.span_at("a.qdx", &LineAndColumn(line: 2, column: 2));
+  at.start() == 5 and files.line_and_column(&at) == LineAndColumn(line: 2, column: 2) and files.span_at("b.qdx", &LineAndColumn(line: 1, column: 1)) == no_span()
+}
+
+pub fn text_at(self: &SourceMap, at: &Span) -> string {
+  let file = &self.file_at(at);
+  file.text.slice(at.start() - file.start, at.end() - file.start)
+}
+test text_at_gives_the_source_of_a_span { no_files().add_file("a.qdx", "", "fn main").files.text_at(&span_of(4, 4)) == "main" }

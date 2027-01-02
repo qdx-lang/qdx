@@ -9,6 +9,7 @@ The compiler is a qdx package in `compiler/qdx/`, called `compiler`. The names b
 
 | Directory | Exposes | Holds |
 | --- | --- | --- |
+| `qdx_span` | `Span`, `SourceMap`, `line_and_column`, `text_at` | Where something is in the source. It is a package of its own in `compiler/span/` and knows nothing of what the source means. |
 | `compiler/source` | The syntax tree, functions on types such as `type_name`, `substitute` and `instance_label`, identities and addresses with `bare_name`, `identity_in` and `module_of`, and the names of the prelude. | The program as written, which the parser makes and the checker reads, and how a declaration's identity is written, hiding the prelude's addresses in messages. |
 | `compiler/x86` | The code tree `Code[T]`, the `Label` trait, `Width` and the instruction encoders. | Encoding x86-64 instructions and laying out one piece of code, knowing nothing of qdx. A call or jump reaches a label of any type with a key. |
 | `compiler/target` | `Target`, `find_target`, `host_target`, `runs_from_memory`, `older_machine` | The targets the compiler can build for, how each is spelled, each one's minimums and the message a program stops with on a machine older than its target. |

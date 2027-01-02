@@ -1,6 +1,6 @@
 # The packages of the compiler
 
-Status: 2 January 2027, a draft. It is built after the manifest (`manifest.md`), which makes packages possible. `qdx_span`, `qdx_lexer` and `qdx_abi` are designed. The others follow one at a time, from the lowest up.
+Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` and `qdx_abi` are designed. The others follow one at a time, from the lowest up.
 
 ## How a package is designed
 
@@ -19,6 +19,12 @@ Status: 2 January 2027, a draft. It is built after the manifest (`manifest.md`),
 parse                 uses span and lexer, and turns lengths into positions
 span   lexer   abi    use nothing of each other
 ```
+
+## Where macros run
+
+`rustc` runs macros on tokens, before it knows any type, in `rustc_expand`. That division does not fit qdx. A `const fn` that returns code runs on the checked tree, and it takes turns with the copying of generic functions. A macro can need a new copy, and that copy can have macros in it. So no package stands between `parse` and `resolve` for them, and what runs code in the compiler gets its own package above the checked tree and above the copies. The closest in `rustc` is `rustc_const_eval`.
+
+The `macro` of `macros.md` is different, since it can make declarations. It waits until after `O1`, and nothing is built for it before. The lowest packages only leave room for it.
 
 ## `qdx_span`
 
@@ -45,11 +51,11 @@ compiler/span/src/
 | `def_id.qdx` | `def_id.rs` |
 | `edit_distance.qdx` | `edit_distance.rs` |
 
-- **A span has a start and a length,** so an error can underline the exact part. All files lie one after another in the source map, and the start counts bytes from the beginning of the first. That takes 32 bits for the start and 31 for the length, so every span fits in one word and is a copied value. `rustc` needs a table for spans that do not fit, because it also stores which macro a span comes from.
-- **Lines and columns are looked up** in the source map when an error is printed. Today `Pos` has the file, the line and the column in its word and no end.
-- **One table of names for the whole program.** The text of a name is stored once, and everything else has its number. `parse` adds the names and no later package adds one, so after it the table is only read and is passed along as a borrow.
+- **A span has a start and a length,** so an error can underline the exact part. All files lie one after another in the source map, and the start counts bytes from the beginning of the first. That takes 32 bits for the start and 31 for the length, so every span fits in one word and is a copied value. `rustc` needs a table for spans that do not fit, because it also stores which macro a span comes from. When `macro` is built, the call that made a piece of code is kept in a list of its own, so a span stays one word.
+- **Lines and columns are looked up** in the source map when an error is printed. Until 2 January 2027 a `Pos` had the file, the line and the column in its word and no end. A span made by the lexer covers one token, and a node of the syntax tree has the span of its first token, so showing the whole of an expression waits for `parse`.
+- **One table of names for the whole program.** The text of a name is stored once, and everything else has its number. `parse` adds the names, and after it the table is only read and is passed along as a borrow. The `macro` of `macros.md` makes names from text, so the step that runs it will add names too. That step comes before all names are known, and the table is only read after it.
 - **A local variable is not a name.** It is the place of the variable in the list of its function, counted from 0. `resolve` gives these numbers, and from then on no package compares names to tell variables apart. The optimiser makes a new variable by taking the next number, which needs no text and no table. The function keeps the name of each variable beside the list, for error messages and debuggers. `rustc` does this with `Local`.
-- **A declaration has a number and a key.** The number counts declarations in the order of the source map, so it is small and is a place in a list. It is only valid within one build. The key stays the same between builds and is what `incremental.md` needs. It is made only when something is kept.
+- **A declaration has a number and a key.** The number counts declarations in the order of the source map, so it is small and is a place in a list. It is only valid within one build. A declaration made by a `macro` is not in the source and gets the next number after those that are. The key stays the same between builds and is what `incremental.md` needs. It is made only when something is kept.
 - **The key is the address itself,** as `step@engine/physics`, which no other declaration has. `rustc` uses a hash of it and stops when two are equal, which an address cannot be.
 - **A key contains no line number.** A function of an `impl` has the trait and the type in its key, a closure has the key of its function and its place among the closures there, and a copy of a generic function has its type arguments. Today the name of a function in an `impl` contains its line and column, so a line added above changes it.
 - **Left out** are `hygiene.rs`, since macros work on typed code, `edition.rs`, `profiling.rs`, `macros.rs` and `fatal_error.rs`. `caching_source_map_view.rs` waits until looking up lines is slow. `lib.rs` is a mix of 2,934 lines and is not copied as one file.
