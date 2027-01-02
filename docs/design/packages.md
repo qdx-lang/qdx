@@ -316,7 +316,7 @@ All three are built, on 2 January 2027. These parts are left.
 
 ## `qdx_thir`
 
-Status: a design, nothing of it is built. The model is THIR of `rustc` (`rustc_middle/src/thir.rs`, and `rustc_mir_build/src/thir`, which makes it), read on 2 January 2027 at commit `8fa4b7b`.
+Status: the table of types is built in `qdx_ty/context`, and nothing uses it yet. The rest is a design. The model is THIR of `rustc` (`rustc_middle/src/thir.rs`, and `rustc_mir_build/src/thir`, which makes it), read on 2 January 2027 at commit `8fa4b7b`.
 
 - **Job.** A program after its types are checked. Every name is looked up, every expression has its type, and an operator on a type of the program is already the call it stands for. `qdx_mir` is made from it.
 - **In.** The `qdx_hir` of a function and what the checker found out about it.
@@ -341,7 +341,7 @@ qdx_hir -> check -> qdx_thir -> macros and copies -> qdx_mir
 - **The table of types is small.** Counted on the compiler building itself on 2 January 2027, after the copies are made, there are 24,765 functions with 586,647 expressions. Types are written in 180,587 places and only 5,945 of them are different. So a number on every expression is 4.7 MB, and comparing two types is comparing two numbers.
 - **`Ty` becomes the number and `TyKind` what it stands for,** as in `rustc`. A `TyKind` has the numbers of the types inside it and not those types, so `Vec[Vec[i64]]` is three entries. That is what makes each type stored once, and why it cannot be the same as the type the checker has today, which holds the types inside it whole.
 - **The checker keeps its own type for now.** It makes types in most of the places that do, and the rest of `check` is written again after MIR. Where it writes the tree, it puts each type into the table.
-- **The table says more about a type than what it is.** It has whether a value of it is copied or moved, whether it holds a borrow and whether dropping it does anything, which `mir.md` needs. `rustc` keeps such answers with the type too (`TypeFlags`).
+- **The table says which types have a type parameter inside,** as `TypeFlags` in `rustc`, so a copy can leave the others alone. Whether a type is copied or moved, holds a borrow or needs a drop depends on its declaration and its `impl`s, which the table does not know. `rustc` answers those in `rustc_ty_utils` (`common_traits.rs`, `needs_drop.rs`) and keeps the answers. Here they come in `qdx_ty_utils`.
 - **A fixed array is a type from the start.** `TyKind` has an array with its item and its length, and an argument of a type is a type or a number, as `GenericArg` in `rustc`. The tree has an array of written items, and one value repeated, as `Array` and `Repeat` of THIR. No program can write one until the storage is there (`arrays.md`).
 - **There is room for more.** A number type with some of its numbers left out (`pattern-types.md`) is one more kind in the table. A variable keeps its name and its place in the source, which `--debug` needs.
 - **What the compiler makes gets a number too.** A closure, the body a trait gives and the function that starts a program are declarations that come after those of the source.
@@ -374,7 +374,7 @@ The folders `checked`, `builtins` and `hash` have about 4,500 lines and were pla
 compiler/thir/src/
   thir.qdx            the tree
 compiler/ty/src/      new beside the files of today
-  context.qdx         the table of types
+  context/            the table of types, in a module of its own while the checker has its own type
   instance.qdx        a function and its types
   intrinsic.qdx       the operations of the machine
 ```

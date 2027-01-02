@@ -1,0 +1,88 @@
+fn add_all(self: &mut Types, trees: &[Ty@qdx_ty]) -> Vec[Ty] {
+  let mut added: Vec[Ty] = vec_with_capacity(trees.len());
+  for t in trees { added = added.push(self.add_tree(&t)); }
+  added
+}
+
+fn add_args(self: &mut Types, trees: &[Ty@qdx_ty]) -> Vec[GenericArg] {
+  let mut added: Vec[GenericArg] = vec_with_capacity(trees.len());
+  for t in trees { added = added.push(ArgType(type: self.add_tree(&t))); }
+  added
+}
+
+fn add_constraints(self: &mut Types, constraints: &[TypeConstraint@qdx_ty]) -> Vec[Constraint] {
+  let mut added: Vec[Constraint] = vec_with_capacity(constraints.len());
+  for c in constraints { added = added.push(Constraint(param: c.param.clone(), trait: c.trait.clone(), args: self.add_all(&c.args))); }
+  added
+}
+
+pub fn add_tree(self: &mut Types, tree: &Ty@qdx_ty) -> Ty {
+  let kind = match tree {
+    TInt(kind) => TyInt(kind: kind),
+    TFloat(kind) => TyFloat(kind: kind),
+    TBool() => TyBool(),
+    TBytes() => TyBytes(),
+    TString() => TyString(),
+    TChar() => TyChar(),
+    TNever() => TyNever(),
+    TPointer() => TyPointer(),
+    TRecord(name, args) => TyRecord(name: name.clone(), args: self.add_args(&args)),
+    TUnion(name, args) => TyUnion(name: name.clone(), args: self.add_args(&args)),
+    TParam(name) => TyParam(name: name.clone()),
+    TFn(params, ret, modes) => { let taken = self.add_all(&params); TyFn(params: taken, ret: self.add_tree(&ret.inside), modes: modes.clone()) },
+    TPolyFn(type_params, constraints, params, ret, modes) => {
+      let needed = self.add_constraints(&constraints);
+      let taken = self.add_all(&params);
+      TyPolyFn(type_params: type_params.clone(), constraints: needed, params: taken, ret: self.add_tree(&ret.inside), modes: modes.clone())
+    },
+    TVec(elem) => TyVec(elem: self.add_tree(&elem.inside)),
+    TSimd(elem) => TySimd(elem: elem),
+    TTuple(items) => TyTuple(items: self.add_all(&items)),
+    TTraits(traits) => TyTraits(traits: self.add_constraints(&traits))
+  };
+  self.intern(kind)
+}
+
+fn constraint_trees(self: &Types, constraints: &[Constraint]) -> Vec[TypeConstraint@qdx_ty] {
+  constraints.map(|c| TypeConstraint@qdx_ty(param: c.param.clone(), trait: c.trait.clone(), args: c.args.map(|t| self.tree_of(t))))
+}
+
+fn arg_trees(self: &Types, args: &[GenericArg]) -> Vec[Ty@qdx_ty] {
+  args.map(|arg| match arg { ArgType(type) => self.tree_of(type), ArgNumber(_) => panic("the checker has no type with a number in it yet") })
+}
+
+pub fn tree_of(self: &Types, type: Ty) -> Ty@qdx_ty {
+  match self.kind_of(type) {
+    TyInt(kind) => TInt@qdx_ty(kind: kind),
+    TyFloat(kind) => TFloat@qdx_ty(kind: kind),
+    TyBool() => TBool@qdx_ty(),
+    TyBytes() => TBytes@qdx_ty(),
+    TyString() => TString@qdx_ty(),
+    TyChar() => TChar@qdx_ty(),
+    TyNever() => TNever@qdx_ty(),
+    TyPointer() => TPointer@qdx_ty(),
+    TyRecord(name, args) => TRecord@qdx_ty(name: name.clone(), args: self.arg_trees(&args)),
+    TyUnion(name, args) => TUnion@qdx_ty(name: name.clone(), args: self.arg_trees(&args)),
+    TyParam(name) => TParam@qdx_ty(name: name.clone()),
+    TyFn(params, ret, modes) => TFn@qdx_ty(params: params.map(|t| self.tree_of(t)), ret: box(self.tree_of(ret)), modes: modes.clone()),
+    TyPolyFn(type_params, constraints, params, ret, modes) => TPolyFn@qdx_ty(type_params: type_params.clone(), constraints: self.constraint_trees(&constraints),
+      params: params.map(|t| self.tree_of(t)), ret: box(self.tree_of(ret)), modes: modes.clone()),
+    TyVec(elem) => TVec@qdx_ty(elem: box(self.tree_of(elem))),
+    TyArray(..) => panic("the checker has no fixed array yet"),
+    TySimd(elem) => TSimd@qdx_ty(elem: elem),
+    TyTuple(items) => TTuple@qdx_ty(items: items.map(|t| self.tree_of(t))),
+    TyTraits(traits) => TTraits@qdx_ty(traits: self.constraint_trees(&traits))
+  }
+}
+test tree_of_gives_back_the_type_that_was_added {
+  let number = t_i64@qdx_ty();
+  let list = TVec@qdx_ty(elem: box(TParam@qdx_ty(name: "T")));
+  let needs = [TypeConstraint@qdx_ty(param: "T", trait: "Add", args: [number.clone()].to_vec())].to_vec();
+  let tree = TTuple@qdx_ty(items: [TRecord@qdx_ty(name: "Pair", args: [list.clone(), number.clone()].to_vec()), TUnion@qdx_ty(name: "Maybe", args: [list.clone()].to_vec()),
+    TFn@qdx_ty(params: [list.clone()].to_vec(), ret: box(TBool@qdx_ty()), modes: [ModeMut@qdx_ty()].to_vec()),
+    TPolyFn@qdx_ty(type_params: ["T"].to_vec(), constraints: needs.clone(), params: [list].to_vec(), ret: box(number), modes: empty_vec()),
+    TTraits@qdx_ty(traits: needs)].to_vec());
+  let mut types = no_types();
+  let added = types.add_tree(&tree);
+  types.tree_of(added) == tree and types.add_tree(&tree) == added and types.entries.len() == 10
+}

@@ -1,0 +1,75 @@
+#[derive(Clone, Copy, Equal, Hash, Show, Report)]
+pub record Ty { index: i64 }
+
+#[derive(Clone, Copy, Equal, Hash, Show, Report)]
+pub union GenericArg { ArgType(type: Ty), ArgNumber(value: i64) }
+
+#[derive(Clone, Equal, Hash, Show, Report)]
+pub record Constraint { param: string, trait: string, args: Vec[Ty] }
+
+#[derive(Clone, Equal, Hash, Show, Report)]
+pub union TyKind {
+  TyInt(kind: IntKind@qdx_ty), TyFloat(kind: FloatKind@qdx_ty), TyBool(), TyBytes(), TyString(), TyChar(), TyNever(), TyPointer(),
+  TyRecord(name: string, args: Vec[GenericArg]), TyUnion(name: string, args: Vec[GenericArg]), TyParam(name: string),
+  TyFn(params: Vec[Ty], ret: Ty, modes: Vec[ParamMode@qdx_ty]),
+  TyPolyFn(type_params: Vec[string], constraints: Vec[Constraint], params: Vec[Ty], ret: Ty, modes: Vec[ParamMode@qdx_ty]),
+  TyVec(elem: Ty), TyArray(elem: Ty, length: i64), TySimd(elem: LaneKind@qdx_ty), TyTuple(items: Vec[Ty]),
+  TyTraits(traits: Vec[Constraint])
+}
+
+record TypeEntry { kind: TyKind, has_param: bool }
+
+pub opaque record Types { entries: Vec[TypeEntry], numbers: Map[TyKind, i64] }
+
+pub fn no_types() -> Types { Types(entries: empty_vec(), numbers: empty_map()) }
+
+pub fn kind_of['a](self: &'a Types, type: Ty) -> &'a TyKind { &self.entries.at(type.index).kind }
+
+pub fn has_param(self: &Types, type: Ty) -> bool { self.entries.at(type.index).has_param }
+
+fn any_has_param(self: &Types, types: &[Ty]) -> bool { types.any(|t| self.has_param(t)) }
+
+fn any_arg_has_param(self: &Types, args: &[GenericArg]) -> bool {
+  args.any(|arg| match arg { ArgType(type) => self.has_param(type), ArgNumber(_) => false })
+}
+
+fn kind_has_param(self: &Types, kind: &TyKind) -> bool {
+  match kind {
+    TyParam(_) | TyPolyFn(..) => true,
+    TyRecord(_, args) | TyUnion(_, args) => self.any_arg_has_param(&args),
+    TyFn(params, ret, _) => self.any_has_param(&params) or self.has_param(ret),
+    TyVec(elem) | TyArray(elem, _) => self.has_param(elem),
+    TyTuple(items) => self.any_has_param(&items),
+    TyTraits(traits) => traits.any(|c| self.any_has_param(&c.args)),
+    TyInt(_) | TyFloat(_) | TyBool() | TyBytes() | TyString() | TyChar() | TyNever() | TyPointer() | TySimd(_) => false
+  }
+}
+
+pub fn intern(self: &mut Types, kind: TyKind) -> Ty {
+  match self.numbers.value_of(&kind).copied() {
+    Some(index) => Ty(index: index),
+    None() => {
+      let next = self.entries.len();
+      let has_param = self.kind_has_param(&kind);
+      self.numbers = self.numbers.with_entry(kind.clone(), next);
+      self.entries = self.entries.push(TypeEntry(kind: kind, has_param: has_param));
+      Ty(index: next)
+    }
+  }
+}
+test intern_gives_equal_types_one_number {
+  let mut types = no_types();
+  let number = types.intern(TyInt(kind: IkI64@qdx_ty()));
+  let list = types.intern(TyVec(elem: number));
+  let again = types.intern(TyVec(elem: number));
+  let longer = types.intern(TyArray(elem: number, length: 4));
+  list == again and list != number and types.intern(TyArray(elem: number, length: 3)) != longer and types.entries.len() == 4
+}
+test intern_notes_a_type_parameter_inside {
+  let mut types = no_types();
+  let param = types.intern(TyParam(name: "T"));
+  let text = types.intern(TyString());
+  let open = types.intern(TyRecord(name: "Pair", args: [ArgType(type: text), ArgType(type: param)].to_vec()));
+  let closed = types.intern(TyRecord(name: "Pair", args: [ArgType(type: text), ArgNumber(value: 3)].to_vec()));
+  types.has_param(open) and not types.has_param(closed) and types.kind_of(text) == TyString()
+}
