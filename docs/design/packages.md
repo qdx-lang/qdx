@@ -36,14 +36,14 @@ The new way is built beside the old one. The tests and the fuzzer compare what t
 
 1. The features in `qdx_x86` and the level in `qdx_target`, then `qdx_object`. Nothing below changes their shape.
 2. `mir.md`, and `lir.md` brought up to it. Both decide what the packages beside them look like.
-3. The syntax tree and types of `source`, then the checked tree with the builtins and the hashes.
+3. `qdx_ast` with the parser, `qdx_ty`, and `qdx_hir` with `resolve`. Then the checked tree with the builtins and the hashes.
 4. `qdx_mir`, and the check of moves and borrows on it.
 5. `qdx_lir`, made from it.
 6. `qdx_codegen` and `qdx_runtime`, made for `qdx_lir`. Picking the form of an instruction and the order of code, which are in `compiler/qdx/src/x86` today, are written again there.
 7. The folders `ir`, `codegen`, `places`, `destination`, `runtime` and `x86` are deleted.
 8. `O1` from step 6 of `ownership.md`, which places every drop on MIR.
 
-`parse` and `resolve` can follow at any time after 3, and the rest of `check` after 4.
+The rest of `check` can follow at any time after 4.
 
 Counted on 2 January 2027, `ir`, `places`, `runtime` and `codegen` use only three parts of `check`, which are `checked`, `builtins` and `hash`. Those are about 4,500 of its 26,100 lines and use nothing else of it. So none of this waits for the parser, the names or the rest of the checker.
 
@@ -59,7 +59,19 @@ Such a package takes everything it needs from its caller, and has no name, text 
 
 `rustc` runs macros on tokens, before it knows any type, in `rustc_expand`. That division does not fit qdx. A `const fn` that returns code runs on the checked tree, and it takes turns with the copying of generic functions. A macro can need a new copy, and that copy can have macros in it. So no package stands between `parse` and `resolve` for them, and what runs code in the compiler gets its own package above the checked tree and above the copies. The closest in `rustc` is `rustc_const_eval`.
 
-The `macro` of `macros.md` is different, since it can make declarations. It waits until after `O1`, and nothing is built for it before. The lowest packages only leave room for it.
+Languages whose macros see types run them in the same place. Scala 3 has a phase `Inlining` right after the one that works out types, and runs macros there (`Compiler.scala`, read on 2 January 2027). Its `transparent inline` ones run while types are worked out. In Zig one stage, `Sema`, works out types and runs `comptime` code. So the two trees below need nothing special for these macros. A call of one is an ordinary call in both, and `code { }` and `$` are ordinary expressions.
+
+The `macro` of `macros.md` is different, and is what `rustc` has. Its arguments have no types yet, and it can make functions, types and `impl`s, so it runs before the names of a program are all known. Its place is between the two trees, where `rustc_expand` is.
+
+```
+parse -> qdx_ast -> run each macro!(...) -> qdx_ast without them -> resolve -> qdx_hir
+```
+
+It waits until after `O1`, and nothing is built for it before. It asks three things of what is built now.
+
+- **`qdx_ast` has room for it,** which is a call `name!(...)` where an expression, a statement or a declaration can be, and `Code` without a type.
+- **A name says who wrote it.** `macros.md` promises that a name bound in a macro never meets one of the caller. So a name in `qdx_ast` is a record of its own and not plain text, and can get the number of the macro call that wrote it. `rustc` keeps that number with the place in the source (`hygiene.rs` of `rustc_span`). It was left out of `qdx_span` above for macros on typed code, and comes with `macro`.
+- **A macro is checked and run before the program around it.** What runs code in the compiler works on the checked tree, so the functions a macro uses go through all stages first. `rustc` has them in a package of their own for this reason. Which declarations a macro may use is open in `macros.md`.
 
 ## `qdx_span`
 
@@ -93,7 +105,7 @@ compiler/span/src/
 - **A declaration has a number and a key.** The number counts declarations in the order of the source map, so it is small and is a place in a list. It is only valid within one build. A declaration made by a `macro` is not in the source and gets the next number after those that are. The key stays the same between builds and is what `incremental.md` needs. It is made only when something is kept.
 - **The key is the address itself,** as `step@engine/physics`, which no other declaration has. `rustc` uses a hash of it and stops when two are equal, which an address cannot be.
 - **A key contains no line number.** A function of an `impl` has the trait and the type in its key, a closure has the key of its function and its place among the closures there, and a copy of a generic function has its type arguments. Today the name of a function in an `impl` contains its line and column, so a line added above changes it.
-- **Left out** are `hygiene.rs`, since macros work on typed code, `edition.rs`, `profiling.rs`, `macros.rs` and `fatal_error.rs`. `caching_source_map_view.rs` waits until looking up lines is slow. `lib.rs` is a mix of 2,934 lines and is not copied as one file.
+- **Left out** are `hygiene.rs`, which comes with `macro` (Where macros run), `edition.rs`, `profiling.rs`, `macros.rs` and `fatal_error.rs`. `caching_source_map_view.rs` waits until looking up lines is slow. `lib.rs` is a mix of 2,934 lines and is not copied as one file.
 
 ## `qdx_lexer`
 
@@ -262,3 +274,25 @@ compiler/object/fuzz/ a program that has readelf and objdump read random files b
 - **Names are written once.** A name that is the end of another is found inside it, as in `write/string.rs`. So a name gets a number first and a place when all are known.
 - **Not taken over** is the record `Object`, which lays out a `.o` file by itself. `object` does not use it for executables either.
 - **Later** comes reading, as a folder `read/` beside `write/`, and writing `.o` files with their symbols and relocations. Both are for C, which needs its own design. Joining files in `qdx` itself keeps the promise of `manifest.md` that every machine makes the same program, which a linker of the system does not. Mach-O comes with a target for macOS.
+
+## `qdx_ast` and `qdx_hir`
+
+Today one tree has two meanings. The parser makes it, `resolve` puts full names in the place of the written ones, and the checker reads the same kind of tree. Counted on 2 January 2027, its types are named in 670 places of `check`, 235 of `parse` and 217 of `resolve`. `rustc` has a tree for each meaning.
+
+| Package | Job | In `rustc` |
+| --- | --- | --- |
+| `qdx_ast` | The code as it was written | `rustc_ast` |
+| `qdx_hir` | The same code with every name looked up and short forms written out | `rustc_hir` |
+
+```
+tokens -> parse -> qdx_ast -> resolve -> qdx_hir -> check -> checked tree
+```
+
+- **`qdx_ast` must not know** what a name means, whether it is a record or a union, and anything that is worked out. It uses `qdx_span` and the numbers a literal is read into.
+- **A written type is its own kind,** with its place in the source, as `Ty` of `rustc_ast/src/ast.rs`. Today a written type has no room for its place, so the parser puts it behind the name as text (`pack_site`), and `resolve` takes it off again. That goes.
+- **The parser writes nothing out.** Names such as `%items`, which it makes for a `for` today, belong to the next step.
+- **A name is a record** with its text and its place, and not plain text, which leaves room for `macro` (Where macros run).
+- **`resolve` makes the second tree,** as `rustc_ast_lowering` does. `while` and `for` become one kind of loop there, and a derive becomes an `impl`.
+- **`qdx_hir` has the types of `qdx_ty`** where a type is written, since a name is looked up by then.
+
+`qdx_ast` is first. Until `qdx_hir` is there, `resolve` turns it into the tree of today, so the checker does not change in the same step.
