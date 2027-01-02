@@ -4,14 +4,23 @@ const default_libs: string = "target/libs"
 
 const member_wildcard: string = "/*"
 
+#[derive(Equal, FromJson@std/encoding/json/derive)]
+record OriginText { path: Option[string], source: Option[string] }
+
 #[derive(FromJson@std/encoding/json/derive)]
 record ManifestText {
-  #[rename = "$schema"] schema: Option[string], name: Option[string], version: Option[string], libs: Option[string], members: Option[Vec[string]]
+  #[rename = "$schema"] schema: Option[string], name: Option[string], version: Option[string], dependencies: Option[Map[string, OriginText]], libs: Option[string], members: Option[Vec[string]]
 }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union Origin { InWorkspace(path: string), FromSource(source: string) }
+
+#[derive(Clone, Equal, Show, Report)]
+pub record Dependency { name: string, origin: Origin }
 
 #[derive(Equal, Show, Report)]
 pub union Manifest {
-  PackageManifest(name: string, version: Option[string], libs: string),
+  PackageManifest(name: string, version: Option[string], dependencies: Vec[Dependency], libs: string),
   WorkspaceManifest(members: Vec[string], libs: string)
 }
 
@@ -23,14 +32,15 @@ pub fn read_manifest(text: string) -> Result[Manifest, string] {
 }
 test read_manifest_reads_a_package {
   read_manifest("{\"$schema\": \"qdx.schema.json\", \"name\": \"qdx_abi\", \"version\": \"1.2\"}")
-      == Ok(value: PackageManifest(name: "qdx_abi", version: Some(value: "1.2"), libs: "target/libs"))
-    and read_manifest("{\"name\": \"engine\", \"libs\": \"vendor\"}") == Ok(value: PackageManifest(name: "engine", version: None(), libs: "vendor"))
+      == Ok(value: PackageManifest(name: "qdx_abi", version: Some(value: "1.2"), dependencies: empty_vec(), libs: "target/libs"))
+    and read_manifest("{\"name\": \"engine\", \"dependencies\": {\"math\": {\"path\": \"../math\"}}, \"libs\": \"vendor\"}")
+      == Ok(value: PackageManifest(name: "engine", version: None(), dependencies: [Dependency(name: "math", origin: InWorkspace(path: "../math"))].to_vec(), libs: "vendor"))
 }
 test read_manifest_reads_a_workspace {
   read_manifest("{\"members\": [\"compiler/*\", \"tasks\"]}") == Ok(value: WorkspaceManifest(members: ["compiler/*", "tasks"].to_vec(), libs: "target/libs"))
 }
 test read_manifest_names_the_key_that_is_wrong {
-  read_manifest("{\"name\": \"a\", \"nam\": \"b\"}") == Err(error: "'nam' is no key of a manifest. The keys are $schema, name, version, libs and members")
+  read_manifest("{\"name\": \"a\", \"nam\": \"b\"}") == Err(error: "'nam' is no key of a manifest. The keys are $schema, name, version, dependencies, libs and members")
     and read_manifest("{\"name\": 3}") == Err(error: "'name' must be a string, and is a number")
 }
 test read_manifest_says_where_the_text_is_not_json {
@@ -42,33 +52,68 @@ fn check_manifest(self: ManifestText) -> Result[Manifest, string] {
   if not libs.is_inner_path() { Err(error: path_problem("libs", &libs)) }
   else {
     match self.members {
-      Some(members) => if self.name != None() or self.version != None() {
-        Err(error: "a workspace has 'members' and no 'name' or 'version', so give each package its own qdx.json")
+      Some(members) => if self.name != None() or self.version != None() or self.dependencies != None() {
+        Err(error: "a workspace has 'members' and no 'name', 'version' or 'dependencies', so give each package its own qdx.json")
       } else { check_members(members, libs) },
       None() => match self.name {
         None() => Err(error: "a manifest has a 'name' for a package or 'members' for a workspace"),
-        Some(name) => check_package(name, self.version, libs)
+        Some(name) => match self.dependencies.unwrap_or(empty_map()).read_dependencies(&name) {
+          Err(problem) => Err(error: problem),
+          Ok(dependencies) => check_package(name, self.version, dependencies, libs)
+        }
       }
     }
   }
 }
 test check_manifest_refuses_a_package_that_is_also_a_workspace {
-  let both = ManifestText(schema: None(), name: Some(value: "a"), version: None(), libs: None(), members: Some(value: ["b"].to_vec()));
-  let neither = ManifestText(schema: None(), name: None(), version: None(), libs: None(), members: None());
+  let both = ManifestText(schema: None(), name: Some(value: "a"), version: None(), dependencies: None(), libs: None(), members: Some(value: ["b"].to_vec()));
+  let neither = ManifestText(schema: None(), name: None(), version: None(), dependencies: None(), libs: None(), members: None());
   both.check_manifest().is_err() and neither.check_manifest().is_err()
 }
 
-fn check_package(name: string, version: Option[string], libs: string) -> Result[Manifest, string] {
+fn read_origin(self: &OriginText, name: &string) -> Result[Origin, string] {
+  match (&self.path, &self.source) {
+    (Some(path), None()) => Ok(value: InWorkspace(path: path.clone())),
+    (None(), Some(source)) => Ok(value: FromSource(source: source.clone())),
+    (_, _) => Err(error: "'" ++ name ++ "' in 'dependencies' has a 'path' when it is a package of this workspace, or a 'source' when it is a library from outside")
+  }
+}
+
+fn read_dependencies(self: Map[string, OriginText], package: &string) -> Result[Vec[Dependency], string] {
+  let mut found: Vec[Dependency] = empty_vec();
+  let mut problem: Option[string] = None();
+  for entry in self.entries().sort_by(|one| one.key.clone()) {
+    let name = &entry.key;
+    if name == package { problem = Some(value: "'" ++ name ++ "' lists itself in 'dependencies'"); }
+    else if name == library_module@qdx_ty { problem = Some(value: "'std' is there for every package, so leave it out of 'dependencies'"); }
+    else if not name.is_module_name@qdx_ty() { problem = Some(value: "'" ++ name ++ "' in 'dependencies' cannot be the name of a package"); }
+    else {
+      match entry.value.read_origin(name) { Ok(origin) => { found = found.push(Dependency(name: name.clone(), origin: origin)); }, Err(wrong) => { problem = Some(value: wrong); } }
+    }
+  }
+  match problem { Some(wrong) => Err(error: wrong), None() => Ok(value: found) }
+}
+test read_dependencies_wants_one_origin_for_each_name {
+  let at: fn(Option[string], Option[string]) -> OriginText = |path, source| OriginText(path: path, source: source);
+  let here = at(Some(value: "../b"), None());
+  let one: fn(string, OriginText) -> Map[string, OriginText] = |name, origin| empty_map().with_entry(name, origin);
+  one("b", here).read_dependencies("a") == Ok(value: [Dependency(name: "b", origin: InWorkspace(path: "../b"))].to_vec())
+    and one("b", at(None(), Some(value: "web/b"))).read_dependencies("a") == Ok(value: [Dependency(name: "b", origin: FromSource(source: "web/b"))].to_vec())
+    and one("b", at(None(), None())).read_dependencies("a").is_err() and one("b", at(Some(value: "../b"), Some(value: "x"))).read_dependencies("a").is_err()
+    and one("a", at(Some(value: "."), None())).read_dependencies("a").is_err() and one("std", at(Some(value: "../std"), None())).read_dependencies("a").is_err()
+}
+
+fn check_package(name: string, version: Option[string], dependencies: Vec[Dependency], libs: string) -> Result[Manifest, string] {
   let wrong_version = match &version { Some(text) => text.version_numbers().is_empty(), None() => false };
   if not name.is_module_name@qdx_ty() {
     Err(error: "'" ++ name ++ "' cannot be the name of a package. Use lowercase letters, digits and underscores, starting with a letter")
   }
   else if wrong_version { Err(error: "'version' must be one to four numbers between dots, each at most 65535, as in 1.2.0") }
-  else { Ok(value: PackageManifest(name: name, version: version, libs: libs)) }
+  else { Ok(value: PackageManifest(name: name, version: version, dependencies: dependencies, libs: libs)) }
 }
 test check_package_refuses_a_name_no_address_could_have {
-  check_package("Engine", None(), "libs").is_err() and check_package("my-app", None(), "libs").is_err() and check_package("", None(), "libs").is_err()
-    and check_package("engine_2", Some(value: "1.0"), "libs").is_ok() and check_package("engine", Some(value: "1.x"), "libs").is_err()
+  check_package("Engine", None(), empty_vec(), "libs").is_err() and check_package("my-app", None(), empty_vec(), "libs").is_err() and check_package("", None(), empty_vec(), "libs").is_err()
+    and check_package("engine_2", Some(value: "1.0"), empty_vec(), "libs").is_ok() and check_package("engine", Some(value: "1.x"), empty_vec(), "libs").is_err()
 }
 
 fn check_members(members: Vec[string], libs: string) -> Result[Manifest, string] {
@@ -125,7 +170,7 @@ fn manifest_problem(self: &ReadError@std/encoding/json, text: &string) -> string
   match self {
     NotJson(error) => error.json_problem(text),
     DoesNotFit(path, problem) => match problem {
-      UnknownKey() => "'" ++ path ++ "' is no key of a manifest. The keys are $schema, name, version, libs and members",
+      UnknownKey() => "'" ++ path ++ "' is no key of a manifest. The keys are $schema, name, version, dependencies, libs and members",
       WrongType(wanted, found) => "'" ++ path ++ "' must be " ++ wanted.with_article() ++ ", and is " ++ found.with_article(),
       NotWhole(_) | OutOfRange(_) | MissingKey() | UnknownCase(_) => "'" ++ path ++ "' does not fit a manifest"
     }

@@ -1,10 +1,10 @@
 #[derive(Clone)]
-pub record Roots { beside: string, libs: string, packages: Map[string, string], has_manifest: bool, started_in: string }
+pub record Roots { beside: string, libs: string, packages: Map[string, string], dependencies: Map[string, Vec[Dependency@compiler/manifest]], has_manifest: bool, started_in: string }
 
 const libraries_without_manifest: string = "build/libs"
 
 pub fn plain_roots(beside: string) -> Roots {
-  Roots(beside: beside, libs: libraries_without_manifest, packages: empty_map(), has_manifest: false, started_in: "")
+  Roots(beside: beside, libs: libraries_without_manifest, packages: empty_map(), dependencies: empty_map(), has_manifest: false, started_in: "")
 }
 
 const source_directory: string = "src"
@@ -68,25 +68,29 @@ fn listed_directories(members: &Vec[string], root: &string) -> Vec[string] {
   listed
 }
 
-fn packages_in(root: &string, directories: &Vec[string]) -> Map[string, string] {
+record Packages { directories: Map[string, string], dependencies: Map[string, Vec[Dependency@compiler/manifest]] }
+
+fn packages_in(root: &string, directories: &Vec[string]) -> Packages {
   let mut packages: Map[string, string] = empty_map();
+  let mut dependencies: Map[string, Vec[Dependency@compiler/manifest]] = empty_map();
   for directory in directories {
     let place = root ++ "/" ++ directory;
     match manifest_at(&place, &directory) {
       None() => fail_program@compiler/report("the workspace lists '" ++ directory ++ "', which has no " ++ manifest_file@compiler/manifest),
       Some(manifest) => match manifest {
         WorkspaceManifest(..) => fail_program@compiler/report("the workspace lists '" ++ directory ++ "', which is a workspace itself"),
-        PackageManifest(name, _, _) => {
+        PackageManifest(name, _, listed, _) => {
           match packages.value_of(&name) {
             Some(other) => fail_program@compiler/report("'" ++ other ++ "' and '" ++ directory ++ "' are both called '" ++ name ++ "', and a name is taken once"),
             None() => {}
           };
-          packages = packages.with_entry(name, directory.clone());
+          packages = packages.with_entry(name.clone(), directory.clone());
+          dependencies = dependencies.with_entry(name, listed);
         }
       }
     }
   }
-  packages
+  Packages(directories: packages, dependencies: dependencies)
 }
 
 pub record Place { root: string, roots: Roots }
@@ -107,27 +111,70 @@ pub fn find_place(beside: string) -> Place using (io) {
     None() => match above.get(0) {
       None() => Place(root: start, roots: plain_roots(beside)),
       Some(found) => match &found.manifest {
-        PackageManifest(name, _, libs) => place_of(beside, &start, &found.directory, empty_map().with_entry(name.clone(), ""), libs.clone()),
+        PackageManifest(name, _, listed, libs) => place_of(beside, &start, &found.directory,
+          Packages(directories: empty_map().with_entry(name.clone(), ""), dependencies: empty_map().with_entry(name.clone(), listed.clone())), libs.clone()),
         WorkspaceManifest(..) => panic("a workspace was not found again")
       }
     }
   }
 }
 
-fn place_of(beside: string, start: &string, root: &string, packages: Map[string, string], libs: string) -> Place {
+pub fn way_to(self: &string, other: &string) -> string {
+  let from = if self == "" { empty_vec() } else { self.split("/") };
+  let to = other.split("/");
+  let mut shared = 0;
+  while shared < from.len() and shared < to.len() and from.at(shared) == to.at(shared) { shared = shared + 1; }
+  (from.slice(shared, from.len()).map(|_| directory_above) ++ to.slice(shared, to.len())).join("/")
+}
+test way_to_goes_up_to_the_shared_directory_and_down_again {
+  "compiler/borrowck".way_to("compiler/mir") == "../mir" and "tasks".way_to("compiler/qdx") == "../compiler/qdx" and "a".way_to("a/b") == "b"
+}
+
+fn origin_problem(self: &Dependency@compiler/manifest, directory: &string, packages: &Map[string, string]) -> Option[string] {
+  match (&self.origin, packages.value_of(&self.name)) {
+    (InWorkspace(path), Some(place)) => { let right = directory.way_to(place); if path == right { None() } else { Some(value: "'" ++ self.name ++ "' is in '" ++ right ++ "' and not in '" ++ path ++ "'") } },
+    (InWorkspace(_), None()) => Some(value: "'" ++ self.name ++ "' has a 'path' and is no package of this workspace, so list it with its 'source'"),
+    (FromSource(_), Some(place)) => Some(value: "'" ++ self.name ++ "' is a package of this workspace, so list it with its 'path' '" ++ directory.way_to(place) ++ "'"),
+    (FromSource(_), None()) => None()
+  }
+}
+test origin_problem_says_where_a_package_really_is {
+  let packages = empty_map().with_entry("mir", "compiler/mir");
+  let here: fn(string, string) -> Dependency@compiler/manifest = |name, path| Dependency@compiler/manifest(name: name, origin: InWorkspace@compiler/manifest(path: path));
+  let outside: fn(string) -> Dependency@compiler/manifest = |name| Dependency@compiler/manifest(name: name, origin: FromSource@compiler/manifest(source: "x"));
+  here("mir", "../mir").origin_problem("compiler/ck", &packages) == None() and here("mir", "../mur").origin_problem("compiler/ck", &packages) == Some(value: "'mir' is in '../mir' and not in '../mur'")
+    and outside("mir").origin_problem("compiler/ck", &packages) != None() and here("web", "../web").origin_problem("compiler/ck", &packages) != None()
+    and outside("web").origin_problem("compiler/ck", &packages) == None()
+}
+
+fn check_origins(packages: &Map[string, string], dependencies: &Map[string, Vec[Dependency@compiler/manifest]]) -> () {
+  for package in dependencies.entries() {
+    let directory = packages.value_of(&package.key).unwrap();
+    for dependency in &package.value {
+      match dependency.origin_problem(directory, packages) {
+        Some(problem) => fail_program@compiler/report("in " ++ directory.join(&manifest_file@compiler/manifest) ++ ", " ++ problem),
+        None() => {}
+      }
+    }
+  }
+}
+
+fn place_of(beside: string, start: &string, root: &string, found: Packages, libs: string) -> Place {
+  let packages = found.directories;
   match packages.value_of(&library_module@qdx_ty) {
     Some(directory) => if root.join(directory) ++ "/" != beside ++ library_module@qdx_ty ++ "/" {
       fail_program@compiler/report("no package can be called 'std', because that is the library of qdx")
     },
     None() => {}
   };
+  check_origins(&packages, &found.dependencies);
   for package in packages.entries() {
     let source = package.value.join(&source_directory);
     if not is_directory@std/os(&(root ++ "/" ++ source)) {
       fail_program@compiler/report("the code of the package '" ++ package.key ++ "' belongs in '" ++ source ++ "', and there is no such directory")
     };
   }
-  Place(root: root.clone(), roots: Roots(beside: beside, libs: libs, packages: packages, has_manifest: true, started_in: start.below(root).unwrap()))
+  Place(root: root.clone(), roots: Roots(beside: beside, libs: libs, packages: packages, dependencies: found.dependencies, has_manifest: true, started_in: start.below(root).unwrap()))
 }
 
 fn library_source(beside: &string) -> string {
@@ -140,8 +187,14 @@ test with_rest_puts_the_rest_of_a_module_below_its_root { "a/src".with_rest("qdx
 
 fn is_workspace(self: &Roots) -> bool { self.has_manifest and not self.packages.entries().any(|package| package.value == "") }
 test is_workspace_tells_it_from_a_package_alone {
-  let with_package: fn(string) -> Roots = |place| Roots(beside: "", libs: "", packages: empty_map().with_entry("game", place), has_manifest: true, started_in: "");
+  let with_package: fn(string) -> Roots = |place| Roots(beside: "", libs: "", packages: empty_map().with_entry("game", place), dependencies: empty_map(), has_manifest: true, started_in: "");
   with_package("game").is_workspace() and not with_package("").is_workspace() and not plain_roots("").is_workspace()
+}
+
+pub fn source_of_package_named(self: &Roots, name: &string) -> Option[string] { self.packages.value_of(name).map(|directory| directory.join(&source_directory)) }
+
+pub fn package_in(self: &Roots, source: &string) -> Option[string] {
+  self.packages.entries().first_where(|package| package.value.join(&source_directory) == source).map(|package| package.key.clone())
 }
 
 pub fn directory_of(self: &string) -> string using (roots, io) {
@@ -160,9 +213,15 @@ pub fn directory_of(self: &string) -> string using (roots, io) {
   }
 }
 
-fn shown_directory(self: &string) -> string using (roots, io) {
-  if roots.packages.contains(&self.root_of()) { self.directory_of() } else { self.clone() }
+fn shown_in(self: &string, packages: &Map[string, string]) -> string {
+  match packages.value_of(&self.root_of()) { Some(directory) => directory.join(&source_directory).with_rest(self), None() => self.clone() }
 }
+test shown_in_names_a_member_from_the_workspace_and_never_its_whole_path {
+  let packages = empty_map().with_entry("std", "std").with_entry("qdx_abi", "compiler/abi");
+  "std/fmt".shown_in(&packages) == "std/src/fmt" and "qdx_abi".shown_in(&packages) == "compiler/abi/src" and "std/fmt".shown_in(&empty_map()) == "std/fmt"
+}
+
+fn shown_directory(self: &string) -> string using (roots) { self.shown_in(&roots.packages) }
 
 #[derive(Equal, Show, Report)]
 pub record ProgramPlace { module: string, directory: string }
@@ -199,7 +258,7 @@ pub fn source_around_start(self: &Roots) -> Option[string] {
     .map(|package| package.value.join(&source_directory))
 }
 test source_around_start_is_the_package_the_command_began_in {
-  let started: fn(string) -> Roots = |directory| Roots(beside: "", libs: "", packages: empty_map().with_entry("qdx_abi", "compiler/abi").with_entry("tasks", "tasks"), has_manifest: true, started_in: directory);
+  let started: fn(string) -> Roots = |directory| Roots(beside: "", libs: "", packages: empty_map().with_entry("qdx_abi", "compiler/abi").with_entry("tasks", "tasks"), dependencies: empty_map(), has_manifest: true, started_in: directory);
   started("compiler/abi/src/layout").source_around_start() == Some(value: "compiler/abi/src") and started("").source_around_start() == None()
     and started("").package_sources() == ["compiler/abi/src", "tasks/src"].to_vec()
     and started("").source_of_package("tasks") == Some(value: "tasks/src") and started("").source_of_package("compiler/abi/src") == None()

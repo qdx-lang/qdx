@@ -50,11 +50,17 @@ A package is a directory with a `qdx.json` and its code in `src/`:
 ```json
 {
   "name": "game",
-  "version": "1.2.0"
+  "version": "1.2.0",
+  "dependencies": {
+    "shapes": { "path": "../shapes" },
+    "engine": { "source": "vendor/engine" }
+  }
 }
 ```
 
 The name is the root of every address in the package. `@game/rules` is the directory `src/rules` of this package, and `@game` is `src` itself, wherever the package is on the disk. `version` may be left out.
+
+`dependencies` has every other package that this one uses and where it comes from, so what a package needs can be read in one place. A package of the same workspace has a `path`, from the directory of this `qdx.json` to its own. A library from outside has the `source` it was pinned from with `qdx add`. Both are checked, so neither can be out of date. Using one that is not listed is an error, and `qdx check` also refuses one that is listed and never used. `std` is there for every package and is never listed. A package that uses no other leaves `dependencies` out.
 
 Several packages can be built together as a workspace. Its `qdx.json` has `members` and no name:
 

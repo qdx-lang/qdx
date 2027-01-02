@@ -31,6 +31,10 @@ Every qdx project and library has a `qdx.json` file at its root.
 {
   "$schema": "qdx.schema.json",
   "name": "scores",
+  "dependencies": {
+    "charts": { "path": "../charts" },
+    "engine": { "source": "../engine" }
+  },
   "libs": "target/libs"
 }
 ```
@@ -38,6 +42,7 @@ Every qdx project and library has a `qdx.json` file at its root.
 - `$schema` *(optional)*: Ignored at compile time; lets editors and agents validate `qdx.json` against the published schema.
 - `name` *(required)*: The package's module root name (lowercase letters, digits, underscores; `std` is taken by the library of qdx). It is the only name other packages use and may differ from the folder, so the package in `compiler/abi` can be called `qdx_abi`. Because build outputs live under `target/` and logical addresses are decoupled from physical directories, `build` is not reserved.
 - `version` *(optional)*: One to four numbers between dots, each at most 65,535, as the `version` note of `main` takes today.
+- `dependencies` *(optional)*: The packages this one uses, without `std`, and where each comes from. A package of the same workspace has a `path` from this directory to its own, as the packages of `rustc` write it for Cargo. A library from outside has the `source` that `qdx.lock` pins. Revisions and hashes stay in `qdx.lock`. Built on 2 January 2027. `qdx add` and `qdx remove` write these entries once they are built again (step 7).
 - `libs` *(optional, default `"target/libs"`)*: Physical directory where pinned external libraries are copied. Changing this to `"vendor"` or `"deps"` moves where libraries live on disk without changing any code.
 
 The compiler writes `name` and `version` into every program it builds, as the version details of a Windows file and the package metadata of a Linux one. Without a `version` only the name is written. The `name` and `version` notes of `main` then leave the language, so there is one place for both. A Windows program without them is more likely to be taken for malware. Defender flagged one of the repository's own test programs on 25 December 2026 and no longer did once it had a name and a version.
@@ -64,7 +69,7 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 - **Direct sibling resolution:** Members in the same workspace resolve each other directly from each member's `src/` directory without copying into `<libs>/` or pinning in `qdx.lock`. External libraries (outside the workspace) still go through `qdx add`, `<libs>/`, and `qdx.lock`.
 - **`std` is a package like the others.** It has its own `qdx.json` and `src/`, so `@std/os` is in `std/src/os`, and `qdx test` and `qdx check` cover it in the repository of qdx without a rule of their own. No other package can be called `std`. Every project uses the `std` beside its compiler, and never lists, adds or pins it.
 - **No circles between packages:** If `qdx_ir` uses `qdx_checked`, then `qdx_checked` can use nothing of `qdx_ir`, neither directly nor through a third package. The error names each package on the way round and one place where it uses the next. Tests count as well. The rule for directories does not cover this, since two packages can use each other through different directories without a circle among the directories.
-- **Nothing to declare:** A package does not list the members it uses. The addresses in its source say it, so the list cannot be wrong.
+- **Every package lists what it uses,** in `dependencies`. The addresses in its source say the same, but nobody can see them in one place, and a new one would come in unnoticed. The list cannot be wrong, since the compiler compares it with the source. A package that is used and not listed is an error in every command. A `path` that is not the way to that package is an error with the right one in it, so a package that moves says what to change. One that is listed and never used is an error of `qdx check`, since only that reads the whole package. It counts as used when an address names it, or when a function with the name of one of its own is called with a dot.
 - **`pub` is visible to every package.** A word for declarations that only their own package sees is left out. It can be added later without changing a program.
 - **Dual executable + library packages:** A package containing `src/main.qdx` can simultaneously be built as an executable and imported as a library (`@<name>/...`) by sibling members or external projects. Because `qdx` checks and compiles only declarations reachable from the importing program's own `main`, the library package's `main()` is ignored and never collides.
 - **External `qdx add` of a workspace member:** When another repository runs `qdx add` on a member of a workspace, `qdx` also fetches and pins any sibling workspace members that member references as transitive dependencies.
@@ -167,7 +172,7 @@ Tools like Cargo pin dependency hashes in `Cargo.lock` but do not pin the compil
 To guarantee `(sources + qdx.lock + Target) -> identical executable bytes`:
 
 1. **Sorted filesystem traversal:** Every directory scan (`workspace`, `libs`, tests) sorts entries before reading or hashing.
-2. **No host paths in outputs:** Diagnostics, panic locations, embedded metadata and debug/symbol paths (including `.pdb` references) use project-relative paths only.
+2. **No host paths in outputs:** Diagnostics, panic locations, embedded metadata and debug/symbol paths (including `.pdb` references) use project-relative paths only. Built on 2 January 2027. Until then `std` had its whole path inside the repository of `qdx`, where it is a member, so the compiler was different in each folder. `tasks -- check` now refuses a compiler that holds the path of its folder.
 3. **No timestamps or randomness:** Fixed/zeroed header timestamps (e.g. PE `TimeDateStamp`), deterministic `std/hash`, and fixed/explicit `layout_seed`.
 4. **Explicit target:** Reproducibility is defined per `--target`; host-defaulted builds are reproducible on identical targets and cross-builds (`--target x86_64-linux`) are bit-for-bit identical regardless of host OS.
 5. **Output verification:** `qdx build --print-hash` prints the SHA-256 of the emitted executable so reproducible builds can be checked across machines in one command.

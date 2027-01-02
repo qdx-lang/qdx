@@ -1,0 +1,49 @@
+record Words { packages: Map[string, bool], called: Map[string, bool], declared: Map[string, bool] }
+
+fn no_words() -> Words { Words(packages: empty_map(), called: empty_map(), declared: empty_map()) }
+
+fn read_words(self: Words, text: &string) -> Words {
+  let mut files = no_files@qdx_span();
+  let mut names = fixed_symbols@qdx_span();
+  let start = files.add_file("a.qdx", "", text.clone());
+  let tokens = tokenize@compiler/parse/lexer(&files, &mut names, start, text);
+  let mut words = self;
+  let mut before = "";
+  for token in &tokens {
+    let word = token.kind.written(&names);
+    if word.starts_with("@") and word.len() > 1 { words.packages = words.packages.with_entry(word.slice(1, word.index_of("/", 0).unwrap_or(word.len())), true); }
+    if before == "." { words.called = words.called.with_entry(word.clone(), true); }
+    if before == "fn" { words.declared = words.declared.with_entry(word.clone(), true); }
+    before = word;
+  }
+  words
+}
+test read_words_tells_an_address_a_call_and_a_declaration_apart {
+  let words = no_words().read_words("fn f(a: i64) -> i64 { two@b/p() + a.three() } const t: string = \"x@d/e\"");
+  words.packages.contains("b") and not words.packages.contains("d") and words.called.contains("three") and not words.called.contains("f") and words.declared.contains("f")
+}
+
+fn words_in(directories: &Vec[string]) -> Words using (io) {
+  let mut words = no_words();
+  for directory in directories {
+    for name in file_names@std/os(&directory).unwrap() {
+      if name.ends_with(&source_ending@compiler/workspace) { words = words.read_words(&source_text@compiler/workspace(&(directory ++ "/" ++ name))); }
+    }
+  }
+  words
+}
+
+fn calls_into(self: &Words, other: &Words) -> bool { self.called.entries().any(|call| other.declared.contains(&call.key)) }
+
+fn unused_dependencies(package: &string, listed: &Vec[Dependency@compiler/manifest], directories: &Vec[string], sources: fn(&string) -> Option[string]) -> Vec[string] using (io) {
+  let own = if listed.is_empty() { no_words() } else { words_in(directories) };
+  let mut unused: Vec[string] = empty_vec();
+  for dependency in listed {
+    let name = &dependency.name;
+    if not own.packages.contains(name) {
+      let is_called = match sources(name) { Some(source) => own.calls_into(&words_in(&source_directories(&source))), None() => false };
+      if not is_called { unused = unused.push("error: '" ++ package ++ "' lists '" ++ name ++ "' in its 'dependencies' and never uses it"); }
+    }
+  }
+  unused
+}
