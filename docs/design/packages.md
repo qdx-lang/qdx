@@ -1,6 +1,6 @@
 # The packages of the compiler
 
-Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_x86` and `qdx_target` are designed. The others follow one at a time, from the lowest up.
+Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_target` is built and `qdx_x86` is designed. The others follow one at a time, from the lowest up.
 
 ## How a package is designed
 

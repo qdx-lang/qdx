@@ -50,7 +50,7 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 | `tasks/src/suite/` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
 | `tasks/src/fuzz/` | The runs of the compiler's fuzzer. |
 | `tasks/src/docs/` | The checks of the code blocks on these pages and of the names in the library pages. |
-| `tasks/src/floors/` | The check that every page states the processor level and each OS floor `compiler/target` records, that the reasons page states each floor, and that `std/os/syscall/linux` keeps the compiler's Linux floor. |
+| `tasks/src/floors/` | The check that every page states the processor level and each OS floor `qdx_target` records, that the reasons page states each floor, and that `std/os/syscall/linux` keeps the compiler's Linux floor. |
 
 ## The compiler's fuzzer
 
