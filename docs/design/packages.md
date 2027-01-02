@@ -339,7 +339,8 @@ qdx_hir -> check -> qdx_thir -> macros and copies -> qdx_mir
 | A borrow | A record of the type `&T` | `Borrow` and `Deref` | `Borrow` and `Deref` |
 
 - **The table of types is small.** Counted on the compiler building itself on 2 January 2027, after the copies are made, there are 24,765 functions with 586,647 expressions. Types are written in 180,587 places and only 5,945 of them are different. So a number on every expression is 4.7 MB, and comparing two types is comparing two numbers.
-- **`Ty` becomes the number and `TyKind` the type itself,** as in `rustc`. The checker goes on working with `TyKind`, since most of its types are not finished yet, and puts a type into the table when it writes the tree. `mir.md` needs the same table.
+- **`Ty` becomes the number and `TyKind` what it stands for,** as in `rustc`. A `TyKind` has the numbers of the types inside it and not those types, so `Vec[Vec[i64]]` is three entries. That is what makes each type stored once, and why it cannot be the same as the type the checker has today, which holds the types inside it whole.
+- **The checker keeps its own type for now.** It makes types in most of the places that do, and the rest of `check` is written again after MIR. Where it writes the tree, it puts each type into the table.
 - **The table says more about a type than what it is.** It has whether a value of it is copied or moved, whether it holds a borrow and whether dropping it does anything, which `mir.md` needs. `rustc` keeps such answers with the type too (`TypeFlags`).
 - **A fixed array is a type from the start.** `TyKind` has an array with its item and its length, and an argument of a type is a type or a number, as `GenericArg` in `rustc`. The tree has an array of written items, and one value repeated, as `Array` and `Repeat` of THIR. No program can write one until the storage is there (`arrays.md`).
 - **There is room for more.** A number type with some of its numbers left out (`pattern-types.md`) is one more kind in the table. A variable keeps its name and its place in the source, which `--debug` needs.
@@ -393,6 +394,6 @@ Before them, on 2 January 2027, each file came to be read once for every OS, whi
 - **It is not expected to save much time by itself.** `ir` takes about half of the time and keeps its texts until `qdx_mir` takes its place.
 - **`check/loops` goes with the old `ir`.** It turns each loop into a function that calls itself. In MIR a loop is blocks, so `qdx_mir` is made from the tree before that.
 
-### Open
+### How the table of types is passed
 
-- **How the table of types reaches what makes a type.** The table of names is passed along as `&mut`. The copies and the macros make types in many functions, so how many would take the table is counted in step 1, before it is decided.
+It is passed along as `&mut` to what makes a type, and as a borrow to what reads one, as the table of names is. Counted on 2 January 2027, about 140 functions of the compiler make a type. About 25 of them work on the finished tree, in `mono`, `macros`, `hash`, `ambient`, `loops` and `ir`, and the others are in the checker and before it. The functions that call those 25 pass it on too, and how many they are is not counted. Nothing global is needed.
