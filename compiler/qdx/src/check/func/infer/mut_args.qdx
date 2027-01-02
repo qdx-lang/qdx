@@ -1,6 +1,6 @@
 record MutTarget { index: i64, name: string, written: string, is_ambient: bool, type: Itype@compiler/check/context }
 
-record FieldPath { root: string, fields: Vec[string] }
+record FieldPath { root: Res@qdx_hir, fields: Vec[string] }
 
 const field_target_name: string = "%mut_field"
 
@@ -8,57 +8,62 @@ const field_result_name: string = "%mut_result"
 
 fn field_path(self: &Expr@qdx_hir) -> Option[FieldPath] {
   match self.kind {
-    EField(target, field) => match target.kind {
-      EVar(root) => Some(value: FieldPath(root: root, fields: [field].to_vec())),
-      EField(..) => match target.field_path() {
+    ExprField(target, field) => match target.kind {
+      ExprPath(root, type_args) => if type_args.is_empty() { Some(value: FieldPath(root: root, fields: [field].to_vec())) } else { None() },
+      ExprField(..) => match target.field_path() {
         Some(inner) => Some(value: FieldPath(root: inner.root, fields: inner.fields.push(field))),
         None() => None()
       },
-      EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
-        | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EMatch(..)
-        | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..)
-        | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => None()
+      ExprInt(..) | ExprFloat(..) | ExprBool(_) | ExprBytes(_) | ExprChar(..) | ExprUnary(..)
+        | ExprBinary(..) | ExprIf(..) | ExprCall(..) | ExprMethodCall(..) | ExprAddrOf(_) | ExprCallValue(..) | ExprClosure(..)
+        | ExprMake(..) | ExprUpdate(..) | ExprMatch(..) | ExprBlock(_) | ExprRegion(_) | ExprList(..) | ExprTup(_)
+        | ExprTupField(..) | ExprTry(..) | ExprWith(..) | ExprAssign(..) | ExprAddrOfMut(_) | ExprCode(_) | ExprPut(_)
+        | ExprLoop(..) | ExprForLoop(..) | ExprLeave(_) => None()
     },
-    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
-      | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EMatch(..)
-      | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..)
-      | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => None()
+    ExprInt(..) | ExprFloat(..) | ExprBool(_) | ExprBytes(_) | ExprChar(..) | ExprPath(..) | ExprUnary(..)
+      | ExprBinary(..) | ExprIf(..) | ExprCall(..) | ExprMethodCall(..) | ExprAddrOf(_) | ExprCallValue(..) | ExprClosure(..)
+      | ExprMake(..) | ExprUpdate(..) | ExprMatch(..) | ExprBlock(_) | ExprRegion(_) | ExprList(..) | ExprTup(_)
+      | ExprTupField(..) | ExprTry(..) | ExprWith(..) | ExprAssign(..) | ExprAddrOfMut(_) | ExprCode(_) | ExprPut(_)
+      | ExprLoop(..) | ExprForLoop(..) | ExprLeave(_) => None()
   }
+}
+
+fn is_empty_or(self: &Vec[Expr@qdx_hir], made: fn() -> Expr@qdx_hir) -> Option[Expr@qdx_hir] { if self.is_empty() { None() } else { Some(value: made()) } }
+
+fn changed_in(self: Span@qdx_span, target: FieldPath, id: i64, args: &Vec[Expr@qdx_hir], call: fn(Vec[Expr@qdx_hir]) -> ExprKind@qdx_hir) -> Expr@qdx_hir {
+  let field_name = field_target_name ++ id.to_text();
+  let result_name = field_result_name ++ id.to_text();
+  let node: fn(ExprKind@qdx_hir) -> Expr@qdx_hir = |kind| Expr@qdx_hir(at: self, kind: box(kind));
+  let stmts = [
+    SLetMut@qdx_hir(at: self, name: field_name, annotation: None(), value: args.at(0).clone()),
+    SLet@qdx_hir(at: self, name: result_name, annotation: None(), value: node(call(args.clone().with_at(0, node(local@qdx_hir(field_name)))))),
+    SExpr@qdx_hir(value: node(ExprAssign@qdx_hir(res: target.root, path: target.fields, value: node(local@qdx_hir(field_name)))))
+  ].to_vec();
+  node(ExprBlock@qdx_hir(body: Block@qdx_hir(stmts: stmts, result: node(local@qdx_hir(result_name)))))
 }
 
 fn mut_field_block(self: Expr@qdx_hir, target: FieldPath, id: i64) -> Option[Expr@qdx_hir] {
   match self.kind {
-    ECall(name, type_args, args, dotted, lookup) =>
-      if args.is_empty() { None() } else {
-        let at = self.at;
-        let field_name = field_target_name ++ id.to_text();
-        let result_name = field_result_name ++ id.to_text();
-        let var_field = Expr@qdx_hir(at: at, kind: box(EVar@qdx_hir(name: field_name)));
-        let var_result = Expr@qdx_hir(at: at, kind: box(EVar@qdx_hir(name: result_name)));
-        let call = Expr@qdx_hir(at: at, kind: box(ECall@qdx_hir(name: name, type_args: type_args,
-          args: args.with_at(0, var_field), dotted: dotted, lookup: lookup)));
-        let assign = Expr@qdx_hir(at: at, kind: box(EAssign@qdx_hir(name: target.root, path: target.fields, value: var_field)));
-        let stmts = [
-          SLetMut@qdx_hir(at: at, name: field_name, annotation: None(), value: args.at(0)),
-          SLet@qdx_hir(at: at, name: result_name, annotation: None(), value: call),
-          SExpr@qdx_hir(value: assign)
-        ].to_vec();
-        Some(value: Expr@qdx_hir(at: at, kind: box(EBlock@qdx_hir(body: Block@qdx_hir(stmts: stmts, result: var_result)))))
-      },
-    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
-      | EBinary(..) | EIf(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..)
-      | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..)
-      | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => None()
+    ExprCall(callee, type_args, args) => args.is_empty_or(|| self.at.changed_in(target, id, &args, |given| ExprCall@qdx_hir(callee: callee, type_args: type_args, args: given))),
+    ExprMethodCall(method, addressed, type_args, args) =>
+      args.is_empty_or(|| self.at.changed_in(target, id, &args, |given| ExprMethodCall@qdx_hir(method: method, addressed: addressed, type_args: type_args, args: given))),
+    ExprInt(..) | ExprFloat(..) | ExprBool(_) | ExprBytes(_) | ExprChar(..) | ExprPath(..) | ExprUnary(..)
+      | ExprBinary(..) | ExprIf(..) | ExprCallValue(..) | ExprClosure(..) | ExprMake(..) | ExprUpdate(..) | ExprField(..)
+      | ExprMatch(..) | ExprBlock(_) | ExprRegion(_) | ExprList(..) | ExprTup(_) | ExprTupField(..) | ExprTry(..)
+      | ExprWith(..) | ExprAssign(..) | ExprAddrOfMut(_) | ExprCode(_) | ExprPut(_) | ExprLoop(..) | ExprForLoop(..)
+      | ExprLeave(_) | ExprAddrOf(_) => None()
   }
 }
 
-fn pass_name(self: &Expr@qdx_hir, receiver: bool) -> Option[string] {
+fn pass_name(self: &Expr@qdx_hir, receiver: bool) -> Option[Res@qdx_hir] {
   match self.kind {
-    EMut(name) => Some(value: name),
-    EVar(name) => if receiver { Some(value: name) } else { None() },
-    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
-      | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..)
-      | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => None()
+    ExprAddrOfMut(res) => Some(value: res),
+    ExprPath(res, type_args) => if receiver and type_args.is_empty() { Some(value: res) } else { None() },
+    ExprInt(..) | ExprFloat(..) | ExprBool(_) | ExprBytes(_) | ExprChar(..) | ExprUnary(..)
+      | ExprBinary(..) | ExprIf(..) | ExprCall(..) | ExprMethodCall(..) | ExprAddrOf(_) | ExprCallValue(..) | ExprClosure(..)
+      | ExprMake(..) | ExprUpdate(..) | ExprField(..) | ExprMatch(..) | ExprBlock(_) | ExprRegion(_) | ExprList(..)
+      | ExprTup(_) | ExprTupField(..) | ExprTry(..) | ExprWith(..) | ExprAssign(..) | ExprCode(_) | ExprPut(_) | ExprLoop(..)
+      | ExprForLoop(..) | ExprLeave(_) => None()
   }
 }
 
@@ -66,7 +71,7 @@ fn is_mut_written(self: &Expr@qdx_hir) -> bool { self.pass_name(false) != None()
 
 fn without_mut(self: Expr@qdx_hir) -> Expr@qdx_hir {
   match self.pass_name(false) {
-    Some(name) => { let mut updated = self; updated.kind = box(EVar@qdx_hir(name: name)); updated },
+    Some(res) => { let mut updated = self; updated.kind = box(ExprPath@qdx_hir(res: res, type_args: empty_vec())); updated },
     None() => self
   }
 }
@@ -96,7 +101,7 @@ fn mut_targets(self: &Context@compiler/check/context, env: &OrderedMap@std/colle
     let place = "argument " ++ (index + 1).to_text() ++ " of '" ++ shown ++ "'";
     if modes.mode_at@qdx_ty(index) == ModeMut@qdx_ty() {
       match head.pass_name(dotted and index == 0) {
-        Some(name) => { targets = targets.push(self.mut_target_of(env, &head.at, name, index)); },
+        Some(res) => { targets = targets.push(self.mut_target_of(env, &head.at, self.text_of(&res), index)); },
         None() =>
           if dotted and index == 0 {
             fail@compiler/report(&self.tables.files, &head.at, &("'" ++ shown ++ "' changes its 'self', so it is called on a 'let mut', an 'ambient mut' "
@@ -110,20 +115,22 @@ fn mut_targets(self: &Context@compiler/check/context, env: &OrderedMap@std/colle
   targets
 }
 
-fn pass_names(self: &[Expr@qdx_hir], name: &string) -> Vec[Expr@qdx_hir] {
+fn pass_names(self: &[Expr@qdx_hir], ctx: &Context@compiler/check/context, name: &string) -> Vec[Expr@qdx_hir] {
   self.filter(|a| match a.kind {
-    EVar(n) | EMut(n) => n == name,
-    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
-      | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..)
-      | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => false
+    ExprPath(res, _) | ExprAddrOfMut(res) => ctx.text_of(&res) == name,
+    ExprInt(..) | ExprFloat(..) | ExprBool(_) | ExprBytes(_) | ExprChar(..) | ExprUnary(..)
+      | ExprBinary(..) | ExprIf(..) | ExprCall(..) | ExprMethodCall(..) | ExprAddrOf(_) | ExprCallValue(..) | ExprClosure(..)
+      | ExprMake(..) | ExprUpdate(..) | ExprField(..) | ExprMatch(..) | ExprBlock(_) | ExprRegion(_) | ExprList(..)
+      | ExprTup(_) | ExprTupField(..) | ExprTry(..) | ExprWith(..) | ExprAssign(..) | ExprCode(_) | ExprPut(_) | ExprLoop(..)
+      | ExprForLoop(..) | ExprLeave(_) => false
   })
 }
 
-fn check_passed_once(self: &Vec[MutTarget], files: &SourceMap@qdx_span, shown: &string, args: &[Expr@qdx_hir]) -> i64 {
+fn check_passed_once(self: &Vec[MutTarget], ctx: &Context@compiler/check/context, shown: &string, args: &[Expr@qdx_hir]) -> i64 {
   for target in self {
-    let passed = args.pass_names(&target.name);
+    let passed = args.pass_names(ctx, &target.name);
     if passed.len() > 1 {
-      fail@compiler/report(files, &passed.at(1).at, &("'" ++ target.name.bare_name@qdx_ty() ++ "' is passed '&mut' to '"
+      fail@compiler/report(&ctx.tables.files, &passed.at(1).at, &("'" ++ target.name.bare_name@qdx_ty() ++ "' is passed '&mut' to '"
         ++ shown ++ "', so it cannot be passed again in the same call"))
     }
   }

@@ -8,6 +8,13 @@ fn with_tuple_size['a](self: Walk['a], size: i64) -> Walk['a] {
   else { let mut updated = self; updated.tuple_sizes = updated.tuple_sizes.with_entry(size, true); updated }
 }
 
+fn with_rest_of['a](self: Walk['a], res: &Res@qdx_hir, given: i64) -> Walk['a] {
+  match res {
+    ResDef(id) => { let name = self.r.defs.name_of(id).clone(); self.with_rest_size(&name, given) },
+    ResLocal(name) | ResNamed(name) => self.with_rest_size(&name, given)
+  }
+}
+
 fn with_rest_size['a](self: Walk['a], name: &string, given: i64) -> Walk['a] {
   match self.counts_before_rest.value_of(&name.bare_name@qdx_ty()) {
     None() => self,
@@ -80,13 +87,16 @@ fn uses_in_params['a](self: Walk['a], at: &Span@qdx_span, params: &[Param@qdx_ty
   params.fold(self, |w, p| w.uses_in_type(at, &p.type))
 }
 
-fn with_free_use['a](self: Walk['a], bound: &List[string], name: &string, at: &Span@qdx_span) -> Walk['a] {
-  if bound.contains(name) { self } else { self.with_use(name, at) }
+fn with_res['a](self: Walk['a], res: &Res@qdx_hir, at: &Span@qdx_span) -> Walk['a] {
+  match res {
+    ResDef(id) => { let name = self.r.defs.name_of(id).clone(); self.with_use(&name, at) },
+    ResLocal(_) | ResNamed(_) => self
+  }
 }
 
 trait Uses {
-  fn uses_in['a](&self, bound: &List[string], w: Walk['a]) -> Walk['a] {
-    $(fold_fields[Expr@qdx_hir](code { self }, code { w }, fn[F: Uses]|found, part| code { $part.uses_in(bound, $found) }))
+  fn uses_in['a](&self, w: Walk['a]) -> Walk['a] {
+    $(fold_fields[Expr@qdx_hir](code { self }, code { w }, fn[F: Uses]|found, part| code { $part.uses_in($found) }))
   }
 }
 
@@ -97,40 +107,34 @@ impl Uses for Init@qdx_hir {}
 impl[T: Uses] Uses for Vec[T] {}
 
 impl Uses for Expr@qdx_hir {
-  fn uses_in['a](self: &Expr@qdx_hir, bound: &List[string], w: Walk['a]) -> Walk['a] {
+  fn uses_in['a](self: &Expr@qdx_hir, w: Walk['a]) -> Walk['a] {
     match self.kind {
-      EVar(name) | EMut(name) => w.with_free_use(bound, &name, &self.at),
-      EFnRef(name, type_args) => w.with_free_use(bound, &name, &self.at).uses_in_types(&self.at, &type_args),
-      ECall(name, type_args, args, dotted, lookup) => args.uses_in(bound,
-        (if lookup.calls_local(dotted, &name, bound) { w } else { w.with_use(&name, &self.at) }).with_rest_size(&name, args.len())
-          .uses_in_types(&self.at, &type_args)),
-      ETuple(items) => items.uses_in(bound, w.with_tuple_size(items.len())),
-      EClosure(types, params, body, _) => {
-        let next_bound = bound.clone().bind_names@qdx_hir(&params);
-        body.uses_in(&next_bound, w.uses_of_constraints(&self.at, &types.constraints))
-      },
-      EMake(name, type_args, inits) => inits.uses_in(bound, w.with_use(&name, &self.at).uses_in_types(&self.at, &type_args)),
-      EList(items, empty, item) => items.uses_in(bound, w.with_use(&empty, &self.at).with_use(&item, &self.at)),
-      EFor(items, body, reads, empty, item) => {
-        let inside = walked_names@qdx_hir() ++ bound.clone();
-        body.uses_in(&inside, reads.uses_in(&inside, items.uses_in(bound, w.with_use(&empty, &self.at).with_use(&item, &self.at))))
-      },
-      EAssign(name, _, value) => value.uses_in(bound, w.with_free_use(bound, &name, &self.at)),
-      others => self.kind.uses_in(bound, w)
+      ExprPath(res, type_args) => w.with_res(&res, &self.at).uses_in_types(&self.at, &type_args),
+      ExprAddrOfMut(res) => w.with_res(&res, &self.at),
+      ExprCall(callee, type_args, args) => args.uses_in(w.with_res(&callee, &self.at).with_rest_of(&callee, args.len()).uses_in_types(&self.at, &type_args)),
+      ExprMethodCall(method, _, type_args, args) =>
+        args.uses_in(w.with_res(&method, &self.at).with_rest_of(&method, args.len()).uses_in_types(&self.at, &type_args)),
+      ExprTup(items) => items.uses_in(w.with_tuple_size(items.len())),
+      ExprClosure(types, _, body, _) => body.uses_in(w.uses_of_constraints(&self.at, &types.constraints)),
+      ExprMake(res, type_args, inits) => inits.uses_in(w.with_res(&res, &self.at).uses_in_types(&self.at, &type_args)),
+      ExprList(items, empty, item) => items.uses_in(w.with_res(&empty, &self.at).with_res(&item, &self.at)),
+      ExprForLoop(items, body, reads, empty, item) =>
+        body.uses_in(reads.uses_in(items.uses_in(w.with_res(&empty, &self.at).with_res(&item, &self.at)))),
+      ExprAssign(res, _, value) => value.uses_in(w.with_res(&res, &self.at)),
+      others => self.kind.uses_in(w)
     }
   }
 }
 
 impl Uses for AmbientBind@qdx_hir {
-  fn uses_in['a](self: &AmbientBind@qdx_hir, bound: &List[string], w: Walk['a]) -> Walk['a] {
-    self.value.uses_in(bound, w.with_use(&self.name, &self.at))
+  fn uses_in['a](self: &AmbientBind@qdx_hir, w: Walk['a]) -> Walk['a] {
+    self.value.uses_in(w.with_res(&self.res, &self.at))
   }
 }
 
 impl Uses for Arm@qdx_hir {
-  fn uses_in['a](self: &Arm@qdx_hir, bound: &List[string], w: Walk['a]) -> Walk['a] {
-    let next_bound = bound.clone().bind_names@qdx_hir(&self.arm_binders());
-    self.body.uses_in(&next_bound, w)
+  fn uses_in['a](self: &Arm@qdx_hir, w: Walk['a]) -> Walk['a] {
+    self.body.uses_in(w)
   }
 }
 
@@ -143,23 +147,17 @@ fn uses_in_annotation['a](self: Walk['a], at: &Span@qdx_span, annotation: &Optio
 }
 
 impl Uses for Block@qdx_hir {
-  fn uses_in['a](self: &Block@qdx_hir, bound: &List[string], w: Walk['a]) -> Walk['a] {
-    let mut names = bound.clone();
+  fn uses_in['a](self: &Block@qdx_hir, w: Walk['a]) -> Walk['a] {
     let mut found = w;
     for s in &self.stmts {
       match s {
-        SLet(at, name, annotation, value) | SLetMut(at, name, annotation, value) => {
-          found = value.uses_in(&names, found.uses_in_annotation(&at, &annotation));
-          names = Cons(head: name.clone(), tail: names);
+        SLet(at, _, annotation, value) | SLetMut(at, _, annotation, value) | SLetTuple(at, _, annotation, value) => {
+          found = value.uses_in(found.uses_in_annotation(&at, &annotation));
         },
-        SLetTuple(at, pat, annotation, value) => {
-          found = value.uses_in(&names, found.uses_in_annotation(&at, &annotation));
-          names = names.bind_names@qdx_hir(&pat.clone().let_pattern_names());
-        },
-        SExpr(value) | SBlock(value) => { found = value.uses_in(&names, found); }
+        SExpr(value) | SBlock(value) => { found = value.uses_in(found); }
       }
     }
-    self.result.uses_in(&names, found)
+    self.result.uses_in(found)
   }
 }
 
@@ -178,8 +176,7 @@ fn uses_in_funcs['a](self: Walk['a], funcs: &[Func@qdx_hir]) -> Walk['a] {
       None() => signature,
       Some(trait) => signature.with_use(&trait, &f.at)
     };
-    let bound = [].bind_names@qdx_hir(&f.params.param_names@qdx_ty());
-    f.body.uses_in(&bound, implemented.uses_of_constraints(&f.at, &f.constraints))
+    f.body.uses_in(implemented.uses_of_constraints(&f.at, &f.constraints))
   })
 }
 
@@ -206,7 +203,7 @@ fn uses_in_trait_funcs['a](self: Walk['a], funcs: &[TraitFunc@qdx_ty]) -> Walk['
 }
 
 fn uses_in_consts['a](self: Walk['a], consts: &[ConstDecl@qdx_hir]) -> Walk['a] {
-  consts.fold(self, |w, c| c.value.uses_in(&[], w.walk_from(&c.at).uses_in_annotation(&c.at, &c.type)))
+  consts.fold(self, |w, c| c.value.uses_in(w.walk_from(&c.at).uses_in_annotation(&c.at, &c.type)))
 }
 
 fn uses_in_records['a](self: Walk['a], records: &[RecordDecl@qdx_ty]) -> Walk['a] {

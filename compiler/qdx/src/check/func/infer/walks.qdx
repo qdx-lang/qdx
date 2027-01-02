@@ -2,7 +2,7 @@ const block_of_for: string = "the block of 'for'"
 
 fn expr_at(self: &[Expr@qdx_hir], index: i64) -> Expr@qdx_hir { if index < self.len() { self.at(index) } else { panic("a loop has too few parts") } }
 
-fn named(self: Expr@qdx_hir, name: string) -> Expr@qdx_hir { self.with_kind(EVar(name: name)) }
+fn named(self: Expr@qdx_hir, name: string) -> Expr@qdx_hir { self.with_kind(local@qdx_hir(name)) }
 
 fn bind(self: Expr@qdx_hir, name: string, value: Expr@qdx_hir) -> Stmt@qdx_hir {
   SLet@qdx_hir(at: self.at, name: name, annotation: None(), value: value)
@@ -13,13 +13,13 @@ fn bind_mut(self: Expr@qdx_hir, name: string, value: Expr@qdx_hir) -> Stmt@qdx_h
 }
 
 fn nothing_after(self: Expr@qdx_hir, stmts: Vec[Stmt@qdx_hir]) -> Block@qdx_hir {
-  Block@qdx_hir(stmts: stmts, result: self.with_kind(ETuple(items: empty_vec())))
+  Block@qdx_hir(stmts: stmts, result: self.with_kind(ExprTup(items: empty_vec())))
 }
 
 fn whole_loop(self: Expr@qdx_hir, before: Vec[Stmt@qdx_hir], cond: Expr@qdx_hir, body: Block@qdx_hir, next: Vec[Stmt@qdx_hir])
   -> Expr@qdx_hir {
-  let loop = self.with_kind(EWhile(cond: cond, body: body, next: self.nothing_after(next)));
-  self.with_kind(EBlock(body: self.nothing_after(before.push(SBlock@qdx_hir(value: loop)))))
+  let loop = self.with_kind(ExprLoop(cond: cond, body: body, next: self.nothing_after(next)));
+  self.with_kind(ExprBlock(body: self.nothing_after(before.push(SBlock@qdx_hir(value: loop)))))
 }
 
 fn starting_with(self: Block@qdx_hir, first: Stmt@qdx_hir) -> Block@qdx_hir {
@@ -29,8 +29,8 @@ fn starting_with(self: Block@qdx_hir, first: Stmt@qdx_hir) -> Block@qdx_hir {
 fn count_up(self: Expr@qdx_hir, before: Vec[Stmt@qdx_hir], end: Expr@qdx_hir, item: Expr@qdx_hir, body: Block@qdx_hir) -> Expr@qdx_hir {
   let place = self.named(walked_place@qdx_hir);
   let one = self.with_kind(ast_int@qdx_hir(1));
-  let next = self.with_kind(EAssign(name: walked_place@qdx_hir, path: empty_vec(), value: self.with_kind(EBinary(op: OpAdd(), left: place, right: one))));
-  self.whole_loop(before, self.with_kind(EBinary(op: OpCompare(kind: CLt()), left: place, right: end)),
+  let next = self.with_kind(ExprAssign(res: ResLocal(name: walked_place@qdx_hir), path: empty_vec(), value: self.with_kind(ExprBinary(op: OpAdd(), left: place, right: one))));
+  self.whole_loop(before, self.with_kind(ExprBinary(op: OpCompare(kind: CLt()), left: place, right: end)),
     body.starting_with(self.bind(walked_item@qdx_hir, item)), [SExpr@qdx_hir(value: next)].to_vec())
 }
 
@@ -38,7 +38,10 @@ record Held { before: Vec[Stmt@qdx_hir], name: string }
 
 fn held_as(self: &Context@compiler/check/context, env: &OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], value: Expr@qdx_hir) -> Held {
   match &[value].to_vec().names_alone@compiler/ast_lowering() {
-    [name, ..] => if env.contains(&name) and not self.is_mutable_local(&name) { Held(before: empty_vec(), name: name) } else { value.held_apart() },
+    [res, ..] => match res.local_name() {
+      Some(name) => if env.contains(&name) and not self.is_mutable_local(&name) { Held(before: empty_vec(), name: name) } else { value.held_apart() },
+      None() => value.held_apart()
+    },
     [] => value.held_apart()
   }
 }
@@ -49,13 +52,15 @@ fn held_apart(self: Expr@qdx_hir) -> Held {
 
 fn read_from(self: Expr@qdx_hir, name: string) -> Expr@qdx_hir {
   match self.kind {
-    ECall(called, types, args, dotted, lookup) => match &args {
-      [_, ..others] => self.with_kind(ECall(name: called, type_args: types, args: [self.named(name)].to_vec() ++ others.to_vec(), dotted: dotted, lookup: lookup)),
+    ExprMethodCall(method, addressed, types, args) => match &args {
+      [_, ..others] => self.with_kind(ExprMethodCall(method: method, addressed: addressed, type_args: types, args: [self.named(name)].to_vec() ++ others.to_vec())),
       [] => self
     },
-    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..)
-      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
-      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => self
+    ExprInt(..) | ExprFloat(..) | ExprBool(_) | ExprBytes(_) | ExprChar(..) | ExprPath(..) | ExprUnary(..)
+      | ExprBinary(..) | ExprIf(..) | ExprCallValue(..) | ExprClosure(..) | ExprMake(..) | ExprUpdate(..) | ExprField(..)
+      | ExprMatch(..) | ExprBlock(_) | ExprRegion(_) | ExprList(..) | ExprTup(_) | ExprTupField(..) | ExprTry(..)
+      | ExprWith(..) | ExprAssign(..) | ExprAddrOfMut(_) | ExprCode(_) | ExprPut(_) | ExprLoop(..) | ExprForLoop(..)
+      | ExprLeave(_) | ExprCall(..) | ExprAddrOf(_) => self
   }
 }
 
@@ -69,12 +74,12 @@ fn walk_vec(self: Expr@qdx_hir, items: Held, body: Block@qdx_hir, reads: &[Expr@
 }
 
 fn walk_apart(self: Expr@qdx_hir, items: Expr@qdx_hir, empty: Pattern@qdx_hir, filled: Pattern@qdx_hir, body: Block@qdx_hir) -> Expr@qdx_hir {
-  let left = self.with_kind(EAssign(name: walked_place@qdx_hir, path: empty_vec(), value: self.named(walked_items@qdx_hir)));
-  let leave = self.with_kind(EBlock(body: self.nothing_after([SExpr@qdx_hir(value: self.with_kind(ELeave(again: false)))].to_vec())));
-  let choose = self.with_kind(EMatch(scrutinee: self.named(walked_place@qdx_hir), arms: [
+  let left = self.with_kind(ExprAssign(res: ResLocal(name: walked_place@qdx_hir), path: empty_vec(), value: self.named(walked_items@qdx_hir)));
+  let leave = self.with_kind(ExprBlock(body: self.nothing_after([SExpr@qdx_hir(value: self.with_kind(ExprLeave(again: false)))].to_vec())));
+  let choose = self.with_kind(ExprMatch(scrutinee: self.named(walked_place@qdx_hir), arms: [
     Arm@qdx_hir(at: self.at, patterns: [empty].to_vec(), body: leave),
-    Arm@qdx_hir(at: self.at, patterns: [filled].to_vec(), body: self.with_kind(EBlock(body: body.starting_with(SExpr@qdx_hir(value: left)))))].to_vec()));
-  self.whole_loop([self.bind_mut(walked_place@qdx_hir, items)].to_vec(), self.with_kind(EBool(value: true)), self.nothing_after([SBlock@qdx_hir(value: choose)].to_vec()), empty_vec())
+    Arm@qdx_hir(at: self.at, patterns: [filled].to_vec(), body: self.with_kind(ExprBlock(body: body.starting_with(SExpr@qdx_hir(value: left)))))].to_vec()));
+  self.whole_loop([self.bind_mut(walked_place@qdx_hir, items)].to_vec(), self.with_kind(ExprBool(value: true)), self.nothing_after([SBlock@qdx_hir(value: choose)].to_vec()), empty_vec())
 }
 
 fn walk_list(self: Expr@qdx_hir, items: Expr@qdx_hir, body: Block@qdx_hir) -> Expr@qdx_hir {
@@ -89,15 +94,15 @@ fn walk_slice(self: Expr@qdx_hir, items: Expr@qdx_hir, body: Block@qdx_hir) -> E
 }
 
 fn walk_iter(self: Expr@qdx_hir, items: Expr@qdx_hir, body: Block@qdx_hir) -> Expr@qdx_hir {
-  let next_call = self.with_kind(ECall(name: "next@std/iter", type_args: empty_vec(),
-    args: [self.named(walked_place@qdx_hir)].to_vec(), dotted: true, lookup: ByAddress()));
-  let leave = self.with_kind(EBlock(body: self.nothing_after([SExpr@qdx_hir(value: self.with_kind(ELeave(again: false)))].to_vec())));
+  let next_call = self.with_kind(ExprMethodCall(method: ResNamed(name: "next@std/iter"), addressed: true, type_args: empty_vec(),
+    args: [self.named(walked_place@qdx_hir)].to_vec()));
+  let leave = self.with_kind(ExprBlock(body: self.nothing_after([SExpr@qdx_hir(value: self.with_kind(ExprLeave(again: false)))].to_vec())));
   let empty = flat_pattern@qdx_hir(self.at, "None", &empty_vec(), false);
   let filled = flat_pattern@qdx_hir(self.at, "Some", &[walked_item@qdx_hir].to_vec(), false);
-  let choose = self.with_kind(EMatch(scrutinee: next_call, arms: [
+  let choose = self.with_kind(ExprMatch(scrutinee: next_call, arms: [
     Arm@qdx_hir(at: self.at, patterns: [empty].to_vec(), body: leave),
-    Arm@qdx_hir(at: self.at, patterns: [filled].to_vec(), body: self.with_kind(EBlock(body: body)))].to_vec()));
-  self.whole_loop([self.bind_mut(walked_place@qdx_hir, items)].to_vec(), self.with_kind(EBool(value: true)),
+    Arm@qdx_hir(at: self.at, patterns: [filled].to_vec(), body: self.with_kind(ExprBlock(body: body)))].to_vec()));
+  self.whole_loop([self.bind_mut(walked_place@qdx_hir, items)].to_vec(), self.with_kind(ExprBool(value: true)),
     self.nothing_after([SBlock@qdx_hir(value: choose)].to_vec()), empty_vec())
 }
 
@@ -107,10 +112,12 @@ fn result_label(self: &Arm@qdx_hir) -> string { if self.walks_a_list() { block_o
 
 fn result_place(self: &Arm@qdx_hir) -> Span@qdx_span {
   match self.body.kind {
-    EBlock(body) => if self.walks_a_list() { body.result.at } else { self.body.at },
-    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..) | ECall(..)
-      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
-      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => self.body.at
+    ExprBlock(body) => if self.walks_a_list() { body.result.at } else { self.body.at },
+    ExprInt(..) | ExprFloat(..) | ExprBool(_) | ExprBytes(_) | ExprChar(..) | ExprPath(..) | ExprUnary(..)
+      | ExprBinary(..) | ExprIf(..) | ExprCall(..) | ExprMethodCall(..) | ExprAddrOf(_) | ExprCallValue(..) | ExprClosure(..)
+      | ExprMake(..) | ExprUpdate(..) | ExprField(..) | ExprMatch(..) | ExprRegion(_) | ExprList(..) | ExprTup(_)
+      | ExprTupField(..) | ExprTry(..) | ExprWith(..) | ExprAssign(..) | ExprAddrOfMut(_) | ExprCode(_) | ExprPut(_)
+      | ExprLoop(..) | ExprForLoop(..) | ExprLeave(_) => self.body.at
   }
 }
 

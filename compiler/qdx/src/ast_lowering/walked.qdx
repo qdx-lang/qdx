@@ -1,6 +1,6 @@
 trait RefusesChanges {
-  fn refuse_changes(&self, files: &SourceMap@qdx_span, walked: &Vec[string]) -> () {
-    $(fold_fields[Expr@qdx_hir](code { self }, code { () }, fn[F: RefusesChanges]|before, part| code { { $before; $part.refuse_changes(files, walked) } }))
+  fn refuse_changes(&self, files: &SourceMap@qdx_span, defs: &Definitions@qdx_hir, walked: &Vec[Res@qdx_hir]) -> () {
+    $(fold_fields[Expr@qdx_hir](code { self }, code { () }, fn[F: RefusesChanges]|before, part| code { { $before; $part.refuse_changes(files, defs, walked) } }))
   }
 }
 
@@ -12,65 +12,69 @@ impl RefusesChanges for AmbientBind@qdx_hir {}
 
 impl[T: RefusesChanges] RefusesChanges for Vec[T] {}
 
-fn without_names(self: &Vec[string], names: &[string]) -> Vec[string] { self.filter(|name| not names.contains(&name)) }
+fn without_names(self: &Vec[Res@qdx_hir], names: &[string]) -> Vec[Res@qdx_hir] {
+  self.filter(|res| match res.local_name() { Some(name) => not names.contains(&name), None() => true })
+}
 
 impl RefusesChanges for Arm@qdx_hir {
-  fn refuse_changes(self: &Arm@qdx_hir, files: &SourceMap@qdx_span, walked: &Vec[string]) -> () { self.body.refuse_changes(files, &walked.without_names(&self.arm_binders())) }
+  fn refuse_changes(self: &Arm@qdx_hir, files: &SourceMap@qdx_span, defs: &Definitions@qdx_hir, walked: &Vec[Res@qdx_hir]) -> () { self.body.refuse_changes(files, defs, &walked.without_names(&self.arm_binders())) }
 }
 
 impl RefusesChanges for Block@qdx_hir {
-  fn refuse_changes(self: &Block@qdx_hir, files: &SourceMap@qdx_span, walked: &Vec[string]) -> () {
+  fn refuse_changes(self: &Block@qdx_hir, files: &SourceMap@qdx_span, defs: &Definitions@qdx_hir, walked: &Vec[Res@qdx_hir]) -> () {
     let mut names = walked.clone();
     for s in &self.stmts {
       match s {
         SLet(_, name, _, value) | SLetMut(_, name, _, value) => {
-          value.refuse_changes(files, &names);
+          value.refuse_changes(files, defs, &names);
           names = names.without_names(&[name.clone()].to_vec());
         },
         SLetTuple(_, pat, _, value) => {
-          value.refuse_changes(files, &names);
-          names = names.without_names(&pat.pattern_names());
+          value.refuse_changes(files, defs, &names);
+          names = names.without_names(&pat.let_pattern_names());
         },
-        SExpr(value) | SBlock(value) => { value.refuse_changes(files, &names); }
+        SExpr(value) | SBlock(value) => { value.refuse_changes(files, defs, &names); }
       }
     }
-    self.result.refuse_changes(files, &names)
+    self.result.refuse_changes(files, defs, &names)
   }
 }
 
-pub fn names_alone(self: &[Expr@qdx_hir]) -> Vec[string] {
+pub fn names_alone(self: &[Expr@qdx_hir]) -> Vec[Res@qdx_hir] {
   self.fold(empty_vec(), |names, e| match e.kind {
-    EVar(name) => names.push(name.clone()),
-    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..) | ECall(..)
-      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..) | ETuple(_) | ETupleIndex(..)
-      | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => names
+    ExprPath(res, type_args) => if type_args.is_empty() { names.push(res.clone()) } else { names },
+    ExprInt(..) | ExprFloat(..) | ExprBool(_) | ExprBytes(_) | ExprChar(..) | ExprUnary(..) | ExprBinary(..) | ExprAddrOf(_) | ExprAddrOfMut(_)
+      | ExprIf(..) | ExprCall(..) | ExprMethodCall(..) | ExprCallValue(..) | ExprClosure(..) | ExprMake(..) | ExprUpdate(..) | ExprField(..)
+      | ExprTupField(..) | ExprMatch(..) | ExprBlock(_) | ExprRegion(_) | ExprList(..) | ExprTup(_) | ExprTry(..) | ExprWith(..) | ExprAssign(..)
+      | ExprCode(_) | ExprPut(_) | ExprLoop(..) | ExprForLoop(..) | ExprLeave(_) => names
   })
 }
 test names_alone_takes_only_plain_names {
   let at = no_span@qdx_span();
-  [Expr@qdx_hir(at: at, kind: box(EVar(name: "items"))), Expr@qdx_hir(at: at, kind: box(EBool(value: true)))].to_vec().names_alone() == ["items"].to_vec()
+  [Expr@qdx_hir(at: at, kind: box(local@qdx_hir("items"))), Expr@qdx_hir(at: at, kind: box(ExprBool(value: true)))].to_vec().names_alone()
+    == [ResLocal@qdx_hir(name: "items")].to_vec()
 }
 
-fn refuse_change(self: &Span@qdx_span, files: &SourceMap@qdx_span, name: &string, walked: &Vec[string]) -> () {
-  if walked.contains(&name) { fail@compiler/report(files, self, &("'" ++ name ++ "' cannot change while a loop goes through it")) }
+fn refuse_change(self: &Span@qdx_span, files: &SourceMap@qdx_span, defs: &Definitions@qdx_hir, res: &Res@qdx_hir, walked: &Vec[Res@qdx_hir]) -> () {
+  if walked.contains(&res) { fail@compiler/report(files, self, &("'" ++ defs.text_of(res) ++ "' cannot change while a loop goes through it")) }
 }
 
 impl RefusesChanges for Expr@qdx_hir {
-  fn refuse_changes(self: &Expr@qdx_hir, files: &SourceMap@qdx_span, walked: &Vec[string]) -> () {
+  fn refuse_changes(self: &Expr@qdx_hir, files: &SourceMap@qdx_span, defs: &Definitions@qdx_hir, walked: &Vec[Res@qdx_hir]) -> () {
     match self.kind {
-      EAssign(name, _, value) => { self.at.refuse_change(files, &name, walked); value.refuse_changes(files, walked) },
-      EMut(name) => self.at.refuse_change(files, &name, walked),
-      EClosure(_, params, body, _) => body.refuse_changes(files, &walked.without_names(&params)),
-      EFor(items, body, _, _, _) => {
-        items.refuse_changes(files, walked);
+      ExprAssign(res, _, value) => { self.at.refuse_change(files, defs, &res, walked); value.refuse_changes(files, defs, walked) },
+      ExprAddrOfMut(res) => self.at.refuse_change(files, defs, &res, walked),
+      ExprClosure(_, params, body, _) => body.refuse_changes(files, defs, &walked.without_names(&params)),
+      ExprForLoop(items, body, _, _, _) => {
+        items.refuse_changes(files, defs, walked);
         if items.len() == 1 {
           let next = items.names_alone() ++ walked.clone();
-          body.refuse_changes(files, &next)
+          body.refuse_changes(files, defs, &next)
         } else {
-          body.refuse_changes(files, walked)
+          body.refuse_changes(files, defs, walked)
         }
       },
-      others => self.kind.refuse_changes(files, walked)
+      others => self.kind.refuse_changes(files, defs, walked)
     }
   }
 }

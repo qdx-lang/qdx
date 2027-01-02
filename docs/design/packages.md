@@ -38,7 +38,7 @@ The new way is built beside the old one. The tests and the fuzzer compare what t
 
 1. The features in `qdx_x86` and the level in `qdx_target`, then `qdx_object`. Nothing below changes their shape.
 2. `mir.md`, and `lir.md` brought up to it. Both decide what the packages beside them look like.
-3. `qdx_ast` with the parser, `qdx_ty`, and `qdx_hir` with `resolve`. Then the checked tree with the builtins and the hashes.
+3. `qdx_ast` with the parser, `qdx_ty`, and `qdx_hir` with `resolve`, which are built. Then the checked tree with the builtins and the hashes.
 4. `qdx_mir`, and the check of moves and borrows on it.
 5. `qdx_lir`, made from it.
 6. `qdx_codegen` and `qdx_runtime`, made for `qdx_lir`. Picking the form of an instruction and the order of code, which are in `compiler/qdx/src/x86` today, are written again there.
@@ -303,7 +303,12 @@ tokens -> parse -> qdx_ast -> resolve -> qdx_hir -> check -> checked tree
 - **Nothing written is lost.** Lifetimes are in it, which the parser takes out of a type today. A type can have a number in it, which fixed arrays need (`arrays.md`).
 - **The parser writes nothing out.** Names such as `%items`, which it makes for a `for` today, belong to the next step.
 - **A name is a record** with its text and its place, and not plain text, which leaves room for `macro` (Where macros run).
-- **`resolve` makes the second tree,** as `rustc_ast_lowering` does. `while` and `for` become one kind of loop there, and a derive becomes an `impl`.
+- **`resolve` makes the second tree,** as `rustc_ast_lowering` does. A derive becomes an `impl` there. What a `for` goes through is known only to the checker, so it turns one into a plain loop.
 - **`qdx_hir` has the types of `qdx_ty`** where a type is written, since a name is looked up by then.
 
-`qdx_ast` is first. Until `qdx_hir` is there, `resolve` turns it into the tree of today, so the checker does not change in the same step.
+All three are built, on 2 January 2027. These parts are left.
+
+- **A type holds the name of its declaration as text,** and not its number as in `rustc`. The checker, `ir` and `codegen` name the copies of a function by such texts, as in `show[Point]@std/fmt`. Measured that day on the compiler building itself, making those texts is 4% of the time and comparing types 1%, while `ir` is 49%. So the numbers come with the checked tree and `qdx_mir`, which name a copy by its function and its types.
+- **A local name is text too.** It gets a number with `qdx_mir`.
+- **A file is still read once for each OS.** `qdx_ast` has every branch now, so reading it once (`I1` of `incremental.md`) needs only the loader to keep it.
+- **The parser and the lowering are folders of the compiler.** They become `qdx_parse` and `qdx_ast_lowering` when errors have a package of their own, since both use `compiler/report`.
