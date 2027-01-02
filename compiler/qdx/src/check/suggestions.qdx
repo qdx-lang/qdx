@@ -1,0 +1,80 @@
+fn suggest(self: Map[string, string], files: &SourceMap@qdx_span, identity: &string, public: bool, at: &Span@qdx_span)
+  -> Map[string, string] {
+  let module = files.module_at(&at);
+  if not public or not identity.has_address@qdx_ty() or module.is_language_module@compiler/prelude()
+    or module.is_privileged_address@qdx_ty() {
+    self
+  } else {
+    let bare = identity.bare_name@qdx_ty();
+    match self.value_of(&bare) {
+      None() => {
+        let entry = bare.clone() ++ address_mark@qdx_ty ++ module;
+        self.with_entry(bare, entry)
+      },
+      Some(_) => self.with_entry(bare, "")
+    }
+  }
+}
+
+fn func_suggestions(self: &Program@qdx_hir, files: &SourceMap@qdx_span, funcs: &[Func@qdx_hir], suggestions: Map[string, string])
+  -> Map[string, string] {
+  funcs.fold(suggestions, |suggestions, f| suggestions.suggest(files, &f.name, self.is_public(&f.name), &f.at))
+}
+
+fn const_suggestions(self: &Program@qdx_hir, files: &SourceMap@qdx_span, consts: &[ConstDecl@qdx_hir], suggestions: Map[string, string])
+  -> Map[string, string] {
+  consts.fold(suggestions, |suggestions, c| suggestions.suggest(files, &c.name, self.is_public(&c.name), &c.at))
+}
+
+fn ambient_suggestions(self: &Program@qdx_hir, files: &SourceMap@qdx_span, ambients: &[AmbientDecl@qdx_ty], suggestions: Map[string, string])
+  -> Map[string, string] {
+  ambients.fold(suggestions, |suggestions, a| suggestions.suggest(files, &a.name, self.is_public(&a.name), &a.at))
+}
+
+fn record_suggestions(self: &Program@qdx_hir, files: &SourceMap@qdx_span, records: &[RecordDecl@qdx_ty],
+  suggestions: Map[string, string]) -> Map[string, string] {
+  records.fold(suggestions, |suggestions, r| suggestions.suggest(files, &r.name, self.is_public(&r.name), &r.at))
+}
+
+fn case_suggestions(self: &[CaseDecl@qdx_ty], files: &SourceMap@qdx_span, public: bool, suggestions: Map[string, string])
+  -> Map[string, string] {
+  self.fold(suggestions, |suggestions, c| suggestions.suggest(files, &c.name, public, &c.at))
+}
+
+fn union_suggestions(self: &Program@qdx_hir, files: &SourceMap@qdx_span, unions: &[UnionDecl@qdx_ty], suggestions: Map[string, string])
+  -> Map[string, string] {
+  unions.fold(suggestions, |suggestions, u| u.cases.case_suggestions(files, self.is_public(&u.name), suggestions))
+}
+
+fn trait_suggestions(self: &Program@qdx_hir, files: &SourceMap@qdx_span, traits: &[TraitDecl@qdx_ty],
+  suggestions: Map[string, string]) -> Map[string, string] {
+  traits.fold(suggestions, |suggestions, t| suggestions.trait_func_suggestions(files, &t.funcs, self.is_public(&t.name)))
+}
+
+fn trait_func_suggestions(self: Map[string, string], files: &SourceMap@qdx_span, funcs: &[TraitFunc@qdx_ty], public: bool)
+  -> Map[string, string] {
+  match funcs {
+    [] => self,
+    [head, ..tail] => self.suggest(files, &head.name, public, &head.at).trait_func_suggestions(files, tail, public)
+  }
+}
+
+fn program_suggestions(self: &Program@qdx_hir) -> Map[string, string] {
+  self.trait_suggestions(&self.files, &self.traits, self.union_suggestions(&self.files, &self.unions,
+    self.record_suggestions(&self.files, &self.records, self.ambient_suggestions(&self.files, &self.ambients, self.const_suggestions(&self.files, &self.consts,
+    self.func_suggestions(&self.files, &self.funcs, empty_map()))))))
+}
+
+test program_suggestions_indexes_unique_public_items {
+  let a = "pub const k: i64 = 1\npub record Pt { x: i64 }\npub union Opt { Yes(), No() }\npub trait Tr { fn show(self: self) -> bytes }\npub fn helper() -> i64 { 1 }\npub fn dup() -> i64 { 1 }\nfn secret() -> i64 { 0 }\n";
+  let b = "pub fn dup() -> i64 { 2 }\n";
+  let combined = lower_texts@compiler/ast_lowering(&["mod_a/a.qdx", "mod_b/b.qdx"].to_vec(), &[a, b].to_vec(), "app");
+  let sug = combined.program.program_suggestions();
+  sug.value_of("k") == Some(value: &"k@mod_a")
+    and sug.value_of("Pt") == Some(value: &"Pt@mod_a")
+    and sug.value_of("Yes") == Some(value: &"Yes@mod_a")
+    and sug.value_of("show") == Some(value: &"show@mod_a")
+    and sug.value_of("helper") == Some(value: &"helper@mod_a")
+    and sug.value_of("dup") == Some(value: &"")
+    and sug.value_of("secret") == None()
+}

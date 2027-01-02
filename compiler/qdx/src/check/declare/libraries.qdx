@@ -14,3 +14,48 @@ pub fn declare_library_funcs(self: Map[string, Symbol@compiler/check/context], f
     }
   })
 }
+
+fn crosses_to_a_library(self: &Ty@qdx_ty) -> bool {
+  match self {
+    TInt(_) | TPointer() | TTraits(_) => true,
+    TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TRecord(..) | TUnion(..) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+fn check_library_types(files: &SourceMap@qdx_span, at: &Span@qdx_span, function: &string, library: &string, params: &[Param@qdx_ty],
+  ret: &Ty@qdx_ty) -> i64 {
+  let calls = "'" ++ function ++ "' calls into " ++ library;
+  params.fold(0, |done, p|
+    if p.type.crosses_to_a_library() { done }
+    else { fail@compiler/report(files, at, &(calls ++ ", so its parameter '" ++ p.name ++ "' must be an integer or a pointer")) });
+  if ret.crosses_to_a_library() or ret == TTuple@qdx_ty(items: empty_vec()) { 0 }
+  else { fail@compiler/report(files, at, &(calls ++ ", so it must return an integer, a pointer or nothing")) }
+}
+test check_library_types_refuses_a_parameter_a_library_cannot_take
+  stops "'NtClose' calls into ntdll.dll, so its parameter 'handle' must be an integer or a pointer" {
+  check_library_types(&one_file@qdx_span("a.qdx"), &test_at(), "NtClose", "ntdll.dll", &[plain_param@qdx_ty("handle", TBytes@qdx_ty())].to_vec(),
+    &TTuple@qdx_ty(items: empty_vec()))
+}
+test check_library_types_refuses_a_result_a_library_cannot_give
+  stops "'NtClose' calls into ntdll.dll, so it must return an integer, a pointer or nothing" {
+  check_library_types(&one_file@qdx_span("a.qdx"), &test_at(), "NtClose", "ntdll.dll", &[plain_param@qdx_ty("handle", TPointer@qdx_ty())].to_vec(),
+    &TBool@qdx_ty())
+}
+
+fn test_at() -> Span@qdx_span { span_of@qdx_span(1, 1) }
+
+pub fn check_library_funcs(files: &SourceMap@qdx_span, funcs: &[Func@qdx_hir], library_funcs: &[LibraryFunc@qdx_ty]) -> () {
+  let mut declared: Map[i64, i64] = empty_map();
+  for i in 0..library_funcs.len() { declared = declared.with_entry(library_funcs.at(i).at.start(), i); }
+  for f in funcs {
+    match declared.value_of(&f.at.start()) {
+      Some(i) => { let from = &library_funcs.at(i); check_library_types(files, &f.at, &from.name, &from.library, &f.params, &f.ret); },
+      None() => ()
+    };
+  }
+}
+test check_library_funcs_looks_at_each_declared_function stops "'NtClose' calls into ntdll.dll, so it must return an integer, a pointer or nothing" {
+  let program = lower_texts@compiler/ast_lowering(&["a.qdx"].to_vec(), &["extern \"ntdll.dll\" { fn NtClose(handle: i64) -> bool using (io) }\nfn main() -> i64 { 0 }\n"].to_vec(), ".").program;
+  check_library_funcs(&program.files, &program.funcs, &program.library_funcs)
+}

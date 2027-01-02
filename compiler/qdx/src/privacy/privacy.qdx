@@ -1,0 +1,142 @@
+record Privacy['a] { program: &'a Program@qdx_hir, private_types: Map[string, string] }
+
+fn private_types_of(program: &Program@qdx_hir) -> Map[string, string] {
+  let mut found: Map[string, string] = empty_map();
+  for r in &program.records { if not program.is_public(&r.name) { found = found.with_entry(r.name.clone(), program.files.module_at(&r.at).clone()); }; }
+  for u in &program.unions { if not program.is_public(&u.name) { found = found.with_entry(u.name.clone(), program.files.module_at(&u.at).clone()); }; }
+  found
+}
+
+fn use_private_type(self: &Privacy, owner_module: &string, t: &Ty@qdx_ty) -> string {
+  match t {
+    TRecord(name, args) | TUnion(name, args) => self.find_private(owner_module, &name, &args),
+    TFn(params, ret, _) | TPolyFn(_, _, params, ret, _) => {
+      let in_ret = self.use_private_type(owner_module, &ret.inside);
+      if in_ret.len() > 0 { in_ret } else { self.private_in_types(owner_module, &params) }
+    },
+    TVec(elem) => self.use_private_type(owner_module, &elem.inside),
+    TTuple(items) => self.private_in_types(owner_module, &items),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TSimd(_) => ""
+  }
+}
+
+fn find_private(self: &Privacy, owner_module: &string, name: &string, args: &[Ty@qdx_ty]) -> string {
+  if self.private_types.value_of(name) == Some(value: owner_module) { name.clone() } else { self.private_in_types(owner_module, args) }
+}
+
+fn private_in_types(self: &Privacy, owner_module: &string, types: &[Ty@qdx_ty]) -> string {
+  match types {
+    [] => "",
+    [head, ..tail] => {
+      let here = self.use_private_type(owner_module, &head);
+      if here.len() > 0 { here } else { self.private_in_types(owner_module, tail) }
+    }
+  }
+}
+
+fn private_in_params(self: &Privacy, owner_module: &string, params: &[Param@qdx_ty]) -> string {
+  match params {
+    [] => "",
+    [head, ..tail] => {
+      let here = self.use_private_type(owner_module, &head.type);
+      if here.len() > 0 { here } else { self.private_in_params(owner_module, tail) }
+    }
+  }
+}
+
+fn report_private_type(files: &SourceMap@qdx_span, at: &Span@qdx_span, owner: &string, used: &string) -> i64 {
+  if used.len() == 0 { 0 }
+  else {
+    fail@compiler/report(files, at, &("'" ++ owner.bare_name@qdx_ty() ++ "' is pub, but uses the private type '"
+      ++ used.bare_name@qdx_ty() ++ "'"))
+  }
+}
+
+fn check_public_funcs(self: &Privacy, funcs: &[Func@qdx_hir]) -> i64 {
+  for f in funcs {
+    if self.program.is_public(&f.name) {
+      let mod = self.program.files.module_at(&f.at);
+      let in_ret = self.use_private_type(&mod, &f.ret);
+      let used = if in_ret.len() > 0 { in_ret } else { self.private_in_params(&mod, &f.params) };
+      report_private_type(&self.program.files, &f.at, &f.name, &used);
+    }
+  }
+  0
+}
+
+fn check_public_records(self: &Privacy, records: &[RecordDecl@qdx_ty]) -> i64 {
+  for r in records {
+    if self.program.is_public(&r.name) and not r.hidden.opaque {
+      let mod = self.program.files.module_at(&r.at);
+      let used = self.private_in_params(&mod, &r.fields);
+      report_private_type(&self.program.files, &r.at, &r.name, &used);
+    }
+  }
+  0
+}
+
+fn check_public_unions(self: &Privacy, unions: &[UnionDecl@qdx_ty]) -> i64 {
+  for u in unions {
+    if self.program.is_public(&u.name) and not u.hidden.opaque {
+      let mod = self.program.files.module_at(&u.at);
+      for c in &u.cases {
+        let used = self.private_in_params(&mod, &c.fields);
+        report_private_type(&self.program.files, &u.at, &u.name, &used);
+      }
+    }
+  }
+  0
+}
+
+fn check_public_ambients(self: &Privacy, ambients: &[AmbientDecl@qdx_ty]) -> i64 {
+  for a in ambients {
+    if self.program.is_public(&a.name) {
+      let mod = self.program.files.module_at(&a.at);
+      let used = self.use_private_type(&mod, &a.type);
+      report_private_type(&self.program.files, &a.at, &a.name, &used);
+    }
+  }
+  0
+}
+
+fn check_public_consts(self: &Privacy, consts: &[ConstDecl@qdx_hir]) -> i64 {
+  for c in consts {
+    match &c.type {
+      Some(written) => if self.program.is_public(&c.name) {
+        let mod = self.program.files.module_at(&c.at);
+        let used = self.use_private_type(&mod, &written);
+        report_private_type(&self.program.files, &c.at, &c.name, &used)
+      } else { 0 },
+      None() => 0
+    };
+  }
+  0
+}
+
+fn check_public_traits(self: &Privacy, traits: &[TraitDecl@qdx_ty]) -> i64 {
+  for t in traits {
+    if self.program.is_public(&t.name) {
+      let mod = self.program.files.module_at(&t.at);
+      for f in &t.funcs {
+        let in_ret = self.use_private_type(&mod, &f.ret);
+        let used = if in_ret.len() > 0 { in_ret } else { self.private_in_params(&mod, &f.params) };
+        report_private_type(&self.program.files, &t.at, &t.name, &used);
+      }
+    }
+  }
+  0
+}
+
+pub fn check_privacy(self: &Program@qdx_hir) -> () {
+  let privacy = Privacy(program: self, private_types: private_types_of(self));
+  privacy.check_public_funcs(&self.funcs);
+  privacy.check_public_records(&self.records);
+  privacy.check_public_unions(&self.unions);
+  privacy.check_public_ambients(&self.ambients);
+  privacy.check_public_consts(&self.consts);
+  privacy.check_public_traits(&self.traits);
+}
+test check_privacy_refuses_a_private_type_in_a_public_function stops "'opened' is pub, but uses the private type 'Secret'" {
+  let program = lower_texts@compiler/ast_lowering(&["a.qdx"].to_vec(), &["record Secret { x: i64 }\npub fn opened(s: Secret) -> i64 { s.x }\nfn main() -> i64 { 0 }\n"].to_vec(), ".").program;
+  program.check_privacy()
+}

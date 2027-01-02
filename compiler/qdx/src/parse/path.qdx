@@ -1,0 +1,52 @@
+fn expect_path(self: &[Token@qdx_ast], files: &SourceMap@qdx_span) -> Parsed[Path@qdx_ast] {
+  let ident = self.expect_ident(files);
+  let next = &ident.rest.first();
+  let address = match next.kind {
+    TkAddress(path) => Some(value: Ident@qdx_span(name: path, span: next.span)),
+    TkPunct(_) | TkLiteral(_) | TkIdent(_) | TkKeyword(_) | TkLifetime(_) | TkEof() => None()
+  };
+  let rest = if address == None() { ident.rest } else { ident.rest.after() };
+  Parsed(value: Path@qdx_ast(span: ident.value.span, ident: ident.value, address: address, args: None()), rest: rest)
+}
+test expect_path_keeps_the_place_of_the_name_and_of_the_address {
+  let given = sample("Show@std/fmt + 1");
+  let got = (&given.tokens).expect_path(&given.files);
+  got.value.full_name(&given.files.names) == "Show@std/fmt" and got.value.span.start() == 1 and got.value.address.map(|a| a.span.start()) == Some(value: 5)
+    and got.rest.next_is(TkPlus())
+}
+
+fn parse_type_path(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Path@qdx_ast] { self.parse_path_args(tokens.expect_path(self.files)) }
+
+fn parse_path_args(self: &Parser, path: Parsed[Path@qdx_ast]) -> Parsed[Path@qdx_ast] {
+  let args = self.parse_type_args(path.rest);
+  Parsed(value: { let mut updated = path.value; updated.args = args.value; updated }, rest: args.rest)
+}
+
+fn paths_loop(self: &[Token@qdx_ast], files: &SourceMap@qdx_span, before: Vec[Path@qdx_ast]) -> Parsed[Vec[Path@qdx_ast]] {
+  if self.next_is(TkCloseParen()) { Parsed(value: before, rest: self.after()) }
+  else {
+    let path = self.expect_path(files);
+    let done = before.push(path.value);
+    if path.rest.next_is(TkComma()) { path.rest.after().paths_loop(files, done) }
+    else { Parsed(value: done, rest: path.rest.expect_punct(files, TkCloseParen())) }
+  }
+}
+
+fn parse_path_expr(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = tokens.first().span;
+  let path = self.parse_path_args(tokens.expect_path(self.files));
+  let rest = path.rest;
+  let is_plain = path.value.args == None();
+  if not rest.next_is(TkOpenParen()) {
+    let used = expr_at(at, ExprPath@qdx_ast(path: path.value), rest);
+    if is_plain and rest.next_is(TkEq()) { self.parse_assigned(at, used) } else { used }
+  }
+  else if rest.after().starts_named_value() {
+    let fields = self.field_inits_loop(rest.after(), empty_vec());
+    expr_at(at, ExprStruct@qdx_ast(path: path.value, fields: fields.value), fields.rest)
+  }
+  else {
+    let args = self.parse_args(rest.after());
+    expr_at(at, ExprCall@qdx_ast(callee: Expr@qdx_ast(span: at, kind: box(ExprPath@qdx_ast(path: path.value))), args: args.value), args.rest)
+  }
+}

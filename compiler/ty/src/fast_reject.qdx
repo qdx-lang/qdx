@@ -1,0 +1,149 @@
+pub fn without_type_args(self: Ty) -> Ty {
+  match self {
+    TRecord(name, _) => TRecord(name: name, args: empty_vec()),
+    TUnion(name, _) => TUnion(name: name, args: empty_vec()),
+    TVec(_) => TVec(elem: box(TNever())),
+    TTuple(items) => TTuple(items: items.map(|_| TNever())),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TSimd(_) => self
+  }
+}
+test without_type_args_keeps_only_the_size_of_a_tuple {
+  TTuple(items: [t_i64(), TBool()].to_vec()).without_type_args() == TTuple(items: [TBytes(), TChar()].to_vec()).without_type_args()
+    and TTuple(items: [t_i64()].to_vec()).without_type_args() != TTuple(items: empty_vec()).without_type_args()
+}
+
+pub fn impl_label(self: &string, t: Ty) -> string {
+  match t {
+    TVec(_) => self ++ "[Vec]",
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TSimd(_) | TTuple(_) => self.instance_label(&[t.without_type_args()].to_vec())
+  }
+}
+test impl_label_names_any_vec_by_vec {
+  "len".impl_label(TVec(elem: box(t_i64()))) == "len[Vec]"
+}
+test impl_label_drops_the_type_arguments {
+  "show".impl_label(TRecord(name: "box", args: [TParam(name: "T")].to_vec())) == "show[box]"
+}
+
+pub fn with_inputs(self: string, inputs: &Vec[Ty]) -> string {
+  if inputs.is_empty() { self } else { self.instance_label(&inputs.map(|t| t.clone().without_type_args())) }
+}
+test with_inputs_keys_an_impl_by_the_shape_of_each_input {
+  "add[point]".with_inputs(&empty_vec()) == "add[point]"
+    and "add[point]".with_inputs(&[TRecord(name: "box", args: [t_i64()].to_vec())].to_vec()) == "add[point][box]"
+}
+
+pub fn has_concrete_args(self: &Ty) -> bool {
+  match self {
+    TRecord(_, args) | TUnion(_, args) | TTuple(args) => not args.is_empty() and not args.any_mentions_param(),
+    TVec(elem) => not elem.mentions_param(),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TSimd(_) => false
+  }
+}
+
+pub fn same_family_shape(a: &Ty, b: &Ty) -> bool {
+  match a {
+    TRecord(name, args) => match b {
+      TRecord(other_name, other_args) =>
+        if name != other_name { false } else {
+          let borrowed = name.starts_with(&borrow_type) and args.len() == 1;
+          let other_borrowed = other_name.starts_with(&borrow_type) and other_args.len() == 1;
+          if borrowed and other_borrowed { same_family_shape(&args.at(0), &other_args.at(0)) }
+          else { not borrowed and not other_borrowed }
+        },
+      TUnion(..) | TParam(_) | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TTuple(_) | TInt(_) | TFloat(_)
+        | TBool() | TBytes() | TString() | TChar() | TVec(_) | TSimd(_) => false
+    },
+    TUnion(name, _) => match b {
+      TUnion(other_name, _) => name == other_name,
+      TRecord(..) | TParam(_) | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TTuple(_) | TInt(_) | TFloat(_)
+        | TBool() | TBytes() | TString() | TChar() | TVec(_) | TSimd(_) => false
+    },
+    TVec(_) => match b {
+      TVec(_) => true,
+      TRecord(..) | TUnion(..) | TParam(_) | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TTuple(_) | TInt(_)
+        | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TSimd(_) => false
+    },
+    TTuple(items) => match b {
+      TTuple(other_items) => items.len() == other_items.len(),
+      TRecord(..) | TUnion(..) | TParam(_) | TNever() | TPointer() | TTraits(_) | TFn(..) | TPolyFn(..) | TInt(_) | TFloat(_)
+        | TBool() | TBytes() | TString() | TChar() | TVec(_) | TSimd(_) => false
+    },
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TSimd(_) => a == b
+  }
+}
+
+pub fn family_shape(self: Ty) -> Ty {
+  match self {
+    TRecord(name, args) => if name.starts_with(&borrow_type) and args.len() == 1 {
+      TRecord(name: name, args: [args.at(0).clone().family_shape()].to_vec())
+    } else { TRecord(name: name, args: empty_vec()) },
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => self.without_type_args()
+  }
+}
+test family_shape_tells_borrows_of_different_types_apart {
+  let borrow: fn(Ty) -> Ty = |t| TRecord(name: borrow_type, args: [t].to_vec());
+  let shape: fn(string) -> Ty = |name| borrow(TRecord(name: name, args: [TParam(name: "T")].to_vec())).family_shape();
+  shape("a") != shape("b") and shape("a") == borrow(TRecord(name: "a", args: [t_i64()].to_vec())).family_shape()
+    and TRecord(name: "a", args: [t_i64()].to_vec()).family_shape() == TRecord(name: "a", args: empty_vec())
+}
+
+fn is_borrow(self: &Ty) -> bool { self.clone().family_shape() != self.clone().without_type_args() }
+
+pub fn self_label(self: &string, t: Ty) -> string {
+  if t.has_concrete_args() { self.instance_label(&[t].to_vec()) }
+  else if t.is_borrow() { self.instance_label(&[t.family_shape()].to_vec()) }
+  else { self.impl_label(t) }
+}
+
+fn is_any_borrowed(self: &Ty) -> bool {
+  match self {
+    TRecord(name, args) => name.starts_with(&borrow_type) and args.at(0).is_param(),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+fn is_param(self: &Ty) -> bool {
+  match self {
+    TParam(_) => true,
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+pub fn label_by_self(self: string, params: &[Param]) -> string {
+  match params {
+    [] => self,
+    [first, ..] =>
+      if first.name != self_param or first.type.is_any_borrowed() { self }
+      else {
+        match first.type {
+          TParam(_) => self,
+          TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+            | TUnion(..) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => self.self_label(first.type.clone())
+        }
+      }
+  }
+}
+test label_by_self_labels_a_function_by_the_type_of_self {
+  "show".label_by_self(&[plain_param(self_param, TRecord(name: "box", args: empty_vec()))].to_vec()) == "show[box]"
+}
+test label_by_self_labels_a_concrete_self_by_its_full_type {
+  "total".label_by_self(&[plain_param(self_param, TUnion(name: "List", args: [t_i64()].to_vec()))].to_vec()) == "total[List[i64]]"
+}
+test label_by_self_keeps_a_function_whose_first_parameter_is_not_self {
+  "f".label_by_self(&[plain_param("x", t_i64())].to_vec()) == "f"
+}
+test label_by_self_keeps_a_function_whose_self_borrows_a_type_parameter {
+  let borrow: fn(Ty) -> Vec[Param] = |t| [plain_param(self_param, TRecord(name: borrow_type, args: [t].to_vec()))].to_vec();
+  "f".label_by_self(&borrow(TParam(name: "T"))) == "f" and "f".label_by_self(&borrow(t_i64())) != "f"
+}
+test label_by_self_keeps_a_function_whose_self_is_a_type_parameter {
+  "f".label_by_self(&[plain_param(self_param, TParam(name: "T"))].to_vec()) == "f"
+}

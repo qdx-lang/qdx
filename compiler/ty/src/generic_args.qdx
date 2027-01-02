@@ -1,0 +1,71 @@
+pub fn bindings_of(self: &[string], args: &Vec[Ty]) -> Map[string, Ty] {
+  let mut bindings: Map[string, Ty] = empty_map();
+  let mut i = 0;
+  for name in self {
+    if i < args.len() { bindings = bindings.with_first_entry(name.clone(), args.at(i).clone()); }
+    i = i + 1;
+  }
+  bindings
+}
+
+pub fn substitute_in(self: &Ty, bindings: &Map[string, Ty]) -> Ty {
+  if bindings.is_empty() { self.clone() } else { match self {
+    TParam(name) => match bindings.value_of(&name) {
+      Some(value) => value.clone(),
+      None() => self.clone()
+    },
+    TRecord(name, args) => TRecord(name: name.clone(), args: args.substitute_all(bindings)),
+    TUnion(name, args) => TUnion(name: name.clone(), args: args.substitute_all(bindings)),
+    TFn(params, ret, modes) => TFn(params: params.substitute_all(bindings), ret: box(ret.substitute_in(bindings)), modes: modes.clone()),
+    TPolyFn(type_params, constraints, params, ret, modes) => {
+      let inner = bindings.without_bound_params(&type_params);
+      let constrained = constraints.map(|c| TypeConstraint(param: c.param.clone(), trait: c.trait.clone(), args: c.args.substitute_all(&inner))).open_sets();
+      TPolyFn(type_params: type_params.clone(), constraints: constrained, params: params.substitute_all(&inner), ret: box(ret.substitute_in(&inner)),
+        modes: modes.clone())
+    },
+    TVec(elem) => TVec(elem: box(elem.substitute_in(bindings))),
+    TTuple(items) => TTuple(items: items.substitute_all(bindings)),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TSimd(_) => self.clone(),
+    TTraits(traits) => make_trait_set(&traits.map(|c| TypeConstraint(param: c.param.clone(), trait: c.trait.clone(), args: c.args.substitute_all(bindings))))
+  } }
+}
+
+pub fn substitute(self: Ty, bindings: Map[string, Ty]) -> Ty {
+  self.substitute_in(&bindings)
+}
+test substitute_replaces_type_parameters_recursively {
+  let empty: Map[string, Ty] = empty_map();
+  let bindings = empty.with_entry("T", t_i64());
+  TUnion(name: "List", args: [TParam(name: "T")].to_vec()).substitute(bindings).type_name() == "List[i64]"
+}
+
+pub fn substitute_all(self: &Vec[Ty], bindings: &Map[string, Ty]) -> Vec[Ty] {
+  if bindings.is_empty() { self.clone() } else { self.map(|t| t.substitute_in(bindings)) }
+}
+
+pub fn substitute_fields(self: &[Param], bindings: &Map[string, Ty]) -> Vec[Param] {
+  if bindings.is_empty() { self.to_vec() }
+  else { self.map(|p| { let mut updated = p.clone(); updated.type = updated.type.substitute_in(bindings); updated }) }
+}
+
+fn without_bound_params(self: &Map[string, Ty], bound: &[string]) -> Map[string, Ty] {
+  let mut acc: Map[string, Ty] = empty_map();
+  for e in self.entries() {
+    if not bound.contains(&e.key) { acc = acc.with_entry(e.key.clone(), e.value.clone()); }
+  }
+  acc
+}
+
+pub fn substitute_cases(self: &[CaseDecl], bindings: &Map[string, Ty]) -> Vec[CaseDecl] {
+  if bindings.is_empty() { self.to_vec() }
+  else { self.map(|c| CaseDecl(at: c.at, name: c.name.clone(),
+  fields: c.fields.substitute_fields(bindings), notes: c.notes.clone())) }
+}
+test substitute_cases_replaces_case_field_types {
+  let at = span_of@qdx_span(1, 1);
+  let bindings = ["T"].to_vec().bindings_of(&[t_i64()].to_vec());
+  let c = CaseDecl(at: at, name: "some", fields: [plain_param("v", TParam(name: "T"))].to_vec(), notes: empty_vec());
+  let sub = [c].to_vec().substitute_cases(&bindings);
+  sub == [CaseDecl(at: at, name: "some", fields: [plain_param("v", t_i64())].to_vec(), notes: empty_vec())].to_vec()
+    and "f".instance_label(&empty_vec()) == "f" and "f".instance_label(&[t_i64()].to_vec()) == "f[i64]"
+}

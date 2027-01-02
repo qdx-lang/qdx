@@ -1,0 +1,190 @@
+#[derive(Clone, Equal, Show, Report)]
+pub union Ty {
+  TInt(kind: IntKind), TFloat(kind: FloatKind), TBool(), TBytes(), TString(), TChar(), TNever(), TPointer(),
+  TRecord(name: string, args: Vec[Ty]), TUnion(name: string, args: Vec[Ty]), TParam(name: string),
+  TFn(params: Vec[Ty], ret: Box[Ty], modes: Vec[ParamMode]),
+  TPolyFn(type_params: Vec[string], constraints: Vec[TypeConstraint], params: Vec[Ty], ret: Box[Ty], modes: Vec[ParamMode]),
+  TVec(elem: Box[Ty]), TSimd(elem: LaneKind), TTuple(items: Vec[Ty]),
+  TTraits(traits: Vec[TypeConstraint])
+}
+
+#[derive(Clone, Equal, Show, Report)]
+pub union Passing { ByValue(), ByConst(), ByTemplate(), ByRest(), ByMut() }
+
+pub fn is_const(self: Passing) -> bool { self == ByConst() or self == ByTemplate() }
+
+#[derive(Clone, Equal, Show, Report)]
+pub union ParamMode { ModeValue(), ModeMut() }
+
+pub fn mode_of(self: Passing) -> ParamMode { if self == ByMut() { ModeMut() } else { ModeValue() } }
+
+pub fn written_modes(self: Vec[ParamMode]) -> Vec[ParamMode] {
+  if self.all(|m| m == ModeValue()) { empty_vec() } else { self }
+}
+test written_modes_is_empty_when_every_parameter_is_a_plain_value {
+  let changing = [ModeValue(), ModeMut()].to_vec();
+  [ModeValue(), ModeValue()].to_vec().written_modes().is_empty() and changing.clone().written_modes() == changing
+}
+
+pub fn modes_of(self: &[Param]) -> Vec[ParamMode] { self.map(|p| p.passing.mode_of()).written_modes() }
+
+pub fn mode_at(self: &[ParamMode], index: i64) -> ParamMode {
+  if index < self.len() { self.at(index) } else { ModeValue() }
+}
+
+#[derive(Clone, Equal, Show, Report)]
+pub record Param { at: Span@qdx_span, name: string, type: Ty, passing: Passing, notes: Vec[NoteDecl] }
+
+pub fn plain_param(name: string, type: Ty) -> Param {
+  Param(at: no_span@qdx_span(), name: name, type: type, passing: ByValue(), notes: empty_vec())
+}
+
+pub fn numbered_params(types: &[Ty]) -> Vec[Param] {
+  types.fold(empty_vec(), |made, t| {
+    let name = made.len().to_text();
+    made.push(plain_param(name, t.clone()))
+  })
+}
+test numbered_params_names_each_type_by_its_place {
+  numbered_params(&[t_i64(), TBool()].to_vec()) == [plain_param("0", t_i64()), plain_param("1", TBool())].to_vec()
+}
+
+pub fn special_passing(self: &[Param]) -> Vec[Passing] {
+  if self.all(|p| p.passing == ByValue()) { empty_vec() } else { self.map(|p| p.passing) }
+}
+test special_passing_is_empty_when_every_parameter_is_a_plain_value {
+  let held = plain_param("n", t_i64());
+  let fixed = { let mut updated = held.clone(); updated.passing = ByConst(); updated };
+  [held.clone()].to_vec().special_passing().is_empty() and [held, fixed].to_vec().special_passing() == [ByValue(), ByConst()].to_vec()
+}
+
+pub fn const_names(self: &[Param]) -> Vec[string] {
+  self.filter(|p| p.passing.is_const()).map(|p| p.name.clone())
+}
+
+pub const self_param: string = "self"
+
+pub fn takes_self(self: &[Param]) -> bool { not self.is_empty() and self.at(0).name == self_param }
+test takes_self_holds_when_the_first_parameter_is_self {
+  [plain_param(self_param, t_i64())].to_vec().takes_self() and not [plain_param("x", t_i64())].to_vec().takes_self()
+}
+test takes_self_fails_for_no_parameters {
+  let none: Vec[Param] = empty_vec();
+  not none.takes_self()
+}
+
+pub fn mut_param_names(self: &[Param]) -> Vec[string] {
+  self.filter(|p| p.passing == ByMut()).map(|p| p.name.clone())
+}
+
+pub fn param_names(self: &[Param]) -> Vec[string] { self.map(|p| p.name.clone()) }
+
+pub fn param_types(self: &[Param]) -> Vec[Ty] { self.map(|p| p.type.clone()) }
+
+pub fn t_i64() -> Ty { TInt(kind: IkI64()) }
+
+pub fn is_held_as_bytes(self: &Ty) -> bool { self == TBytes() or self == TString() }
+
+pub fn is_compared_as_word(self: &Ty) -> bool { self.is_int_type() or self == TBool() or self == TChar() }
+
+pub fn undecided_text() -> Ty { TString() }
+
+pub fn undecided_char() -> Ty { TChar() }
+
+pub fn is_int_type(self: &Ty) -> bool {
+  match self {
+    TInt(_) => true,
+    TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+pub fn int_kind_of(self: &Ty) -> Option[IntKind] {
+  match self {
+    TInt(kind) => Some(value: kind),
+    TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
+  }
+}
+
+pub fn is_simd_type(self: &Ty) -> bool {
+  match self {
+    TSimd(_) => true,
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) => false
+  }
+}
+
+pub fn lives_in_ymm(self: &Ty) -> bool {
+  match self {
+    TSimd(_) | TFloat(_) => true,
+    TInt(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) => false
+  }
+}
+test lives_in_ymm_holds_vectors_and_floats_but_nothing_else {
+  TSimd(elem: LkInt(kind: IkU8())).lives_in_ymm() and TFloat(kind: FkF32()).lives_in_ymm()
+    and not t_i64().lives_in_ymm() and not TPointer().lives_in_ymm()
+}
+
+pub fn is_union_type(self: &Ty) -> bool {
+  match self {
+    TUnion(..) => true,
+    TParam(_) | TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_)
+      | TRecord(..) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+pub fn is_record_type(self: &Ty) -> bool {
+  match self {
+    TRecord(..) => true,
+    TParam(_) | TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_)
+      | TUnion(..) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+pub fn simd_elem_of(self: &Ty) -> Option[LaneKind] {
+  match self {
+    TSimd(elem) => Some(value: elem),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) => None()
+  }
+}
+
+pub fn float_lanes_of(self: &Ty) -> Option[FloatKind] {
+  match self.simd_elem_of()? {
+    LkFloat(kind) => Some(value: kind),
+    LkInt(_) => None()
+  }
+}
+
+pub fn is_float_vector(self: &Ty) -> bool { self.float_lanes_of() != None() }
+
+pub fn float_kind_of(self: &Ty) -> Option[FloatKind] {
+  match self {
+    TFloat(kind) => Some(value: kind),
+    TInt(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
+  }
+}
+
+pub fn is_float_type(self: &Ty) -> bool { self.float_kind_of() != None() }
+
+pub fn is_machine_float(self: &Ty) -> bool {
+  match self.float_kind_of() {
+    Some(kind) => kind != FkF128(),
+    None() => false
+  }
+}
+test is_machine_float_leaves_out_the_float_the_library_calculates {
+  TFloat(kind: FkF64()).is_machine_float() and TFloat(kind: FkBf16()).is_machine_float()
+    and not TFloat(kind: FkF128()).is_machine_float() and not t_i64().is_machine_float()
+}
+
+pub fn is_poly_fn(self: &Ty) -> bool {
+  match self {
+    TPolyFn(..) => true,
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+      | TUnion(..) | TParam(_) | TFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
