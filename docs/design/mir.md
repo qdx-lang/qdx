@@ -41,7 +41,7 @@ block 3    return
 | `Place` | A variable and the way from it to a part of it |
 | `Operand` | `Copy(place)`, `Move(place)` or `Constant(value)` |
 
-A part of a place is a field, an item of a `Vec` by number, an item at a fixed place from the start or the end, the items between two such places, the fields of one case of a union, or what a borrow or a `Box` points at. The fixed places are what `[first, ..rest]` takes apart. So `s.a[i]` is the variable `s`, field `a`, item `i`.
+A part of a place is a field, an item of a `Vec` or a fixed array by number, an item at a fixed place from the start or the end, the items between two such places, the fields of one case of a union, or what a borrow or a `Box` points at. The fixed places are what `[first, ..rest]` takes apart. So `s.a[i]` is the variable `s`, field `a`, item `i`.
 
 Variables, blocks and fields are numbers into lists of the body. A type is a number into one table of the types of the program, so comparing two is comparing two numbers.
 
@@ -56,7 +56,7 @@ Variables, blocks and fields are numbers into lists of the body. A type is a num
 | `RegionStart`, `RegionEnd(kept)` | The two ends of a `region` |
 | `ScopeEnd(variable)` | The block the variable belongs to ends. A borrow of it cannot live on, and a type with an `impl drop` is dropped here |
 
-**Values** are an operand, an operation on one or two, a comparison, a conversion, a borrow of a place (`&` or `&mut`), a new record, union, tuple or closure, the case of a union, and one operation of the machine.
+**Values** are an operand, one operand repeated to fill a fixed array (`arrays.md`), an operation on one or two, a comparison, a conversion, a borrow of a place (`&` or `&mut`), a new record, union, tuple, array or closure, the case of a union, and one operation of the machine.
 
 **Endings** are `Goto(block)`, `Switch(operand, blocks)`, `Return`, `TailCall(function, arguments)` and `Unreachable`.
 
@@ -80,7 +80,6 @@ Variables, blocks and fields are numbers into lists of the body. A type is a num
 
 | In `rustc` | Comes with |
 | --- | --- |
-| `Repeat`, and places inside a fixed array | Fixed arrays (`A1`, `arrays.md`) |
 | `SetDiscriminant`, which changes only the case of a union | Changing a union in place, if it gains anything |
 | `InlineAsm` | Inline assembly, if `qdx` gets it. `performance.md` is against it today, because it ties a program to one target and the compiler cannot check it. It would be a step with the values it reads and writes, which a pass may not look into. Writing parts of `qdx_runtime` in `std` may need it, or more operations of the machine instead |
 | `Yield`, `CoroutineDrop` and the coroutine kinds | A function that can pause without a stack of its own. `tasks.md` gives each task a stack instead. If that changes, it is one more ending of a block and a pass that turns the function into one with states, as `coroutine.rs` of `rustc_mir_transform` does |
