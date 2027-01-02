@@ -2,7 +2,7 @@ pub const union_tag_words: i64 = 1
 
 const most_packed_bits: i64 = 16
 
-#[derive(Clone, Equal, Show, Report)]
+#[derive(Clone, Copy, Equal, Show, Report)]
 pub union BlockForm {
   RecordForm(), NumberedCaseForm(), WideCaseForm(), LoneCaseForm(), AddressCaseForm(), NumberForm(), PackedCaseForm(numbers: i64),
   NestedCaseForm(numbers: i64, read: Option[NumberRead])
@@ -38,12 +38,12 @@ pub fn is_nested(self: &BlockForm) -> bool {
 
 pub fn read_first(self: &BlockForm) -> Option[NumberRead] {
   match self {
-    NestedCaseForm(_, read) => read.clone(),
+    NestedCaseForm(_, read) => read,
     RecordForm() | NumberedCaseForm() | WideCaseForm() | LoneCaseForm() | AddressCaseForm() | NumberForm() | PackedCaseForm(_) => None()
   }
 }
 
-#[derive(Clone, Equal, Hash, Show, Report)]
+#[derive(Clone, Copy, Equal, Hash, Show, Report)]
 pub union NumberRead { ReadValue(), ReadLone(past: i64, number: i64), ReadByteTag(past: i64), ReadWordTag(past: i64) }
 
 #[derive(Clone, Equal, Show, Report)]
@@ -156,9 +156,8 @@ fn with_case(self: Counting, shape: &CaseShape) -> Counting {
 
 pub fn number_union(cases: &Vec[CaseShape]) -> Numbering {
   let made = cases.fold(Counting(next: 0, full: false, made: empty_vec()), |n, c| n.with_case(c)).made;
-  let blocks = made.flat().filter(|c| c.has_block());
-  let tags = blocks.form_of_blocks();
-  Numbering(cases: if blocks.len() == 1 { made } else { made.as_blocks() }, tags: tags)
+  let blocks = made.blocks_in();
+  Numbering(cases: if blocks.count == 1 { made } else { made.as_blocks() }, tags: blocks.form_of_blocks())
 }
 test number_union_lets_a_union_be_the_address_of_its_only_block {
   let lone = number_union(&[fields(&[]), Address()].to_vec());
@@ -211,7 +210,7 @@ fn as_blocks(self: Vec[NumberedCase]) -> Vec[NumberedCase] {
 
 pub fn nested_at(self: &Numbering, index: i64) -> Option[Numbering] {
   match &self.cases.at(index).kind {
-    NestedCase(cases) => Some(value: Numbering(cases: cases.clone(), tags: self.tags.clone())),
+    NestedCase(cases) => Some(value: Numbering(cases: cases.clone(), tags: self.tags)),
     NumberCase() | PackedCase(_) | BlockCase() | AddressCase() => None()
   }
 }
@@ -244,12 +243,18 @@ pub fn has_block(self: &NumberedCase) -> bool {
   }
 }
 
-fn flat(self: &Vec[NumberedCase]) -> Vec[NumberedCase] {
-  self.fold(empty_vec(), |all, c| match c.kind {
-    NestedCase(cases) => all ++ cases.flat(),
-    NumberCase() | PackedCase(_) | BlockCase() | AddressCase() => all.push(c.clone())
+record Blocks { count: i64, first: i64, fit_in_a_byte: bool }
+
+fn with_blocks_of(self: Blocks, cases: &Vec[NumberedCase]) -> Blocks {
+  cases.fold(self, |found, c| match &c.kind {
+    NestedCase(inside) => found.with_blocks_of(&inside),
+    BlockCase() | AddressCase() => Blocks(count: found.count + 1, first: if found.count == 0 { c.first } else { found.first },
+      fit_in_a_byte: found.fit_in_a_byte and c.first < byte_values@std/arch),
+    NumberCase() | PackedCase(_) => found
   })
 }
+
+fn blocks_in(self: &Vec[NumberedCase]) -> Blocks { Blocks(count: 0, first: 0, fit_in_a_byte: true).with_blocks_of(self) }
 
 pub fn form_of(self: &Numbering, index: i64) -> BlockForm {
   let c = &self.cases.at(index);
@@ -257,8 +262,8 @@ pub fn form_of(self: &Numbering, index: i64) -> BlockForm {
     NumberCase() => NumberForm(),
     PackedCase(_) => PackedCaseForm(numbers: c.count),
     NestedCase(cases) => NestedCaseForm(numbers: c.count,
-      read: if cases.flat().any(|each| each.has_block()) { Some(value: self.number_read_of()) } else { None() }),
-    BlockCase() => self.tags.clone(),
+      read: if cases.blocks_in().count > 0 { Some(value: self.number_read_of()) } else { None() }),
+    BlockCase() => self.tags,
     AddressCase() => AddressCaseForm()
   }
 }
@@ -279,17 +284,23 @@ test form_of_reads_a_nested_union_only_when_it_can_be_a_block {
   numbers.form_of(1) == NestedCaseForm(numbers: 2, read: None()) and blocks.form_of(1) == NestedCaseForm(numbers: 2, read: Some(value: ReadLone(past: 2, number: 2)))
 }
 
-fn form_of_blocks(self: &Vec[NumberedCase]) -> BlockForm {
-  if self.len() == 1 { LoneCaseForm() }
-  else if self.all(|each| each.first < byte_values@std/arch) { NumberedCaseForm() }
+fn form_of_blocks(self: &Blocks) -> BlockForm {
+  if self.count == 1 { LoneCaseForm() }
+  else if self.fit_in_a_byte { NumberedCaseForm() }
   else { WideCaseForm() }
 }
 
-pub fn past_numbers(self: &Numbering) -> i64 {
-  self.cases.flat().fold(0, |past, c| if c.has_block() or c.first + c.count <= past { past } else { c.first + c.count })
+fn past_numbers_of(cases: &Vec[NumberedCase], from: i64) -> i64 {
+  cases.fold(from, |past, c| match &c.kind {
+    NestedCase(inside) => past_numbers_of(&inside, past),
+    BlockCase() | AddressCase() => past,
+    NumberCase() | PackedCase(_) => if c.first + c.count <= past { past } else { c.first + c.count }
+  })
 }
 
-pub fn holds_no_block(self: &Numbering) -> bool { self.cases.flat().all(|c| not c.has_block()) }
+pub fn past_numbers(self: &Numbering) -> i64 { past_numbers_of(&self.cases, 0) }
+
+pub fn holds_no_block(self: &Numbering) -> bool { self.cases.blocks_in().count == 0 }
 
 fn has_only_number(self: &NumberedCase, number: i64) -> bool {
   match self.kind {
@@ -310,11 +321,11 @@ test numbers_are_indexes_only_while_no_case_is_packed {
 }
 
 fn number_read_of(self: &Numbering) -> NumberRead {
-  let blocks = self.cases.flat().filter(|each| each.has_block());
+  let blocks = self.cases.blocks_in();
   let past = self.past_numbers();
-  if blocks.is_empty() { ReadValue() } else {
+  if blocks.count == 0 { ReadValue() } else {
     match self.tags {
-      LoneCaseForm() => ReadLone(past: past, number: blocks.at(0).first),
+      LoneCaseForm() => ReadLone(past: past, number: blocks.first),
       NumberedCaseForm() => ReadByteTag(past: past),
       WideCaseForm() | RecordForm() | AddressCaseForm() | NumberForm() | PackedCaseForm(_) | NestedCaseForm(..) => ReadWordTag(past: past)
     }
