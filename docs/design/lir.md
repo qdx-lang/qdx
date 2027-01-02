@@ -49,7 +49,7 @@ qdx_codegen        Target machine code (structured x86_inst → bytes)
 
 ### Pure lowering (`compiler/lir/lower/`)
 
-Everything high-level is eliminated once at the `ir → lir` boundary using `compiler/check/checked/{layout,packing}.qdx`:
+Everything high-level is eliminated once at the `ir → lir` boundary using `compiler/ty_utils/src/layout.qdx`:
 
 - **Records & unions:** Allocation becomes `call @qdx_alloc(size)` + explicit `store` at packed field byte offsets; field reads become `load` at offset; `match` becomes `switch` on tag/range with explicit field loads. Packed and nested union representations lower to shifts, masks, and range checks here.
 - **`Vec[T]`:** `len`, `at`, `with_at`, `push`, `truncate` lower to explicit `[ptr + 0]` (`len`), `[ptr + 8]` (`cap`), `[ptr + 16 + idx * item_size]` loads/stores, bounds traps, and `@qdx_vec_grow` calls.

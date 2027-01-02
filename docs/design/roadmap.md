@@ -69,7 +69,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ### Fixed-size value arrays (`A1`)
 
-Tracked in `arrays.md`. `[1, 2, 3]` makes one, which was decided on 26 December 2026, and what is open is how large arrays are stored. Builds on the multi-word value layout (`compiler/qdx/src/check/checked/layout.qdx`) and static uniqueness (`compiler/ir/unique`), and motivates const generics `[T; N]`.
+Tracked in `arrays.md`. `[1, 2, 3]` makes one, which was decided on 26 December 2026, and what is open is how large arrays are stored. Builds on the multi-word value layout (`compiler/ty_utils/src/layout.qdx`) and static uniqueness (`compiler/ir/unique`), and motivates const generics `[T; N]`.
 
 ### A number held as two `f64` (`N2`)
 

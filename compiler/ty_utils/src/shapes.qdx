@@ -1,0 +1,203 @@
+#[derive(Clone, Equal, Show, Report)]
+pub record ViewShape { function: string, params: Vec[string], result: Ty@qdx_ty }
+
+#[derive(Clone)]
+pub record Shapes {
+  records: Map[string, RecordDecl@qdx_ty], unions: Map[string, UnionDecl@qdx_ty],
+  views: Map[string, ViewShape], numberings: Map[string, Numbering@qdx_abi/layout],
+  inlined: Map[string, bool]
+}
+
+pub fn no_arm(self: &Ty@qdx_ty) -> bool { false }
+
+pub fn no_types(self: &Ty@qdx_ty) -> Vec[Ty@qdx_ty] { empty_vec() }
+
+pub fn no_view(self: &Ty@qdx_ty) -> Option[ViewShape] { None() }
+
+pub fn view_of(self: &Shapes, t: &Ty@qdx_ty) -> Option[ViewShape] {
+  match t {
+    TRecord(name, _) | TUnion(name, _) => self.views.value_of(&name),
+    others => t.no_view()
+  }
+}
+test view_of_finds_the_view_a_record_declares {
+  test_shapes().view_of(&box_of_i64()) == Some(value: box_view())
+}
+
+pub fn is_opaque(self: &Shapes, t: &Ty@qdx_ty) -> bool {
+  match t {
+    TRecord(name, _) => match self.records.value_of(&name) {
+      Some(decl) => decl.hidden.opaque,
+      None() => false
+    },
+    TUnion(name, _) => match self.unions.value_of(&name) {
+      Some(decl) => decl.hidden.opaque,
+      None() => false
+    },
+    others => t.no_arm()
+  }
+}
+test is_opaque_follows_the_declaration_of_a_record_or_union {
+  let s = test_shapes();
+  s.is_opaque(&box_of_i64())
+    and s.is_opaque(&TUnion@qdx_ty(name: "opt", args: [t_i64@qdx_ty()].to_vec()))
+    and not s.is_opaque(&TRecord@qdx_ty(name: "plain", args: empty_vec()))
+}
+test is_opaque_fails_for_a_type_without_an_opaque_declaration {
+  let s = test_shapes();
+  not s.is_opaque(&t_i64@qdx_ty())
+    and not s.is_opaque(&TRecord@qdx_ty(name: "undeclared", args: empty_vec()))
+    and not s.is_opaque(&TUnion@qdx_ty(name: "undeclared", args: empty_vec()))
+}
+
+pub fn view_result(self: ViewShape, t: Ty@qdx_ty) -> Ty@qdx_ty {
+  self.result.substitute(self.params.bindings_of@qdx_ty(&t.args_of()))
+}
+test view_result_substitutes_the_type_arguments {
+  box_view().view_result(box_of_i64()) == t_i64@qdx_ty()
+}
+
+pub fn args_of(self: Ty@qdx_ty) -> Vec[Ty@qdx_ty] {
+  match self {
+    TRecord(_, args) | TUnion(_, args) | TTuple(args) => args,
+    TVec(elem) => [elem.inside].to_vec(),
+    others => self.no_types()
+  }
+}
+
+pub fn field_types_of(self: &Shapes, t: &Ty@qdx_ty) -> Vec[Ty@qdx_ty] {
+  match t {
+    TRecord(name, args) => self.fields_of(&name, &args).param_types@qdx_ty(),
+    TUnion(name, args) => self.cases_of(&name, &args).case_field_types(),
+    TVec(elem) => [elem.inside.clone()].to_vec(),
+    TTuple(items) => self.tuple_words(items.clone()),
+    others => t.no_types()
+  }
+}
+test field_types_of_substitutes_record_type_arguments {
+  test_shapes().field_types_of(&box_of_i64()) == [t_i64@qdx_ty()].to_vec()
+}
+test field_types_of_substitutes_union_type_arguments {
+  test_shapes().field_types_of(&TUnion@qdx_ty(name: "opt", args: [TBool@qdx_ty()].to_vec()))
+    == [TBool@qdx_ty()].to_vec()
+}
+test field_types_of_gives_a_vec_its_element {
+  test_shapes().field_types_of(&TVec@qdx_ty(elem: box(TBytes@qdx_ty()))) == [TBytes@qdx_ty()].to_vec()
+}
+test field_types_of_gives_a_tuple_its_items {
+  let items = [t_i64@qdx_ty(), TBool@qdx_ty()].to_vec();
+  test_shapes().field_types_of(&TTuple@qdx_ty(items: items.clone())) == items
+}
+
+pub fn type_holds(self: &Shapes, outer: Ty@qdx_ty, inner: &Ty@qdx_ty) -> bool {
+  [outer].to_vec().holds_any(inner, |t| self.field_types_of(&t))
+}
+test type_holds_follows_fields_cases_and_type_arguments_but_not_function_types {
+  let at = span_of@qdx_span(1, 1);
+  let leaf = TRecord@qdx_ty(name: "leaf", args: empty_vec());
+  let tree = TUnion@qdx_ty(name: "tree", args: empty_vec());
+  let boxed = TRecord@qdx_ty(name: "box", args: [tree.clone()].to_vec());
+  let records = [
+    RecordDecl@qdx_ty(at: at, name: "leaf", params: empty_vec(),
+      fields: [plain_param@qdx_ty("n", t_i64@qdx_ty())].to_vec(),
+      hidden: Hiding@qdx_ty(opaque: false, view: None()), notes: empty_vec()),
+    RecordDecl@qdx_ty(at: at, name: "box", params: ["T"].to_vec(),
+      fields: [plain_param@qdx_ty("v", TParam@qdx_ty(name: "T"))].to_vec(),
+      hidden: Hiding@qdx_ty(opaque: true, view: None()), notes: empty_vec())
+  ];
+  let unions = [UnionDecl@qdx_ty(at: at, name: "tree", params: empty_vec(), cases: [
+    CaseDecl@qdx_ty(at: at, name: "node", fields: [plain_param@qdx_ty("left", tree.clone()),
+      plain_param@qdx_ty("right", tree.clone())].to_vec(), notes: empty_vec()),
+    CaseDecl@qdx_ty(at: at, name: "tip", fields: [plain_param@qdx_ty("value", leaf.clone())].to_vec(),
+      notes: empty_vec())
+  ].to_vec(), hidden: Hiding@qdx_ty(opaque: false, view: None()), notes: empty_vec())];
+  let s = records.to_vec().shapes_of(&unions.to_vec(), empty_map());
+  s.type_holds(tree.clone(), &leaf) and s.type_holds(boxed, &leaf) and s.type_holds(leaf.clone(), &leaf)
+    and not s.type_holds(leaf.clone(), &tree) and not s.type_holds(tree.clone(), &TBool@qdx_ty())
+    and not s.type_holds(TFn@qdx_ty(params: [tree.clone()].to_vec(), ret: box(tree), modes: empty_vec()), &leaf)
+}
+
+pub fn holds_any(self: Vec[Ty@qdx_ty], inner: &Ty@qdx_ty, field_types: fn(Ty@qdx_ty) -> Vec[Ty@qdx_ty]) -> bool {
+  let mut pending = self;
+  let mut seen: Map[string, bool] = empty_map();
+  let mut next = 0;
+  let mut found = false;
+  while not found and next < pending.len() {
+    let t = pending.at(next).clone();
+    let key = t.type_name();
+    next = next + 1;
+    found = t == inner;
+    if not found and not seen.contains(&key) {
+      seen = seen.with_entry(key, true);
+      for held in field_types(t) { pending = pending.push(held.clone()); }
+    }
+  }
+  found
+}
+
+fn case_field_types(self: &[CaseDecl@qdx_ty]) -> Vec[Ty@qdx_ty] {
+  self.fold(empty_vec(), |types, c| c.fields.fold(types, |all, p| all.push(p.type.clone())))
+}
+
+pub fn shapes_of(self: &[RecordDecl@qdx_ty], unions: &[UnionDecl@qdx_ty],
+  views: Map[string, ViewShape]) -> Shapes {
+  Shapes(
+    records: self.fold(empty_map(), |all, r| all.with_entry(r.name.clone(), r.clone())),
+    unions: empty_map(),
+    views: views,
+    numberings: empty_map(),
+    inlined: empty_map()).with_unions(unions.fold(empty_map(), |all, u| all.with_entry(u.name.clone(), u.clone())))
+}
+
+pub fn with_unions(self: Shapes, unions: Map[string, UnionDecl@qdx_ty]) -> Shapes {
+  let mut updated = self;
+  updated.unions = unions;
+  updated.refreshed_numberings()
+}
+
+pub fn refreshed_numberings(self: Shapes) -> Shapes {
+  let declared = { let mut updated = self; updated.numberings = empty_map(); updated };
+  let numberings = declared.unions.entries().filter(|e| e.value.params.is_empty())
+    .fold(empty_map(), |all, e| all.with_entry(e.key.clone(), declared.number_cases(&declared.cases_of(e.key, &empty_vec()))));
+  let mut result = declared;
+  result.numberings = numberings;
+  result
+}
+
+pub fn written_fields_of(self: &Shapes, name: &string, args: &Vec[Ty@qdx_ty])
+  -> Vec[Param@qdx_ty] {
+  match self.records.value_of(&name) {
+    None() => panic("a record type names no declared record"),
+    Some(decl) => if decl.params.is_empty() { decl.fields.clone() }
+      else { decl.fields.substitute_fields@qdx_ty(&decl.params.bindings_of@qdx_ty(args)) }
+  }
+}
+
+pub fn written_cases_of(self: &Shapes, name: &string, args: &Vec[Ty@qdx_ty])
+  -> Vec[CaseDecl@qdx_ty] {
+  match self.unions.value_of(&name) {
+    None() => panic("a union type names no declared union"),
+    Some(decl) => if decl.params.is_empty() { decl.cases.clone() }
+      else { decl.cases.substitute_cases@qdx_ty(&decl.params.bindings_of@qdx_ty(args)) }
+  }
+}
+
+fn box_view() -> ViewShape {
+  ViewShape(function: "as_raw", params: ["T"].to_vec(), result: TParam@qdx_ty(name: "T"))
+}
+
+fn test_shapes() -> Shapes {
+  let at = span_of@qdx_span(1, 1);
+  let v = plain_param@qdx_ty("v", TParam@qdx_ty(name: "T"));
+  let opaque = Hiding@qdx_ty(opaque: true, view: None());
+  let open = Hiding@qdx_ty(opaque: false, view: None());
+  let records = [RecordDecl@qdx_ty(at: at, name: "box", params: ["T"].to_vec(), fields: [v.clone()].to_vec(), hidden: opaque.clone(), notes: empty_vec()),
+    RecordDecl@qdx_ty(at: at, name: "plain", params: empty_vec(), fields: empty_vec(), hidden: open, notes: empty_vec())];
+  let unions = [UnionDecl@qdx_ty(at: at, name: "opt", params: ["T"].to_vec(),
+    cases: [CaseDecl@qdx_ty(at: at, name: "some", fields: [v].to_vec(), notes: empty_vec())].to_vec(), hidden: opaque, notes: empty_vec())];
+  records.to_vec().shapes_of(&unions.to_vec(), empty_map[string, ViewShape]().with_entry("box", box_view()))
+}
+
+fn box_of_i64() -> Ty@qdx_ty {
+  TRecord@qdx_ty(name: "box", args: [t_i64@qdx_ty()].to_vec())
+}

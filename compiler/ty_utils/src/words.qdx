@@ -1,0 +1,216 @@
+pub const inline_words_most: i64 = 2
+
+pub record Span { offset: i64, words: Vec[Ty@qdx_ty], type: Ty@qdx_ty }
+
+pub fn is_spread(self: &Span) -> bool { self.words.len() > 1 }
+
+fn no_item(self: &Ty@qdx_ty) -> Option[i64] { None() }
+
+fn self_types(self: &Ty@qdx_ty) -> Vec[Ty@qdx_ty] { [self.clone()].to_vec() }
+
+fn no_spans(self: &Ty@qdx_ty) -> Vec[Span] { empty_vec() }
+
+fn no_record(self: &Ty@qdx_ty, found: Map[string, bool]) -> Map[string, bool] { found }
+
+pub fn words_spread(self: &Shapes, t: &Ty@qdx_ty) -> Option[Vec[Ty@qdx_ty]] {
+  let held = match t {
+    TRecord(name, args) => if self.inlined.contains(&name) { self.fields_of(&name, &args).param_types@qdx_ty() } else { empty_vec() },
+    TTuple(items) => if self.inlined.is_empty() or items.len() > inline_words_most { empty_vec() } else { self.tuple_words(items.clone()) },
+    others => t.no_types()
+  };
+  if held.len() < 2 or held.len() > inline_words_most { None() } else { Some(value: held) }
+}
+
+test words_spread_takes_records_and_tuples_of_two_words_and_nothing_larger {
+  let shapes = spread_shapes();
+  let number = t_i64@qdx_ty();
+  let two = [number.clone(), number.clone()].to_vec();
+  shapes.words_spread(&record_named("two")) == Some(value: two.clone()) and shapes.words_spread(&record_named("line")) == None()
+    and shapes.words_spread(&record_named("three")) == None()
+    and shapes.words_spread(&TTuple@qdx_ty(items: two.clone())) == Some(value: two)
+    and shapes.words_spread(&TTuple@qdx_ty(items: [number.clone(), record_named("two")].to_vec())) == None()
+    and shapes.words_spread(&number) == None()
+}
+
+pub fn tuple_words(self: &Shapes, items: Vec[Ty@qdx_ty]) -> Vec[Ty@qdx_ty] {
+  if self.inlined.is_empty() or not items.any(|item| self.words_spread(item) != None()) { items } else { items.fold(empty_vec(), |words, item| words ++ self.words_inside(item)) }
+}
+
+fn words_inside(self: &Shapes, t: &Ty@qdx_ty) -> Vec[Ty@qdx_ty] {
+  match self.words_spread(t) {
+    Some(words) => words,
+    None() => [t.clone()].to_vec()
+  }
+}
+
+const item_mark: string = "%item"
+
+pub fn word_of_item(self: Vec[Ty@qdx_ty], at: i64) -> Ty@qdx_ty { TRecord@qdx_ty(name: item_mark ++ at.to_text(), args: self) }
+
+pub fn item_word(self: &Ty@qdx_ty) -> Option[i64] {
+  match self {
+    TRecord(name, _) => if name.starts_with(&item_mark) { Some(value: i64(name.byte_at(item_mark.len()) - '0')) } else { None() },
+    others => self.no_item()
+  }
+}
+
+pub fn words_of_item(self: Ty@qdx_ty) -> Vec[Ty@qdx_ty] {
+  let is_item = self.item_word() != None();
+  match self {
+    TRecord(name, words) => if is_item { words } else { [TRecord@qdx_ty(name: name, args: words)].to_vec() },
+    others => self.self_types()
+  }
+}
+
+pub fn item_places(self: &[Ty@qdx_ty]) -> Vec[FieldPlace@qdx_abi] { self.map(|t| number_storage(t.storage_kind())).pack_places@qdx_abi/layout(0) }
+
+pub fn item_words(self: &Shapes, t: Ty@qdx_ty) -> Option[Vec[Ty@qdx_ty]] {
+  let words = self.words_spread(&t)?;
+  if words.any(|word| word.lives_in_ymm()) { None() } else { Some(value: words) }
+}
+test item_words_leaves_out_a_record_with_a_float {
+  let shapes = spread_shapes();
+  shapes.item_words(record_named("two")) != None() and shapes.words_spread(&record_named("mixed")) != None() and shapes.item_words(record_named("mixed")) == None()
+}
+
+fn stored_as_item(self: &Shapes, t: &Ty@qdx_ty) -> Option[Ty@qdx_ty] {
+  let words = self.words_spread(t)?;
+  if words.any(|word| word.lives_in_ymm()) { None() } else {
+    let mut stored = vec_with_capacity(words.len());
+    for word in words.into_iter() { stored = stored.push(self.storage_type(word)); }
+    Some(value: stored.word_of_item(0))
+  }
+}
+
+pub fn spans_of(self: &Shapes, fields: Vec[Param@qdx_ty]) -> Vec[Span] {
+  let mut spans = vec_with_capacity(fields.len());
+  let mut offset = 0;
+  for field in fields.into_iter() {
+    let words = self.words_spread(&field.type).unwrap_or(empty_vec());
+    let count = if words.is_empty() { 1 } else { words.len() };
+    spans = spans.push(Span(offset: offset, words: words, type: field.type));
+    offset = offset + count;
+  }
+  spans
+}
+
+fn spreads_any(self: &Shapes, fields: &[Param@qdx_ty]) -> bool { fields.any(|field| self.words_spread(&field.type) != None()) }
+
+fn spread_fields(self: &Shapes, fields: Vec[Param@qdx_ty]) -> Vec[Param@qdx_ty] {
+  if not self.spreads_any(&fields) { fields } else {
+    let mut spread = vec_with_capacity(fields.len() + 1);
+    for field in fields.into_iter() {
+      match self.words_spread(&field.type) {
+        Some(words) => {
+          let name = field.name;
+          for word in words.into_iter() { spread = spread.push(plain_param@qdx_ty(name.clone(), word)); }
+        },
+        None() => { spread = spread.push(field); }
+      }
+    }
+    spread
+  }
+}
+
+pub fn fields_of(self: &Shapes, name: &string, args: &Vec[Ty@qdx_ty]) -> Vec[Param@qdx_ty] {
+  let written = self.written_fields_of(name, args);
+  if self.inlined.is_empty() { written } else { self.spread_fields(written) }
+}
+test fields_of_gives_the_words_of_a_record_inside_a_record {
+  let shapes = spread_shapes();
+  let number = t_i64@qdx_ty();
+  shapes.written_fields_of("line", &empty_vec()).param_types@qdx_ty() == [record_named("two"), number.clone()].to_vec()
+    and shapes.fields_of("line", &empty_vec()).param_types@qdx_ty() == [number.clone(), number.clone(), number].to_vec()
+}
+
+pub fn cases_of(self: &Shapes, name: &string, args: &Vec[Ty@qdx_ty]) -> Vec[CaseDecl@qdx_ty] {
+  let written = self.written_cases_of(name, args);
+  if self.inlined.is_empty() or not written.any(|c| self.spreads_any(&c.fields)) { written } else {
+    let mut out = vec_with_capacity(written.len());
+    for c in written.into_iter() {
+      let fields = if self.spreads_any(&c.fields) { self.spread_fields(c.fields) } else { c.fields };
+      out = out.push(CaseDecl@qdx_ty(at: c.at, name: c.name, fields: fields, notes: c.notes));
+    }
+    out
+  }
+}
+
+pub fn case_spans(self: &Shapes, of: &Ty@qdx_ty, case_index: i64) -> Vec[Span] {
+  match of {
+    TRecord(name, args) => self.spans_of(self.written_fields_of(&name, &args)),
+    TUnion(name, args) => match self.unions.value_of(&name) {
+      Some(decl) => self.spans_of(decl.cases.at(case_index).fields.substitute_fields@qdx_ty(&decl.params.bindings_of@qdx_ty(&args))),
+      None() => panic("a union type names no declared union")
+    },
+    TFn(captures, _, _) | TPolyFn(_, _, captures, _, _) =>
+      self.spans_of(([t_i64@qdx_ty()].to_vec() ++ captures.map(|t| t.clone())).map(|t| plain_param@qdx_ty("", t.clone()))),
+    TTuple(items) => self.spans_of(items.map(|t| plain_param@qdx_ty("", t.clone()))),
+    others => of.no_spans()
+  }
+}
+
+pub fn lone_record(self: &Shapes, of: &Ty@qdx_ty, case_index: i64) -> Option[Ty@qdx_ty] {
+  let spans = self.case_spans(of, case_index);
+  if spans.len() == 1 and spans.at(0).is_spread() { Some(value: spans.at(0).type.clone()) } else { None() }
+}
+test lone_record_finds_a_case_whose_only_field_is_spread {
+  let shapes = spread_shapes();
+  let held = TUnion@qdx_ty(name: "held", args: empty_vec());
+  shapes.lone_record(&held, 0) == Some(value: record_named("two")) and shapes.lone_record(&held, 1) == None() and shapes.lone_record(&held, 2) == None()
+}
+
+fn records_held(self: &Shapes, t: &Ty@qdx_ty, found: Map[string, bool]) -> Map[string, bool] {
+  match t {
+    TRecord(name, args) => {
+      let given = args.fold(found, |names, arg| self.records_held(arg, names));
+      if given.contains(&name) { given } else {
+        let next = given.with_entry(name.clone(), true);
+        match self.records.value_of(&name) {
+          Some(r) => r.fields.fold(next, |names, field| self.records_held(&field.type, names)),
+          None() => next
+        }
+      }
+    },
+    TTuple(items) => items.fold(found, |names, item| self.records_held(item, names)),
+    others => t.no_record(found)
+  }
+}
+
+pub fn with_inlined(self: Shapes) -> Shapes {
+  let inlined = region {
+    self.records.entries().fold(empty_map(), |found, r| {
+      let held = r.value.fields.fold(empty_map(), |names, field| self.records_held(&field.type, names));
+      if r.value.fields.len() < 2 or r.value.fields.len() > inline_words_most or held.contains(&r.key) { found } else { found.with_entry(r.key, true) }
+    })
+  };
+  let mut updated = self;
+  updated.inlined = inlined;
+  updated.refreshed_numberings()
+}
+
+pub fn writes_words(self: &MachineOp@qdx_ty) -> bool {
+  match self {
+    MVec(op) => match op {
+      VoWithAt(elem) | VoWithAtInPlace(elem) | VoPushed(elem) | VoPushedInPlace(elem) => elem.item_word() != None(),
+      others => op.not_write_vec()
+    },
+    others => self.not_write_op()
+  }
+}
+
+fn not_write_vec(self: &VecOp@qdx_ty) -> bool { false }
+
+fn not_write_op(self: &MachineOp@qdx_ty) -> bool { false }
+
+fn record_named(name: string) -> Ty@qdx_ty { TRecord@qdx_ty(name: name, args: empty_vec()) }
+
+fn spread_shapes() -> Shapes {
+  let number = t_i64@qdx_ty();
+  let float = TFloat@qdx_ty(kind: FkF64@qdx_ty());
+  let declared: fn(string, Vec[Ty@qdx_ty]) -> RecordDecl@qdx_ty = |name, types| RecordDecl@qdx_ty(at: numbering_at(), name: name, params: empty_vec(),
+    fields: types.map(|t| plain_param@qdx_ty("f", t.clone())), hidden: Hiding@qdx_ty(opaque: false, view: None()), notes: empty_vec());
+  let two = [number.clone(), number.clone()].to_vec();
+  [declared("two", two.clone()), declared("line", [record_named("two"), number.clone()].to_vec()), declared("three", two.push(number.clone())), declared("mixed", [number.clone(), float].to_vec())].to_vec()
+    .shapes_of(&[kind_test_union("held", [case_of("a", &[record_named("two")].to_vec()), case_of("b", &[number].to_vec()), case_of("c", &empty_vec())].to_vec())].to_vec(), empty_map())
+    .with_inlined()
+}

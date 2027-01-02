@@ -48,7 +48,7 @@ Three language/compiler features underpin `[T; N]` (two are already built):
 
 Changed on 2 January 2027. Arrays waited for the representation of `O1`, so that their storage would not be written twice. They are now stored only by the new middle form (`mir.md`, `lir.md`) and never by the `ir` of today, which keeps no record of more than two words inline. The types and the trees are made with room for them while they are rewritten (`packages.md`).
 
-1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/qdx/src/check/checked/layout.qdx`).
+1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/ty_utils/src/layout.qdx`).
 2. The table of types has arrays, and a number can be an argument of a type. `qdx_thir` has an array of written items and one value repeated. No program can write one yet.
 3. After `qdx_thir`, the parser and the checker learn `[T; N]` and numbers as type parameters. It stays off until step 4.
 4. Storage and access in `qdx_mir`, `qdx_lir` and the new code generator, with `at`, `with_at`, `len` and derived traits (`Equal`, `Order`, `Show`, `Hash`, `Encode`, `Decode`), and `with_at` in place when nothing reads the array after it. Measured on `sha256` and `gzip`.

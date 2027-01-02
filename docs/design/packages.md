@@ -180,8 +180,8 @@ compiler/abi/src/
 | `callconv/callconv.qdx` | `callconv.rs` | `loose_places` in `layout.qdx` |
 | `callconv/registers.qdx` | `callconv/reg.rs` | Written out where it is needed, as `in_ymm` |
 
-- **Fields are described, not given as types.** The rules need to know how a field is stored, how many different values it has, whether it is always an address, and the cases it has if it is a union. `CaseShape` holds this for one case. One function, `number_union`, numbers a union alone and a union with others nested in it, where there were two. `qdx_ty_utils` will work these out from a type and ask `qdx_abi`. Until it is a package, `compiler/check/checked` does. `rustc` does it the same way.
-- **This removes the circle inside `check/checked`.** `Shapes` keeps the numbers of union cases, and the code that makes those numbers reads `Shapes`. Once the numbers are a type of `qdx_abi`, the checked tree uses `qdx_abi` and nothing of `qdx_ty_utils`. `AddressCase` and `NestedCase` had a type and have none now, since it is always the type of the only field of that case. `NumberRead`, which `BlockForm` contains, moved from `compiler/check/builtins` with the numbers themselves.
+- **Fields are described, not given as types.** The rules need to know how a field is stored, how many different values it has, whether it is always an address, and the cases it has if it is a union. `CaseShape` holds this for one case. One function, `number_union`, numbers a union alone and a union with others nested in it, where there were two. `qdx_ty_utils` works these out from a type and asks `qdx_abi`. `rustc` does it the same way.
+- **This removes the circle inside `check/checked`.** `Shapes` keeps the numbers of union cases, and the code that makes those numbers reads `Shapes`. The numbers are a type of `qdx_abi` now, and `Shapes` is in `qdx_ty_utils`. The expressions of the checked tree use neither. Only the record of a whole program has `Shapes` in it. `AddressCase` and `NestedCase` had a type and have none now, since it is always the type of the only field of that case. `NumberRead`, which `BlockForm` contains, moved from `compiler/check/builtins` with the numbers themselves.
 - **The kinds of numbers** of the language, such as `u8`, are turned into a size by `qdx_ty_utils`, so `qdx_abi` needs no package for them.
 - **Which registers** take arguments and results is decided in the code generator, as in Cranelift and LLVM. `qdx_abi` says only which kind a word needs. The lists are in `places/places.qdx` today, and only `codegen`, `runtime` and `places` read them.
 - **Left out** are `layout/coroutine.rs`, vectors without a fixed size and the `repr` options, which qdx does not have, and `layout/ty.rs`, whose trait asks a type for its fields while the layout is worked out. Here the fields are described first.
@@ -316,7 +316,7 @@ All three are built, on 2 January 2027. These parts are left.
 
 ## `qdx_thir`
 
-Status: the table of types is built in `qdx_ty/context`, and nothing uses it yet. The rest is a design. The model is THIR of `rustc` (`rustc_middle/src/thir.rs`, and `rustc_mir_build/src/thir`, which makes it), read on 2 January 2027 at commit `8fa4b7b`.
+Status: the table of types is built in `qdx_ty/context`, and nothing uses it yet. The machine operations and `qdx_ty_utils` are built too. The rest is a design. The model is THIR of `rustc` (`rustc_middle/src/thir.rs`, and `rustc_mir_build/src/thir`, which makes it), read on 2 January 2027 at commit `8fa4b7b`.
 
 - **Job.** A program after its types are checked. Every name is looked up, every expression has its type, and an operator on a type of the program is already the call it stands for. `qdx_mir` is made from it.
 - **In.** The `qdx_hir` of a function and what the checker found out about it.
@@ -340,6 +340,7 @@ qdx_hir -> check -> qdx_thir -> macros and copies -> qdx_mir
 
 - **The table of types is small.** Counted on the compiler building itself on 2 January 2027, after the copies are made, there are 24,765 functions with 586,647 expressions. Types are written in 180,587 places and only 5,945 of them are different. So a number on every expression is 4.7 MB, and comparing two types is comparing two numbers.
 - **`Ty` becomes the number and `TyKind` what it stands for,** as in `rustc`. A `TyKind` has the numbers of the types inside it and not those types, so `Vec[Vec[i64]]` is three entries. That is what makes each type stored once, and why it cannot be the same as the type the checker has today, which holds the types inside it whole.
+- **A number is as fast as the pointer of `rustc`.** Measured on 2 January 2027 with 300 million steps from entry to entry in a list of 6,075. With entries of two words a step took 3.2 ns by pointer in Rust, and 2.6 ns by number in Rust and in `qdx`. With six words it took 3.5, 3.7 and 5.8 ns. The likely cause of the last one is that `qdx` stores a record of more than two words behind an address (`inline-records.md`). A region also moves the values it gives back, so an address could not say which type it is, for the same reason OCaml numbers such values (Filliâtre and Conchon, "Type-Safe Modular Hash-Consing", 2006). How often a type is looked up, and what that costs, is counted when the checker writes the new tree.
 - **The checker keeps its own type for now.** It makes types in most of the places that do, and the rest of `check` is written again after MIR. Where it writes the tree, it puts each type into the table.
 - **The table says which types have a type parameter inside,** as `TypeFlags` in `rustc`, so a copy can leave the others alone. Whether a type is copied or moved, holds a borrow or needs a drop depends on its declaration and its `impl`s, which the table does not know. `rustc` answers those in `rustc_ty_utils` (`common_traits.rs`, `needs_drop.rs`) and keeps the answers. Here they come in `qdx_ty_utils`.
 - **A fixed array is a type from the start.** `TyKind` has an array with its item and its length, and an argument of a type is a type or a number, as `GenericArg` in `rustc`. The tree has an array of written items, and one value repeated, as `Array` and `Repeat` of THIR. No program can write one until the storage is there (`arrays.md`).
@@ -364,8 +365,8 @@ The folders `checked`, `builtins` and `hash` have about 4,500 lines and were pla
 | The tree in `checked/checked.qdx` | `qdx_thir` | `rustc_middle/src/thir.rs` |
 | The operations of the machine, in `builtins` and `checked/machine_ops.qdx` | `intrinsic.qdx` of `qdx_ty`, since MIR has them too | `rustc_middle/src/ty/intrinsic.rs` |
 | The types those take and give | Stays with the checker | `rustc_hir_analysis/src/check/intrinsic.rs` |
-| `layout`, `numbering` and the part of `spread` that asks how a type is stored | `qdx_ty_utils` | `rustc_ty_utils/src/layout.rs` |
-| What changes the functions to store less, in `wrappers`, `spaces` and the rest of `spread` | Stays for the old `ir`, and is written again as passes of MIR | `rustc_mir_transform` |
+| `layout`, `numbering`, `spaces` and the part of `spread` that asks how a type is stored | `qdx_ty_utils` | `rustc_ty_utils/src/layout.rs` |
+| What changes the functions to store less, in `wrappers` and the rest of `spread` | Stays for the old `ir`, and is written again as passes of MIR | `rustc_mir_transform` |
 | `hash` | Stays a folder. It reads the new tree | Nothing with this job |
 
 ### Files
@@ -385,8 +386,8 @@ After each step the compiler makes the same programs as before. So nothing that 
 
 Before them, on 2 January 2027, each file came to be read once for every OS, which is the first part of `I1` (`incremental.md`).
 
-1. `Ty` and `TyKind`, and the table of types, with arrays and numbers as arguments.
-2. `intrinsic.qdx`, and `qdx_ty_utils` with the layouts.
+1. `Ty` and `TyKind`, and the table of types, with arrays and numbers as arguments. Built on 2 January 2027.
+2. `intrinsic.qdx`, and `qdx_ty_utils` with the layouts. Built on 2 January 2027.
 3. `qdx_thir`, and the checker writes it, with types, numbers for variables and the operators of `qdx_ast`.
 4. `Instance` in the place of names. The copies and the macros use it. A type is worked out once for each set of types a function is copied for, and not in every place it stands (`I3`).
 5. What else reads the tree, which is `ambient`, `loops`, `hash`, `test` and the old `ir`. `ir` and `codegen` go on with names as text, so each `Instance` has its text made once, for them.
