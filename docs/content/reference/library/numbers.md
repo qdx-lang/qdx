@@ -19,7 +19,7 @@ In `std/math/generic/number/`, which also declares the trait `Integer`, with `to
 | `x.min(y)`, `x.max(y)` | `T` | The smaller or the larger of two integers of one type. | A few instructions. |
 | `x.clamp(low, high)` | `T` | `low` if `x` is below it, `high` if `x` is above it, and `x` otherwise. Stops if `low` is above `high`. | A few instructions. |
 | `x.to_text()` | `string` | `x` in decimal, with `-` in front if negative. | |
-| `text.parse()` | `Result[T, ParseError]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `ParseError`: `Empty()`, `InvalidDigit(at: i64)`, `TooLarge()` or `TooSmall()`, the last two meaning outside the range of `T`. It reads [floats]({{< relref "/reference/library/numbers#floats" >}}) too. | |
+| `text.parse()` | `Result[T, ParseError]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to. Where nothing says the type, write it, as in `text.parse[i64]()`. A `-` in front is allowed for a signed type. Gives `ParseError`: `Empty()`, `InvalidDigit(at: i64)`, `TooLarge()` or `TooSmall()`, the last two meaning outside the range of `T`. It reads [floats]({{< relref "/reference/library/numbers#floats" >}}) and [big integers]({{< relref "/reference/library/numbers#big-integers" >}}) too, and any type with an `impl` of `Parse@std/text/parse`, whose one function is `from_text(text: &string) -> Result[self, ParseError]`. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
 | `x.byte_count()` | `i64` | How many bytes the type of `x` is wide, from 1 to 8. | |
 | `b.read_le[T](index: i64)`, `b.read_be[T](index: i64)` | `T` | The integer of type `T` in the bytes of `b` from `index`, lowest or highest byte first, for every integer type from `u8` to `i64`. `T` is an `explicit` type parameter and must be written at the call. | One load, one bounds check and, for big-endian multi-byte reads, one byte swap. |
@@ -140,6 +140,47 @@ show: 0.30000000000000004
 to_bits: 4004000000000000
 ```
 
+## Big integers
+
+A `BigInt` in `std/math/big/` is a whole number of any size, with a sign. It never wraps and never runs out of range, and it takes more memory as it grows. Use it where an `i64` is too small, since each operation on it takes many times as long as one on an `i64`.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `big@std/math/big(value: i64)` | `BigInt` | `value` as a `BigInt`. A literal such as `5` is never one by itself. | One allocation. |
+| `text.parse[BigInt@std/math/big]()` | `Result[BigInt, ParseError]` | The number written in `text`, with an optional `-` in front. Gives `Empty()` or `InvalidDigit(at: i64)`, and never `TooLarge()`. | Grows with the square of the digits. |
+| `a + b`, `a - b`, `-a` | `BigInt` | The exact result. | Grows with the digits. |
+| `a * b` | `BigInt` | The exact result. | Grows with the digits of `a` times those of `b`. |
+| `a / b`, `a % b` | `BigInt` | The quotient, rounded toward zero, and what is left, as for an `i64`. Stops if `b` is zero. | As `a * b`. |
+| `a.divide(&b)` | `DividedBig` | Both at once, in `quotient` and `rest`. | As one of them. |
+| `a.to_i64()` | `Option[i64]` | `a` as an `i64`, or `None()` when it does not fit. | A few instructions. |
+| `a.low_word()` | `u64` | The lowest 64 bits of `a`, as an `i64` that wrapped would hold them. | A few instructions. |
+| `a.bit_length()` | `i64` | How many bits `a` takes without its sign, and 0 for zero. | A few instructions. |
+| `a.is_zero()`, `a.is_negative()`, `a.abs()` | `bool`, `bool`, `BigInt` | | A few instructions. |
+| `big_of_natural@std/math/big(value: Natural)` | `BigInt` | A [natural number]({{< relref "/reference/library/numbers#natural-numbers" >}}) as a `BigInt`. | None. |
+
+It is compared, ordered, hashed and shown as other numbers are. An operator takes its two sides, so give a `.clone()` of one that is used again.
+
+```qdx
+fn factorial(n: i64) -> BigInt@std/math/big {
+  let mut product = big@std/math/big(1);
+  for i in 1..n + 1 { product = product * big@std/math/big(i); }
+  product
+}
+
+fn main() -> i64 {
+  print("{}", factorial(30));
+  print("{}", factorial(30) / factorial(28));
+  print("{}", "123456789012345678901234567890".parse[BigInt@std/math/big]().unwrap() % big@std/math/big(97));
+  0
+}
+```
+
+```output
+265252859812191058636308480000000
+870
+52
+```
+
 ## Natural numbers
 
 Arbitrary-precision whole numbers (`Natural`) in `std/math/generic/natural/`, and IEEE-754 layout descriptors (`FloatLayout`) in `std/math/generic/number/`, shared by the exact path of the mathematical functions and by exact float formatting in `std/fmt/` and exact float parsing in `std/text/parse/`.
@@ -151,5 +192,6 @@ Arbitrary-precision whole numbers (`Natural`) in `std/math/generic/natural/`, an
 | `n.word_at(index: i64)` | `u64` | The 64 bits from bit `64 * index` up, so `word_at(0)` is `low_word()`. |
 | `n.plus(other)`, `n.minus(smaller)`, `n.size_against(other)` | `Natural`, `Natural`, `i64` | Addition, subtraction (`n >= smaller`), and three-way comparison. |
 | `n.times(factor)`, `n.times_plus(factor, plus)`, `n.times_power_of_ten(power)`, `n.times_power_of_two(power)` | `Natural` | Scaling by a `u64` or by powers of 10 or 2. |
+| `n.divide(divisor: &Natural)` | `Divided` | The whole part of the quotient in `quotient` and what is left in `rest`. Stops if the divisor is zero. |
 | `n.product(other)`, `n.divide_by(divisor: u64)`, `n.without_low_bits(count: i64)` | `Natural` | The product of two naturals, the whole part of a quotient, and the value without its lowest `count` bits. |
 | `x.layout()`, `l.exponent_past_largest()`, `l.smallest_unit()`, `l.infinity_bits()` | `FloatLayout`, `i64`, `i64`, `Natural` | Precision, exponent range and infinity bit pattern for `f16`, `bf16`, `f32`, `f64` and `f128`. |

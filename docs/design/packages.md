@@ -13,6 +13,8 @@ Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possi
 
 "Uses nothing" means no other package of the compiler. Every package uses `std`, which has what `rustc` keeps in `rustc_arena`, `rustc_index`, `rustc_hashes`, `rustc_serialize` and most of `rustc_data_structures`.
 
+`std` also reads the numbers of a program, with `parse` for floats and `BigInt` (`std/math/big`) for whole numbers before their type is known. `rustc` has `rustc_apfloat` for floats, since it cannot rely on those of the machine it runs on. `qdx` calculates them the same way everywhere.
+
 ## The lowest packages
 
 ```
@@ -54,6 +56,13 @@ Counted on 2 January 2027, `ir`, `places`, `runtime` and `codegen` use only thre
 `qdx_x86` and `qdx_object` know nothing of `qdx`, so a compiler, a linker or a debugger written in `qdx` could use them. They stay in this repository and are published from it one by one, as `cranelift-assembler-x64` is from the repository of Wasmtime. A change to the language then still reaches them in the same commit as the compiler. `qdx add` of a workspace member (`manifest.md`) is what makes this possible, and it is not built yet.
 
 Such a package takes everything it needs from its caller, and has no name, text or limit in it that is a choice of the compiler.
+
+Before one is published it needs these.
+
+1. `qdx add` of one package from a repository that has several.
+2. A `version` in its `qdx.json`, and a page that says what it does and what it leaves out.
+3. What a program other than the compiler needs of it. The compiler uses only a part, and the rest is listed in the section of each package.
+4. A name without `qdx_`, if it is free then.
 
 ## Where macros run
 
@@ -288,8 +297,10 @@ Today one tree has two meanings. The parser makes it, `resolve` puts full names 
 tokens -> parse -> qdx_ast -> resolve -> qdx_hir -> check -> checked tree
 ```
 
-- **`qdx_ast` must not know** what a name means, whether it is a record or a union, and anything that is worked out. It uses `qdx_span` and the numbers a literal is read into.
+- **`qdx_ast` must not know** what a name means, whether it is a record or a union, and anything that is worked out. It uses only `qdx_span`. A number is kept as the text it was written with, as in `token::Lit` of `rustc_ast`, and is read on the way to `qdx_hir`.
 - **A written type is its own kind,** with its place in the source, as `Ty` of `rustc_ast/src/ast.rs`. Today a written type has no room for its place, so the parser puts it behind the name as text (`pack_site`), and `resolve` takes it off again. That goes.
+- **It has every branch of a `target os` block.** Today the parser is told the OS and keeps only its branch, so a file is read again for each OS. `incremental.md` (`I1`) wants it read once, and `resolve` picks the branch then.
+- **Nothing written is lost.** Lifetimes are in it, which the parser takes out of a type today. A type can have a number in it, which fixed arrays need (`arrays.md`).
 - **The parser writes nothing out.** Names such as `%items`, which it makes for a `for` today, belong to the next step.
 - **A name is a record** with its text and its place, and not plain text, which leaves room for `macro` (Where macros run).
 - **`resolve` makes the second tree,** as `rustc_ast_lowering` does. `while` and `for` become one kind of loop there, and a derive becomes an `impl`.

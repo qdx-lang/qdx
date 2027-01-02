@@ -1,0 +1,92 @@
+pub record Divided { quotient: Natural, rest: Natural }
+
+const limb_base: u64 = 1 << 32
+
+const low_limb: u64 = limb_base - 1
+
+pub const fn divide(self: &Natural, divisor: &Natural) -> Divided {
+  if divisor.is_zero() { panic("a natural number was divided by zero") };
+  if self.size_against(divisor) < 0 { Divided(quotient: natural_of(0), rest: self.clone()) }
+  else if divisor.limbs.len() == 1 {
+    let quotient = self.clone().divide_by(divisor.low_word());
+    let rest = self.clone().minus(&quotient.product(divisor));
+    Divided(quotient: quotient, rest: rest)
+  } else { self.divide_by_limbs(divisor) }
+}
+test divide_gives_a_quotient_and_a_rest_below_the_divisor {
+  let divisor = natural_of(0xFFFFFFFFFFFFFFFF).times_power_of_two(33).plus(&natural_of(7));
+  let quotient = natural_of(0x8000000000000001).times_power_of_ten(25);
+  let rest = divisor.clone().minus(&natural_of(1));
+  let divided = quotient.product(&divisor).plus(&rest).divide(&divisor);
+  divided.quotient == quotient and divided.rest == rest
+}
+test divide_takes_back_a_digit_that_was_guessed_too_large {
+  let top = natural_of(0x80000000).times_power_of_two(64).plus(&natural_of(0));
+  let divisor = natural_of(0x80000000).times_power_of_two(32).plus(&natural_of(0xFFFFFFFF));
+  let divided = top.divide(&divisor);
+  divided.quotient.product(&divisor).plus(&divided.rest) == top and divided.rest.size_against(&divisor) < 0
+    and natural_of(5).divide(&divisor).quotient.is_zero() and natural_of(5).divide(&divisor).rest == natural_of(5)
+}
+test divide_refuses_zero stops "a natural number was divided by zero" { natural_of(1).divide(&natural_of(0)).quotient.is_zero() }
+
+const fn divide_by_limbs(self: &Natural, divisor: &Natural) -> Divided {
+  let count = divisor.limbs.len();
+  let shift = count * bits_per_limb - divisor.bit_length();
+  let below = divisor.times_power_of_two(shift);
+  let mut rest = self.times_power_of_two(shift).limbs;
+  while rest.len() <= self.limbs.len() { rest = rest.push(0); }
+  let digits = rest.len() - count;
+  let mut quotient = zero_limbs(digits, vec_with_capacity(digits));
+  let mut place = digits - 1;
+  while place >= 0 {
+    let guess = guess_digit(&rest, &below, place + count);
+    let taken = rest.take_product(&below, guess, place);
+    rest = taken.limbs;
+    let digit = if taken.went_below { rest = rest.put_back(&below, place); guess - 1 } else { guess };
+    quotient = quotient.with_at(place, u32(digit));
+    place = place - 1;
+  }
+  Divided(quotient: Natural(limbs: quotient.without_top_zeros()), rest: Natural(limbs: rest.without_top_zeros()).without_low_bits(shift))
+}
+
+const fn guess_digit(rest: &Vec[u32], divisor: &Natural, top: i64) -> u64 {
+  let count = divisor.limbs.len();
+  let first = divisor.limb_at(count - 1);
+  let second = divisor.limb_at(count - 2);
+  let pair = (u64(rest.at(top)) << bits_per_limb) | u64(rest.at(top - 1));
+  let next = u64(rest.at(top - 2));
+  let mut guess = pair / first;
+  let mut left = pair - guess * first;
+  while left < limb_base and (guess >= limb_base or guess * second > ((left << bits_per_limb) | next)) {
+    guess = guess - 1;
+    left = left + first;
+  }
+  guess
+}
+
+record Taken { limbs: Vec[u32], went_below: bool }
+
+const fn take_product(self: Vec[u32], divisor: &Natural, factor: u64, place: i64) -> Taken {
+  let mut limbs = self;
+  let mut carry: u64 = 0;
+  let mut borrow: u64 = 0;
+  for index in 0..divisor.limbs.len() + 1 {
+    let product = divisor.limb_at(index) * factor + carry;
+    carry = product >> bits_per_limb;
+    let left = limb_base + u64(limbs.at(place + index)) - (product & low_limb) - borrow;
+    limbs = limbs.with_at(place + index, u32(left));
+    borrow = 1 - (left >> bits_per_limb);
+  }
+  Taken(limbs: limbs, went_below: borrow == 1)
+}
+
+const fn put_back(self: Vec[u32], divisor: &Natural, place: i64) -> Vec[u32] {
+  let mut limbs = self;
+  let mut carry: u64 = 0;
+  for index in 0..divisor.limbs.len() + 1 {
+    let sum = u64(limbs.at(place + index)) + divisor.limb_at(index) + carry;
+    limbs = limbs.with_at(place + index, u32(sum));
+    carry = sum >> bits_per_limb;
+  }
+  limbs
+}

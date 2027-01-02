@@ -1,0 +1,149 @@
+pub opaque record BigInt { negative: bool, size: Natural@std/math/generic/natural }
+
+fn signed(size: Natural@std/math/generic/natural, negative: bool) -> BigInt { BigInt(negative: negative and not size.is_zero(), size: size) }
+
+fn size_of(value: i64) -> u64 { if value < 0 { u64(0) - u64(value) } else { u64(value) } }
+
+pub fn big(value: i64) -> BigInt { signed(natural_of@std/math/generic/natural(size_of(value)), value < 0) }
+test big_holds_every_i64 {
+  big(0).to_i64() == Some(value: 0) and big(smallest[i64]()).to_i64() == Some(value: smallest[i64]()) and big(largest[i64]()).to_i64() == Some(value: largest[i64]())
+    and big(smallest[i64]()).show() == "-9223372036854775808"
+}
+
+pub fn big_of_natural(value: Natural@std/math/generic/natural) -> BigInt { signed(value, false) }
+test big_of_natural_is_never_negative { big_of_natural(natural_of@std/math/generic/natural(0xFFFFFFFFFFFFFFFF)).show() == "18446744073709551615" }
+
+pub fn is_zero(self: &BigInt) -> bool { self.size.is_zero() }
+
+pub fn is_negative(self: &BigInt) -> bool { self.negative }
+
+pub fn abs(self: BigInt) -> BigInt { signed(self.size, false) }
+test abs_takes_the_sign_away { big(-7).abs() == big(7) and big(7).abs() == big(7) }
+
+pub fn bit_length(self: &BigInt) -> i64 { self.size.bit_length() }
+test bit_length_leaves_the_sign_out { big(-256).bit_length() == 9 and big(255).bit_length() == 8 and big(0).bit_length() == 0 }
+
+pub fn low_word(self: &BigInt) -> u64 { if self.negative { u64(0) - self.size.low_word() } else { self.size.low_word() } }
+test low_word_keeps_the_lowest_64_bits { big(-1).low_word() == 0xFFFFFFFFFFFFFFFF and (big(largest[i64]()) * big(4)).low_word() == 0xFFFFFFFFFFFFFFFC }
+
+pub fn to_i64(self: &BigInt) -> Option[i64] {
+  let smallest_one = self.negative and self.size == natural_of@std/math/generic/natural(1).times_power_of_two(63);
+  if self.bit_length() < 64 or smallest_one { Some(value: i64(self.low_word())) } else { None() }
+}
+test to_i64_refuses_one_past_either_end {
+  (big(largest[i64]()) + big(1)).to_i64() == None() and (big(smallest[i64]()) - big(1)).to_i64() == None() and (big(largest[i64]()) + big(0)).to_i64() == Some(value: largest[i64]())
+}
+
+impl Clone for BigInt {
+  const fn clone(self: &BigInt) -> BigInt { BigInt(negative: self.negative, size: self.size.clone()) }
+}
+
+impl Equal for BigInt {
+  const fn equals(self: &BigInt, other: &BigInt) -> bool { self.negative == other.negative and self.size == other.size }
+}
+
+impl Hash for BigInt {
+  const fn hash[H: Hasher](self: &BigInt, state: H) -> H { self.size.limbs.fold(state.mix(if self.negative { 1 } else { 0 }), |mixed, limb| mixed.mix(i64(limb))) }
+}
+
+impl Order for BigInt {
+  const fn order(self: &BigInt, other: &BigInt) -> i64 {
+    if self.negative != other.negative { if self.negative { -1 } else { 1 } }
+    else if self.negative { other.size.size_against(&self.size) }
+    else { self.size.size_against(&other.size) }
+  }
+}
+
+impl Add for BigInt {
+  fn add(self: BigInt, other: BigInt) -> BigInt {
+    if self.negative == other.negative { signed(self.size.plus(&other.size), self.negative) }
+    else if self.size.size_against(&other.size) >= 0 { signed(self.size.minus(&other.size), self.negative) }
+    else { signed(other.size.minus(&self.size), other.negative) }
+  }
+}
+
+impl Negate for BigInt {
+  fn neg(self: BigInt) -> BigInt { signed(self.size, not self.negative) }
+}
+
+impl Subtract for BigInt {
+  fn sub(self: BigInt, other: BigInt) -> BigInt { self + -other }
+}
+
+impl Multiply for BigInt {
+  fn mul(self: BigInt, other: BigInt) -> BigInt { signed(self.size.product(&other.size), self.negative != other.negative) }
+}
+
+pub record DividedBig { quotient: BigInt, rest: BigInt }
+
+pub fn divide(self: &BigInt, divisor: &BigInt) -> DividedBig {
+  if divisor.is_zero() { panic("a big integer was divided by zero") };
+  let divided = self.size.divide(&divisor.size);
+  DividedBig(quotient: signed(divided.quotient, self.negative != divisor.negative), rest: signed(divided.rest, self.negative))
+}
+test divide_rounds_toward_zero_as_an_i64_does {
+  let both: fn(i64, i64) -> bool = |a, b| {
+    let divided = big(a).divide(&big(b));
+    divided.quotient == big(a / b) and divided.rest == big(a % b)
+  };
+  let whole = (big(10) * big(largest[i64]())).divide(&big(10));
+  both(7, 2) and both(-7, 2) and both(7, -2) and both(-7, -2) and both(6, 3) and whole.quotient == big(largest[i64]()) and whole.rest.is_zero()
+}
+test divide_refuses_zero stops "a big integer was divided by zero" { big(1).divide(&big(0)).quotient.is_zero() }
+
+impl Divide for BigInt {
+  fn div(self: BigInt, other: BigInt) -> BigInt { self.divide(&other).quotient }
+}
+
+impl Remainder for BigInt {
+  fn rem(self: BigInt, other: BigInt) -> BigInt { self.divide(&other).rest }
+}
+
+const digits_at_once: i64 = 9
+
+const digits_base: u64 = 1_000_000_000
+
+impl Show for BigInt {
+  fn show(self: &BigInt) -> string {
+    let mut groups = empty_vec();
+    let mut left = self.size.clone();
+    while not left.is_zero() {
+      let next = left.clone().divide_by(digits_base);
+      let digits = (left.low_word() - next.low_word() * digits_base).to_text();
+      groups = groups.push(if next.is_zero() { digits } else { "0".repeat(digits_at_once - digits.len()) ++ digits });
+      left = next;
+    }
+    if groups.is_empty() { "0" } else { (if self.negative { "-" } else { "" }) ++ groups.reverse().join("") }
+  }
+  test show_writes_the_zeros_inside_a_number { (big(1_000_000_000) * big(1_000_000_000) + big(7)).show() == "1000000000000000007" and big(0).show() == "0" and big(-50).show() == "-50" }
+  test show_writes_what_parse_reads {
+    let text = "-123456789012345678901234567890";
+    text.parse[BigInt]().unwrap().show() == text and "-0".parse[BigInt]() == Ok(value: big(0)) and "12x4".parse[BigInt]() == Err(error: InvalidDigit(at: 2)) and "".parse[BigInt]() == Err(error: Empty())
+  }
+}
+
+impl Display for BigInt {}
+
+impl Report for BigInt {
+  fn is_simple(self: &BigInt) -> bool { true }
+  fn is_flat(self: &BigInt) -> bool { true }
+  fn outline(self: &BigInt) -> string { self.show() }
+  fn shallow(self: &BigInt) -> string { self.show() }
+  fn report_text(self: &BigInt) -> string { self.show() ++ "\n" }
+  fn first_difference(self: &BigInt, other: &BigInt, path: string) -> Difference { self.show().first_difference(&other.show(), path) }
+}
+
+impl Parse@std/text/parse for BigInt {
+  fn from_text(text: &string) -> Result[BigInt, ParseError] {
+    let negative = text.starts_with("-");
+    let mut size = natural_of@std/math/generic/natural(0);
+    for index in (if negative { 1 } else { 0 })..text.len() {
+      let digit = text.byte_at(index);
+      if digit < '0' or digit > '9' { not_a_digit(index)?; };
+      size = size.times_plus(10, u64(digit - '0'));
+    }
+    Ok(value: signed(size, negative))
+  }
+}
+
+fn not_a_digit(index: i64) -> Result[(), ParseError] { Err(error: InvalidDigit(at: index)) }

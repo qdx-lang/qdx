@@ -85,30 +85,36 @@ fn int_kind_from_ty(t: &Ty@compiler/source) -> IntKind@compiler/source {
 const word_bits: i64 = 64
 
 fn quad_literal(files: &SourceMap@qdx_span, at: Span@qdx_span, value: WrittenFloat@compiler/source, shown: &string) -> ExprKind@compiler/check/checked {
-  let bits = float_exact_bits(files, &at, value, shown, FkF128@compiler/source());
-  let low = bits.exact_low_word();
-  let high = bits.exact_shr(word_bits).exact_low_word();
+  let quad = value.read_as[f128](files, &at, shown, FkF128@compiler/source());
   KBuiltin(which: MFloat@compiler/check/builtins(op: FoFromWords()),
-    args: [at.word_at(high), at.word_at(low)].to_vec())
+    args: [at.word_at(i64(quad.raw_high_word())), at.word_at(i64(quad.raw_low_word()))].to_vec())
 }
 
 fn word_at(self: Span@qdx_span, word: i64) -> Expr@compiler/check/checked { Expr@compiler/check/checked(at: self, kind: box(KInt(value: word))) }
 
-fn float_exact_bits(files: &SourceMap@qdx_span, at: &Span@qdx_span, value: WrittenFloat@compiler/source, shown: &string, kind: FloatKind@compiler/source)
-  -> ExactInt@compiler/source {
-  match value.calculate_as(&kind.format_of()) {
-    FvValue(bits) => bits,
-    FvTooLarge() => fail@compiler/report(files, at, &(shown ++ " is too large for " ++ kind.float_kind_name()))
+const digit_separator: string = "_"
+
+fn read_as[T: Float + Parse@std/text/parse](self: &WrittenFloat@compiler/source, files: &SourceMap@qdx_span, at: &Span@qdx_span, shown: &string, kind: FloatKind@compiler/source) -> T {
+  match self.text.clone().replace(&digit_separator, "").parse[T]() {
+    Ok(found) => if self.negated { -found } else { found },
+    Err(_) => fail@compiler/report(files, at, &(shown ++ " is too large for " ++ kind.float_kind_name()))
   }
 }
 
 fn float_bits(files: &SourceMap@qdx_span, at: &Span@qdx_span, value: WrittenFloat@compiler/source, shown: &string, kind: FloatKind@compiler/source) -> i64 {
-  float_exact_bits(files, at, value, shown, kind).exact_low_word()
+  let word = match kind {
+    FkF16() => i64(value.read_as[f16](files, at, shown, kind).to_bits()),
+    FkBf16() => i64(value.read_as[bf16](files, at, shown, kind).to_bits()),
+    FkF32() => i64(value.read_as[f32](files, at, shown, kind).to_bits()),
+    FkF64() => i64(value.read_as[f64](files, at, shown, kind).to_bits()),
+    FkF128() => panic("an f128 does not fit in one word")
+  };
+  word
 }
 test float_bits_sets_the_sign_of_every_value_but_zero {
   let at = span_of@qdx_span(1, 1);
-  let minus_two = WfLiteral@compiler/source(value: ExactDecimal@compiler/source(digits: (-2).exact_from_int@compiler/source(), tens: 0));
-  let nothing = WfNegated@compiler/source(of: box(WfLiteral@compiler/source(value: ExactDecimal@compiler/source(digits: exact_zero@compiler/source(), tens: -1))));
+  let minus_two = WrittenFloat@compiler/source(text: "2.0", negated: true);
+  let nothing = WrittenFloat@compiler/source(text: "0.0", negated: true);
   float_bits(&one_file@qdx_span("a.qdx"), &at, minus_two.clone(), "-2.0", FkF64@compiler/source()) == i64(u64(0xC000000000000000))
     and float_bits(&one_file@qdx_span("a.qdx"), &at, minus_two, "-2.0", FkF32@compiler/source()) == 0xC0000000
     and float_bits(&one_file@qdx_span("a.qdx"), &at, nothing, "-0.0", FkF64@compiler/source()) == 0
@@ -169,13 +175,13 @@ fn int_vector_op(self: ArithOp@compiler/check/checked, elem: IntKind@compiler/so
   })
 }
 
-fn finalize_literal(self: &Solver@compiler/check/context, files: &SourceMap@qdx_span, at: &Span@qdx_span, value: &ExactInt@compiler/source,
+fn finalize_literal(self: &Solver@compiler/check/context, files: &SourceMap@qdx_span, at: &Span@qdx_span, value: &BigInt@std/math/big,
   hex: bool, text: &string, of: Itype@compiler/check/context) -> ExprKind@compiler/check/checked {
   let kind = self.concrete_int_kind(files, of);
-  match value.exact_to_canonical(kind, hex) {
+  match kind.fit_exact(&value, hex) {
     Some(word) => KInt(value: word),
     None() => {
-      let shown = if text.len() > 0 { text } else { &value.clone().exact_to_text() };
+      let shown = if text.len() > 0 { text } else { &value.show() };
       if hex {
         fail@compiler/report(files, at, &("number " ++ shown ++ " does not fit in " ++ kind.int_kind_name()
           ++ " (" ++ kind.int_bits().to_text() ++ " bits)"))
