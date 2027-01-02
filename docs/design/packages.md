@@ -1,6 +1,6 @@
 # The packages of the compiler
 
-Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is designed. The others follow one at a time, from the lowest up.
+Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with `qdx_target`. The others follow one at a time, from the lowest up.
 
 ## How a package is designed
 
@@ -113,7 +113,7 @@ compiler/abi/src/
     registers.qdx      which kind of register a word needs
 ```
 
-| File | In `rustc_abi` | Today |
+| File | In `rustc_abi` | Before |
 | --- | --- | --- |
 | `storage.qdx` | `lib.rs` (`Size`, `Align`, `Primitive`) | `StoredAs` and `FieldPlace` in `check/checked/packing.qdx` |
 | `free_numbers.qdx` | `wrapping_range.rs`, and `Niche` in `lib.rs` | `lowest_address` and the counts of values in `numbering.qdx` |
@@ -124,11 +124,11 @@ compiler/abi/src/
 | `callconv/callconv.qdx` | `callconv.rs` | `loose_places` in `layout.qdx` |
 | `callconv/registers.qdx` | `callconv/reg.rs` | Written out where it is needed, as `in_ymm` |
 
-- **Fields are described, not given as types.** The rules need to know how a field is stored, how many different values it has, whether it is always an address, and the cases it has if it is a union. `qdx_ty_utils` works these out from a type and asks `qdx_abi`. `rustc` does it the same way.
-- **This removes the circle inside `check/checked`.** `Shapes` keeps the numbers of union cases, and the code that makes those numbers reads `Shapes`. Once the numbers are a type of `qdx_abi`, `qdx_checked` uses `qdx_abi` and nothing of `qdx_ty_utils`. `AddressCase` and `NestedCase` contain a type today and get the description of the field in its place. `NumberRead`, which `BlockForm` contains, moves from `qdx_builtins` to `qdx_abi`.
+- **Fields are described, not given as types.** The rules need to know how a field is stored, how many different values it has, whether it is always an address, and the cases it has if it is a union. `CaseShape` holds this for one case. One function, `number_union`, numbers a union alone and a union with others nested in it, where there were two. `qdx_ty_utils` will work these out from a type and ask `qdx_abi`. Until it is a package, `compiler/check/checked` does. `rustc` does it the same way.
+- **This removes the circle inside `check/checked`.** `Shapes` keeps the numbers of union cases, and the code that makes those numbers reads `Shapes`. Once the numbers are a type of `qdx_abi`, `qdx_checked` uses `qdx_abi` and nothing of `qdx_ty_utils`. `AddressCase` and `NestedCase` had a type and have none now, since it is always the type of the only field of that case. `NumberRead`, which `BlockForm` contains, moved from `compiler/check/builtins` with the numbers themselves.
 - **The kinds of numbers** of the language, such as `u8`, are turned into a size by `qdx_ty_utils`, so `qdx_abi` needs no package for them.
 - **Which registers** take arguments and results is decided in `qdx_target`, since it differs between processors. `qdx_abi` says only which kind a word needs. The lists are in `places/places.qdx` today.
 - **Left out** are `layout/coroutine.rs`, vectors without a fixed size and the `repr` options, which qdx does not have, and `layout/ty.rs`, whose trait asks a type for its fields while the layout is worked out. Here the fields are described first.
 - **One difference in the folders.** `rustc` has `layout.rs` beside `layout/`. In qdx a folder is a module of its own and two modules cannot use each other, so `layout.qdx` is inside `layout/`.
 
-It is built when the packages are, since it changes code and does not only move it. The compiler writes the same programs before and after.
+The compiler writes the same programs as before it was built.

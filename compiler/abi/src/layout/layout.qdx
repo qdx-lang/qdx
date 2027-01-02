@@ -1,0 +1,100 @@
+#[derive(Copy)]
+record SlotStored { slot: i64, stored: StoredAs@qdx_abi }
+
+record SlotPlaced { slot: i64, place: FieldPlace@qdx_abi }
+
+record Packing { gap_start: i64, gap_end: i64, end: i64, placed: Vec[SlotPlaced] }
+
+fn with_slots(self: &Vec[StoredAs@qdx_abi]) -> Vec[SlotStored] {
+  let mut fields: Vec[SlotStored] = vec_with_capacity(self.len());
+  for slot in 0..self.len() { fields = fields.push(SlotStored(slot: slot, stored: self.at(slot))); }
+  fields
+}
+
+fn with_place(self: Packing, field: SlotStored, offset: i64) -> Packing {
+  let mut updated = self;
+  updated.placed = updated.placed.push(SlotPlaced(slot: field.slot, place: FieldPlace@qdx_abi(offset: offset, stored: field.stored)));
+  updated
+}
+
+fn with_field(self: Packing, field: SlotStored) -> Packing {
+  let size = field.stored.storage_size();
+  let in_gap = self.gap_end - size;
+  if in_gap >= self.gap_start { let mut updated = self.with_place(field, in_gap); updated.gap_end = in_gap; updated }
+  else {
+    let old_end = self.end;
+    let offset = old_end.align_up@qdx_abi(size);
+    let placed = { let mut updated = self.with_place(field, offset); updated.end = offset + size; updated };
+    if offset > old_end { let mut updated = placed; updated.gap_start = old_end; updated.gap_end = offset; updated } else { placed }
+  }
+}
+
+pub fn pack_places(self: &Vec[StoredAs@qdx_abi], start: i64) -> Vec[FieldPlace@qdx_abi] {
+  if self.all(|s| s == AsWord@qdx_abi()) { self.word_places(start) }
+  else {
+    self.with_slots()
+      .sort_by(|f| (-f.stored.storage_size(), f.slot))
+      .fold(Packing(gap_start: 0, gap_end: 0, end: start, placed: empty_vec()), |p, f| p.with_field(f))
+      .placed.sort_by(|p| p.slot).map(|p| p.place)
+  }
+}
+test pack_places_puts_the_largest_fields_first {
+  [AsU8@qdx_abi(), AsWord@qdx_abi(), AsI32@qdx_abi(), AsU8@qdx_abi()].to_vec().pack_places(0).map(|p| p.offset) == [12, 0, 8, 13].to_vec()
+}
+test pack_places_fills_the_word_of_the_case_number_with_small_fields {
+  [AsWord@qdx_abi(), AsU8@qdx_abi(), AsU32@qdx_abi()].to_vec().pack_places(1).map(|p| p.offset) == [8, 3, 4].to_vec()
+    and [AsU32@qdx_abi(), AsU32@qdx_abi()].to_vec().pack_places(1).map(|p| p.offset) == [4, 8].to_vec()
+}
+test pack_places_fills_the_room_before_a_vector {
+  [AsWord@qdx_abi(), AsVector@qdx_abi(), AsWord@qdx_abi()].to_vec().pack_places(1).map(|p| p.offset) == [24, 32, 16].to_vec()
+}
+
+pub fn word_places(self: &Vec[StoredAs@qdx_abi], start: i64) -> Vec[FieldPlace@qdx_abi] {
+  let mut places: Vec[FieldPlace@qdx_abi] = vec_with_capacity(self.len());
+  let mut end = start;
+  for wanted in self {
+    let stored = if wanted.is_vector() { AsVector@qdx_abi() } else { AsWord@qdx_abi() };
+    let offset = end.align_up@qdx_abi(stored.storage_size());
+    places = places.push(FieldPlace@qdx_abi(offset: offset, stored: stored));
+    end = offset + stored.storage_size();
+  }
+  places
+}
+test word_places_gives_each_field_a_word_in_the_order_they_are_declared {
+  [AsU8@qdx_abi(), AsVector@qdx_abi(), AsU8@qdx_abi()].to_vec().word_places(8) == [
+    FieldPlace@qdx_abi(offset: 8, stored: AsWord@qdx_abi()),
+    FieldPlace@qdx_abi(offset: 32, stored: AsVector@qdx_abi()),
+    FieldPlace@qdx_abi(offset: 64, stored: AsWord@qdx_abi())
+  ].to_vec()
+}
+
+pub fn block_size(self: &Vec[FieldPlace@qdx_abi], start: i64) -> i64 {
+  let end = self.fold(start, |end, p| end.max(p.offset + p.stored.storage_size()));
+  end.align_up@qdx_abi(self.fold(word_size@std/arch, |align, p| align.max(p.stored.storage_size())))
+}
+test block_size_rounds_a_block_up_to_its_largest_field_and_at_least_a_word {
+  [AsU8@qdx_abi(), AsU8@qdx_abi()].to_vec().pack_places(0).block_size(0) == 8
+    and empty_vec[FieldPlace@qdx_abi]().block_size(0) == 0
+    and [AsWord@qdx_abi(), AsU8@qdx_abi()].to_vec().pack_places(1).block_size(1) == 16
+    and [AsVector@qdx_abi(), AsU8@qdx_abi()].to_vec().pack_places(0).block_size(0) == 64
+}
+
+
+pub fn closure_places(in_vector: &Vec[bool]) -> Vec[FieldPlace@qdx_abi] {
+  in_vector.map(|is_vector| if is_vector { AsVector@qdx_abi() } else { AsWord@qdx_abi() }).word_places(closure_header_bytes)
+}
+test closure_places_puts_what_a_closure_holds_after_its_header {
+  closure_places(&[false, true, false].to_vec()).map(|p| p.offset) == [8, 32, 64].to_vec()
+}
+
+pub fn array_stride(self: &[FieldPlace@qdx_abi]) -> i64 {
+  let end = self.fold(1, |end, p| end.max(p.offset + p.stored.storage_size()));
+  let mut size = 1;
+  while size < end { size = size * 2; }
+  size
+}
+test array_stride_is_a_power_of_two_that_an_index_is_shifted_by {
+  [AsWord@qdx_abi(), AsU8@qdx_abi(), AsWord@qdx_abi()].to_vec().pack_places(0).array_stride() == 32
+    and [AsWord@qdx_abi(), AsWord@qdx_abi()].to_vec().pack_places(0).array_stride() == 16
+    and [AsU8@qdx_abi(), AsU8@qdx_abi(), AsU8@qdx_abi()].to_vec().pack_places(0).array_stride() == 4
+}
