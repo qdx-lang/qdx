@@ -41,7 +41,7 @@ arena/                 a program
 - No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.
 - The facts about the machine are in `std/arch`, the runtime counter words in `std/runtime`, and Linux's own calls and numbers in `std/os/syscall/linux`, each a directory of its own written with its address, as in `page_size@std/arch` and `sys_write@std/os/syscall/linux`. The [library]({{< relref "/reference/library/system#the-machine" >}}) lists them.
 
-To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then look it up in `std/prelude/prelude.qdx`, which gives its directory. A bare name after a dot is searched first in the directory of the value's type, before the file's directory or the prelude's modules, using its receiver type (for example `fn size(self: Point`).
+To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then look it up in `std/src/prelude/prelude.qdx`, which gives its directory. A bare name after a dot is searched first in the directory of the value's type, before the file's directory or the prelude's modules, using its receiver type (for example `fn size(self: Point`).
 
 ### Packages
 

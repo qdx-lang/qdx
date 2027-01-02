@@ -99,7 +99,6 @@ This part of qdx is going to change. The plan is that memory will be freed autom
 You now know the parts of qdx that you will use every day. Here are some ideas for what to do next.
 
 - Write a small program that you need yourself. This is the best way to learn any language.
-- Compare your score program with the one in `examples/scores`.
 - Read the source of the library. `std/collections/vec` contains most of what you used in chapter 4.
 - Learn about [macros]({{< relref "/reference/language/macros" >}}), which generate code at compile time. `#[derive(...)]` is built with them.
 - Use the [reference]({{< relref "/reference" >}}) when you need the details of a feature or a function.

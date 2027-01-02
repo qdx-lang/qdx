@@ -148,7 +148,7 @@ test players_are_listed_by_name {
 ```
 
 ```sh
-bootstrap/qdx run scores.qdx -- examples/scores/scores.txt
+bootstrap/qdx run scores.qdx -- scores.txt
 ```
 
 ```text
@@ -182,7 +182,7 @@ This is the output you saw in chapter 1, now from your own program.
 {{< answer "Answer to exercise 3" >}}
 ```qdx
 fn main() -> Result[i64, IoError@std/os] {
-  let text = read_text@std/os("examples/scores/scores.txt")?;
+  let text = read_text@std/os("scores.txt")?;
   for entry in text.count_words().entries() {
     print("{} {}", entry.value, entry.key);
   }
@@ -203,7 +203,7 @@ fn count_words(self: string) -> Map[string, i64] {
 test a_word_is_counted_each_time { "a b a".count_words().value_of("a") == Some(value: &2) }
 ```
 
-```output
+```text
 2 mira
 1 12
 2 tomas

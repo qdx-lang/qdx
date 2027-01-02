@@ -48,7 +48,7 @@ Three language/compiler features underpin `[T; N]` (two are already built):
 
 After the representation of `O1` (step 3 of `ownership.md`), which decides how a value of a fixed size is stored. Built before it, the storage of arrays would be written twice.
 
-1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/check/checked/layout.qdx`).
+1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/qdx/src/check/checked/layout.qdx`).
 2. Add const integer parameters to `compiler/source`, `compiler/parse` and `compiler/check`.
 3. Add `[T; N]` with `at`, `with_at`, `len` and derived traits (`Equal`, `Order`, `Show`, `Hash`, `Encode`, `Decode`).
 4. Extend static uniqueness in `compiler/ir/unique` to lower array `with_at` in place, and measure on `sha256` and `gzip`.

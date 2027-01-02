@@ -211,7 +211,7 @@ pub record MapEntry[K, V] { key: K, value: V }
 
 ### Hash maps
 
-In `std/collections/map/map.qdx`. The key type has `Equal` and `Hash`, as integers, `bool`, `string`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in. A map of up to 8 entries compares its keys one after another and has no table of buckets.
+In `std/src/collections/map/map.qdx`. The key type has `Equal` and `Hash`, as integers, `bool`, `string`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in. A map of up to 8 entries compares its keys one after another and has no table of buckets.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -262,7 +262,7 @@ same entries: yes
 
 ### Ordered maps
 
-In `std/collections/ordered_map/ordered_map.qdx`. The key type has [ordering]({{< relref "/reference/language/generics#type-parameters" >}}). A changed map shares all entries with the earlier one except those on the path to the changed key, so keeping both costs little. Two ordered maps are equal when they hold the same entries, and they are ordered by their entries in key order.
+In `std/src/collections/ordered_map/ordered_map.qdx`. The key type has [ordering]({{< relref "/reference/language/generics#type-parameters" >}}). A changed map shares all entries with the earlier one except those on the path to the changed key, so keeping both costs little. Two ordered maps are equal when they hold the same entries, and they are ordered by their entries in key order.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |

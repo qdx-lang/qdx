@@ -108,7 +108,7 @@ The mathematical functions, from `exp` to `atanh` below, are for every float typ
 | `quad_from_bits(bits: Natural)` | `Option[f128]` | The `f128` with those 128 bits, or `None()` for an infinity or a NaN. | A comparison. |
 | `x.split_bits()` | `FloatSplit` | The exponent field and the fraction bits of any float, for the exact text methods. | A few instructions, and a `Natural` for `f128`. |
 
-`checked_add`, `checked_sub` and `checked_mul` belong to the trait `Checked` and `try_into` to the trait `Convert`, both in `std/math/generic/number/traits.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `ConversionTarget`, with its functions `from_integer` and `from_float`.
+`checked_add`, `checked_sub` and `checked_mul` belong to the trait `Checked` and `try_into` to the trait `Convert`, both in `std/src/math/generic/number/traits.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `ConversionTarget`, with its functions `from_integer` and `from_float`.
 
 ```qdx
 fn half_of[T: Float](self: T) -> T { self * 0.5 }

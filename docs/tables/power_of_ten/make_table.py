@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate std/math/generic/tables/power_of_ten/power_of_ten.qdx using exact whole-number arithmetic.
+"""Generate std/src/math/generic/tables/power_of_ten/power_of_ten.qdx using exact whole-number arithmetic.
 
 For each integer p in [MIN_POWER, MAX_POWER]:
   k(p) = floor(p * log2(10)) - 127
@@ -66,7 +66,7 @@ def main() -> None:
     ]
     for entry in entries[1:]:
         lines.append(f'  ++ "{entry}"')
-    out_path = Path(__file__).resolve().parents[3] / "std" / "math" / "generic" / "tables" / "power_of_ten" / "power_of_ten.qdx"
+    out_path = Path(__file__).resolve().parents[3] / "std" / "src" / "math" / "generic" / "tables" / "power_of_ten" / "power_of_ten.qdx"
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Wrote {len(entries)} entries ({len(entries) * ENTRY_SIZE} bytes) to {out_path}")
 

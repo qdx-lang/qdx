@@ -59,4 +59,4 @@ Exit status follows `docs/content/reference/commands.md`: `0` on success, `1` on
 
 1. **Phase 1 (`std/fmt` core).** Implement the Wadler-Lindig `doc` renderer and token-stream formatter in `std/fmt`, with unit tests covering every construct, idempotence (`fmt(fmt(x)) == fmt(x)`), and round-trip literal preservation.
 2. **Phase 2 (`compiler/fmt/` bridge & BLAKE3 cache).** Add the `qdx fmt` subcommand, `build/fmt/` executable cache, token handoff, `--check`, and `--stdin`.
-3. **Phase 3 (workspace check).** Verify `parse(fmt(x)) == parse(x)` across `compiler/`, `std/` and `examples/`, and wire `qdx fmt --check` into `lefthook.yml` / CI once the style is settled.
+3. **Phase 3 (workspace check).** Verify `parse(fmt(x)) == parse(x)` across `compiler/`, `std/` and `tasks/`, and wire `qdx fmt --check` into `lefthook.yml` / CI once the style is settled.

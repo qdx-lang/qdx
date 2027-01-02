@@ -15,7 +15,7 @@ In `std/test/report/`, the trait `Report`, `ReportFile`, the `Difference` and `O
 | `claim_untrue(part: string, returned: bool)` | `Outcome` | Failure report for a call claim that returned `false` (or `true` after `not`). |
 | `no_stop(returned: T)` | `Outcome` | Failure report for a `stops` test whose body returned instead of stopping (with `returned.txt` when non-flat). |
 
-In `std/test/run/run.qdx` (re-exported from `std/test/test.qdx` as `run_tests@std/test`), `TestCase`, `listing_line@std/test/run`, `listing_text@std/test/run`, `failure_report@std/test/run`, `find_test@std/test/run`, `run_named_test@std/test/run`, `run_test_cases@std/test/run` and `run_tests@std/test` (over the compiler's `program_tests()`) list and run tests and write their report files through `std/os`.
+In `std/src/test/run/run.qdx` (re-exported from `std/src/test/test.qdx` as `run_tests@std/test`), `TestCase`, `listing_line@std/test/run`, `listing_text@std/test/run`, `failure_report@std/test/run`, `find_test@std/test/run`, `run_named_test@std/test/run`, `run_test_cases@std/test/run` and `run_tests@std/test` (over the compiler's `program_tests()`) list and run tests and write their report files through `std/os`.
 
 ## Benchmarking
 

@@ -7,7 +7,7 @@ Printing, files, the arguments of a program, other processes and command lines.
 
 ## Input and output
 
-Standard output is in `std/fmt/print.qdx`, and stopping a program in `std/runtime/panic/`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `std/os/sys/` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
+Standard output is in `std/src/fmt/print.qdx`, and stopping a program in `std/runtime/panic/`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `std/os/sys/` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ warning: 3 of 10 left
 
 ### Files
 
-Files, directories and paths are in `std/os/file.qdx` and take the address `@std/os`. For `mode`, use `mode_plain@std/os` for an ordinary file and `mode_executable@std/os` for a program. Functions that fail return a `Result` with `IoError@std/os`:
+Files, directories and paths are in `std/src/os/file.qdx` and take the address `@std/os`. For `mode`, use `mode_plain@std/os` for an ordinary file and `mode_executable@std/os` for a program. Functions that fail return a `Result` with `IoError@std/os`:
 
 ```text
 pub union IoError {
@@ -171,7 +171,7 @@ the sheet is empty
 
 ## Arguments and processes
 
-The arguments a program was started with are in `std/os/arguments.qdx` and written bare, except for `args`, which takes its address because so many programs have a name of their own spelled that way. They use the capability `arguments: ()` from `std/os/sys/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
+The arguments a program was started with are in `std/src/os/arguments.qdx` and written bare, except for `args`, which takes its address because so many programs have a name of their own spelled that way. They use the capability `arguments: ()` from `std/os/sys/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -243,7 +243,7 @@ fn main() -> i64 {
 
 ## Command lines
 
-In `std/cli/cli.qdx`. Declares the `CommandLine` trait (over `CliField`, `CliOptionValue` and `CliScalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command). Fields and cases are configured with [notes]({{< relref "/reference/language/generics#notes" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[default = ...]` and `#[value = "name"]` (which overrides the option's placeholder in usage and help text, such as `--save <name>`, instead of using the field name).
+In `std/src/cli/cli.qdx`. Declares the `CommandLine` trait (over `CliField`, `CliOptionValue` and `CliScalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command). Fields and cases are configured with [notes]({{< relref "/reference/language/generics#notes" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[default = ...]` and `#[value = "name"]` (which overrides the option's placeholder in usage and help text, such as `--save <name>`, instead of using the field name).
 
 The type of the command line lists the trait, as in `#[derive(CommandLine@std/cli/derive)]`. A union without fields that is a group of flags, as in `measure: Option[Measure]`, lists `CliOptionValue@std/cli/derive`.
 

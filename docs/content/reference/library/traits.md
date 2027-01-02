@@ -92,7 +92,7 @@ pub trait Hash {
 
 Every integer and float type, `bool`, `bytes`, `string` and `char` have `Hash`. A record or a union with `#[derive(Hash)]` takes its case index and then each field in order, so two values hash alike only when they are equal.
 
-In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `Digest@std/crypto/sha256` state with an `impl Hasher`. Because `Digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mix()` and `.mix_bytes()` come from `Hasher`.
+In `std/src/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `Digest@std/crypto/sha256` state with an `impl Hasher`. Because `Digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mix()` and `.mix_bytes()` come from `Hasher`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -129,7 +129,7 @@ fn main() -> i64 {
 0
 ```
 
-In `std/crypto/blake3/blake3.qdx`, BLAKE3 provides the same one-shot and `Hasher` interface with a 32-byte digest and a `Digest@std/crypto/blake3` state:
+In `std/src/crypto/blake3/blake3.qdx`, BLAKE3 provides the same one-shot and `Hasher` interface with a 32-byte digest and a `Digest@std/crypto/blake3` state:
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -150,7 +150,7 @@ fn main() -> i64 {
 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
 ```
 
-In `std/hash/hash.qdx`, `FastHasher@std/hash/fast` provides a fast, deterministic 64-bit non-cryptographic `Hasher` intended for hash tables and in-memory indexing (not cryptographic security):
+In `std/src/hash/hash.qdx`, `FastHasher@std/hash/fast` provides a fast, deterministic 64-bit non-cryptographic `Hasher` intended for hash tables and in-memory indexing (not cryptographic security):
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |

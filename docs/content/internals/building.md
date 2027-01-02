@@ -17,7 +17,7 @@ bootstrap/qdx run tasks -- check
 2. Prints the processor time of a build, the number of copies of generic functions it made, and, once the last build is done, the memory the new compiler takes to build itself. Compare them with the numbers from before your change to see whether it made the compiler slower to build. [`--stats`]({{< relref "/reference/commands#see-what-a-build-costs" >}}) shows which phase the time went to.
 3. Stops unless the last two builds are identical, byte for byte.
 4. Runs every test against the last build, and 40 random programs of the compiler's fuzzer.
-5. Compiles and runs `examples/scores`, and builds `tasks/` with the last build so that a seed made from it can still run the build program.
+5. Runs [`qdx check`]({{< relref "/reference/commands#check-a-project" >}}) on the whole workspace, so code that nothing uses yet is checked too. That covers `tasks/`, so a seed made from the last build can still run the build program.
 6. Compiles and runs every example on these pages, compares the results, and checks that the [library]({{< relref "/reference/library" >}}) pages name every checked library item and built-in.
 7. Prints how many checks passed and failed, and exits with 0 only if none failed.
 
@@ -45,12 +45,12 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 
 | File | Holds |
 | --- | --- |
-| `tasks/main.qdx` | The choice of task and the count of checks. |
-| `tasks/bootstrap/` | The three compiler builds, the byte-for-byte check and the reseed. |
-| `tasks/suite/` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
-| `tasks/fuzz/` | The runs of the compiler's fuzzer. |
-| `tasks/docs/` | The checks of the code blocks on these pages and of the names in the library pages. |
-| `tasks/floors/` | The check that every page states the processor level and each OS floor `compiler/target` records, that the reasons page states each floor, and that `std/os/syscall/linux` keeps the compiler's Linux floor. |
+| `tasks/src/main.qdx` | The choice of task and the count of checks. |
+| `tasks/src/bootstrap/` | The three compiler builds, the byte-for-byte check and the reseed. |
+| `tasks/src/suite/` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
+| `tasks/src/fuzz/` | The runs of the compiler's fuzzer. |
+| `tasks/src/docs/` | The checks of the code blocks on these pages and of the names in the library pages. |
+| `tasks/src/floors/` | The check that every page states the processor level and each OS floor `compiler/target` records, that the reasons page states each floor, and that `std/os/syscall/linux` keeps the compiler's Linux floor. |
 
 ## The compiler's fuzzer
 

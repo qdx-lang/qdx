@@ -79,7 +79,7 @@ The largest error seen in a logarithm was 0.56 of its doubt, and in `exp_m1` 0.0
 
 ## `f128`
 
-An `f128` is two words of 64 bits, and its functions calculate with whole numbers of two and three words (`std/math/generic/words`). The processor multiplies two words and keeps all 128 bits, so a step took 4.1 ns with three words, against 10.4 ns with three `f64`, which hold fewer digits. There is one quick step, and `std/math/generic/exact/quad.qdx` is the exact path.
+An `f128` is two words of 64 bits, and its functions calculate with whole numbers of two and three words (`std/math/generic/words`). The processor multiplies two words and keeps all 128 bits, so a step took 4.1 ns with three words, against 10.4 ns with three `f64`, which hold fewer digits. There is one quick step, and `std/src/math/generic/exact/quad.qdx` is the exact path.
 
 - **A power** is 2^n times three entries of `wide_power_table` (5 KiB) times a series below 2^-18.
 - **A logarithm** multiplies `x` by three short reciprocals from `wide_reciprocal_table` (11 KiB) and adds their logarithms. Within 2^-19 of 1 the series alone gives it, so no digits cancel.
@@ -102,7 +102,7 @@ The doubts are in units of 2^-64 of the last digit. Those whose name ends in `bi
 | `arc_doubt`, `root_arc_doubt` | 2^41, 2^42 |
 | `hyperbolic_doubt_bits`, `inverse_growth_doubt_bits` | 40, 26 |
 
-Its arithmetic is qdx too, in `std/math/generic/number/f128.qdx`. Division finds two digits of 58 bits from one reciprocal, and a square root starts from the root of an `f64` and corrects it twice.
+Its arithmetic is qdx too, in `std/src/math/generic/number/f128.qdx`. Division finds two digits of 58 bits from one reciprocal, and a square root starts from the root of an `f64` and corrects it twice.
 
 ## `f16` and `bf16`
 
@@ -151,7 +151,7 @@ Up to `f64`, showing and reading multiply the digits once by a power of ten from
 - **Reading** and showing with a fixed number of places round once, with ties to the even number.
 - **It is proved exact.** `docs/tables/power_of_ten/check_bounds.py` checks each row of the table and proves, for every power and every shift the code uses, that the error can never reach a border. It runs in a second, and is run again when the table or a constant changes. `make_table.py` beside it makes the table.
 
-An exact method on whole numbers of any size serves `f128`, texts of more than 19 digits and more places than 64 bits hold. It is in `std/text/parse/float.qdx` and `std/fmt/float/float.qdx`. Tests compare the two at every exponent of an `f64` and every power of ten.
+An exact method on whole numbers of any size serves `f128`, texts of more than 19 digits and more places than 64 bits hold. It is in `std/src/text/parse/float.qdx` and `std/src/fmt/float/float.qdx`. Tests compare the two at every exponent of an `f64` and every power of ten.
 
 Both methods take a type's precision and exponent bits, so each is written once for all types.
 

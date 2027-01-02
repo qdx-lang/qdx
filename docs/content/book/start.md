@@ -77,10 +77,10 @@ qdx checks a lot before a program runs, so you will see messages like this often
 
 ## What we will build
 
-In this book we write a program that keeps the scores of a dice game. The finished version is already in the repository, so you can try it now.
+In this book we write a program that keeps the scores of a dice game. When it is finished, you run it like this.
 
 ```sh
-bootstrap/qdx run examples/scores -- examples/scores/scores.txt
+bootstrap/qdx run scores -- scores.txt
 ```
 
 ```text

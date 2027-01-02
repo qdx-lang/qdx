@@ -54,7 +54,7 @@ Placement is the lasting fix, since nothing is copied. Until then nothing is dec
 - **Values from outside.** A region may consume or change a value made outside it. In `region { Step(&mut state) }`, `push` on `state` updates its owner buffer in place, and a buffer it outgrows is freed when it is replaced.
 - **Loops.** A tail-recursive loop whose round runs in a region frees each round's garbage in one reset, as today.
 
-Where each allocation goes is decided at compile time. A function gets one variant per placement of what it allocates, as `compiler/ir/unique/variants.qdx` makes `$own` copies today, so a callee such as `push` allocates where its receiver lives. These variants replace the `$reg` variants of the earlier design, and no drop checks anything at run time. A function has at most a fixed number of them, set by the measurements of step 7, and a call past it uses owner memory.
+Where each allocation goes is decided at compile time. A function gets one variant per placement of what it allocates, as `compiler/qdx/src/ir/unique/variants.qdx` makes `$own` copies today, so a callee such as `push` allocates where its receiver lives. These variants replace the `$reg` variants of the earlier design, and no drop checks anything at run time. A function has at most a fixed number of them, set by the measurements of step 7, and a call past it uses owner memory.
 
 `--profile` reports, for each region, the allocations that fell back to owner memory, so a region that does less than its writer expects shows it.
 

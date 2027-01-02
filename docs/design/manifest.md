@@ -1,6 +1,6 @@
 # Project Manifest, Module Roots and Reproducible Builds
 
-Status: steps 1 to 3 of the order of work are built. Step 1, of 14 December 2026, is documented in `docs/content/reference/library/json.md`. Steps 2 and 3 are of 2 January 2027. The rest is a draft. On 2 January 2027 `compiler/` became a folder of packages (`packages.md`), and circles between packages were forbidden. It removes the duality between workspace directories and `build/libs/`, introduces a mandatory `qdx.json` manifest with a `src/` source root, and closes the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself.
+Status: steps 1 to 4 of the order of work are built. Step 1, of 14 December 2026, is documented in `docs/content/reference/library/json.md`. Steps 2 to 4 are of 2 January 2027. The rest is a draft. On 2 January 2027 `compiler/` became a folder of packages (`packages.md`), and circles between packages were forbidden. It removes the duality between workspace directories and `build/libs/`, introduces a mandatory `qdx.json` manifest with a `src/` source root, and closes the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself.
 
 ## Requirements
 
@@ -48,17 +48,17 @@ Every package's source code always lives in `src/`, its cases in `cases/`, its b
 
 ### Workspaces (monorepos)
 
-A repository containing multiple programs or libraries (such as `qdx` itself with `compiler/`, `examples/`, and `tasks/`) uses a root `qdx.json` with `"members"`:
+A repository containing multiple programs or libraries (such as `qdx` itself with `compiler/`, `std/` and `tasks/`) uses a root `qdx.json` with `"members"`:
 
 ```json
 {
   "$schema": "qdx.schema.json",
   "libs": "target/libs",
-  "members": ["std", "compiler/*", "tasks", "examples/*"]
+  "members": ["std", "compiler/*", "tasks"]
 }
 ```
 
-- **Virtual workspaces only:** A workspace root `qdx.json` declares `"members"` (and optionally `"libs"`) and does not declare `"name"` or have its own `src/`. It may have `bench/` and `fuzz/` for programs that belong to no single member. Every package is an explicit member directory holding its own `qdx.json` (`name`) and `src/`. An entry in `"members"` may end with `/*` (e.g. `"pkgs/*"`, `"cmd/*"`, `"examples/*"`) to include every direct subdirectory containing a `qdx.json`, sorted alphabetically.
+- **Virtual workspaces only:** A workspace root `qdx.json` declares `"members"` (and optionally `"libs"`) and does not declare `"name"` or have its own `src/`. It may have `bench/` and `fuzz/` for programs that belong to no single member. Those use each other by their path, as in `@fuzz/compiler`, and a member that is called `bench` or `fuzz` comes first. Nothing in the output directory of a project belongs to the project. Every package is an explicit member directory holding its own `qdx.json` (`name`) and `src/`. An entry in `"members"` may end with `/*` (e.g. `"pkgs/*"`, `"cmd/*"`, `"examples/*"`) to include every direct subdirectory containing a `qdx.json`, sorted alphabetically.
 - **Single lockfile and `<libs>/`:** The workspace root owns the single `qdx.lock` and `<libs>/` directory shared by all members, so every member builds with the same pinned compiler and external library set.
 - **No name collisions:** Two workspace members cannot share the same `"name"`, and a member's `"name"` cannot collide with a pinned external library in `qdx.lock`; both are rejected as errors.
 - **Direct sibling resolution:** Members in the same workspace resolve each other directly from each member's `src/` directory without copying into `<libs>/` or pinning in `qdx.lock`. External libraries (outside the workspace) still go through `qdx add`, `<libs>/`, and `qdx.lock`.
@@ -177,8 +177,8 @@ To guarantee `(sources + qdx.lock + Target) -> identical executable bytes`:
 1. JSON in `std/encoding/json`. (Built.)
 2. Read `qdx.json` with `name`, `version`, `libs` and `members`, and find packages and their `src/` through it. A directory without a manifest still works as before until step 5, so each step can be shipped alone. (Built.)
 3. Refuse circles between packages, and add `qdx check`. A build checks every directory of its own package and only what `main` reaches in others, so code that nothing uses yet would go unchecked once the compiler is several packages. (Built.)
-4. Move this repository. `std`, `tasks` and the examples get a `qdx.json` and `src/`. The compiler moves as one package to `compiler/qdx` and keeps the name `compiler` until its packages have left it, so its addresses change once and not twice. `tasks -- check` runs `qdx check` on the whole workspace.
-5. Move the tests. On 2 January 2027 there are 1,246 cases in `tasks/cases`, of which 1,195 have a `main.qdx`, and 435 blocks of qdx in `docs/content`. A case stays one file. The runner writes a plain `qdx.json` and puts the program in `src/` unless the case brings its own manifest, `qdx run main.qdx` becomes `qdx run`, and the 612 cases that expect an error message name `src/main.qdx` in it. After this a program needs a manifest, and the way of step 2 for directories without one goes. The runner moves from `tasks/` into `qdx test --cases`.
+4. Move this repository. `std` and `tasks` get a `qdx.json` and `src/`. The compiler moves as one package to `compiler/qdx` and keeps the name `compiler` until its packages have left it, so its addresses change once and not twice. `tasks -- check` runs `qdx check` on the whole workspace. (Built.)
+5. Move the tests. On 2 January 2027 there are 1,246 cases in `tasks/cases`, of which 1,195 have a `main.qdx`, and 435 blocks of qdx in `docs/content`. A case stays one file. The runner writes a plain `qdx.json` and puts the program in `src/` unless the case brings its own manifest, `qdx run main.qdx` becomes `qdx run`, and the 612 cases that expect an error message name `src/main.qdx` in it. After this a program needs a manifest, and the way of step 2 for directories without one goes. Only the programs in `bench/` and `fuzz/` are still found by their path. The runner moves from `tasks/` into `qdx test --cases`.
 6. `qdx new`, `qdx init`, `qdx remove`, and `target/` in place of `build/`. `qdx clean` is written again with it and does not follow a link out of the project.
 7. `qdx.lock` as JSON. `qdx add` and `qdx update` read the manifest of a library, copy only its `src/`, resolve and pin what it uses, and refuse a name that is taken.
 8. Pin the compiler. Embed the SHA-256 hash of `compiler/` and `std/` during bootstrap, and enforce it in `qdx.lock` with `qdx update --compiler`. Embed the hash of `std/` alone and check it against the installed folder in `qdx verify`. Add `qdx build --print-hash`, and verify the determinism invariants for Linux and Windows.

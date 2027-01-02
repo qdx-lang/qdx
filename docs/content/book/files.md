@@ -7,7 +7,7 @@ In this chapter you will read the scores from a file and let the user choose whi
 
 ## Reading a file
 
-The repository contains a file with scores, `examples/scores/scores.txt`.
+First make a file with scores. Write these lines in `scores.txt`, in the directory you run `qdx` from.
 
 ```text
 mira 12
@@ -22,14 +22,14 @@ This program reads the file and prints the number of lines.
 
 ```qdx
 fn main() -> i64 {
-  match read_text@std/os("examples/scores/scores.txt") {
+  match read_text@std/os("scores.txt") {
     Ok(text) => print("{} lines", text.lines().len()),
     Err(error) => print("could not read it, {}", error.show())
   }
 }
 ```
 
-```output
+```text
 6 lines
 ```
 
@@ -135,10 +135,10 @@ test a_line_is_a_name_and_points {
 }
 ```
 
-Save it as `scores.qdx` and run it, first with the example file and then with a file that doesn't exist.
+Save it as `scores.qdx` and run it, first with your file and then with a file that doesn't exist.
 
 ```sh
-bootstrap/qdx run scores.qdx -- examples/scores/scores.txt
+bootstrap/qdx run scores.qdx -- scores.txt
 bootstrap/qdx run scores.qdx -- nothing.txt
 ```
 

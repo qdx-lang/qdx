@@ -20,7 +20,7 @@ scores/
 Then run the directory.
 
 ```sh
-bootstrap/qdx run scores -- examples/scores/scores.txt
+bootstrap/qdx run scores -- scores.txt
 ```
 
 The output is the same as before. How you divide the code between files is up to you. The only requirement is that there is exactly one `main`.
