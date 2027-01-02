@@ -1,44 +1,40 @@
-pub fn parse_module(self: &[Vec[Token@compiler/parse/lexer]], files: &SourceMap@qdx_span, program_module: string, os: string) -> Program@compiler/source {
-  match self {
-    [] => empty_program(),
-    [head, ..tail] => {
-      let ctx = TypeNames(files: files, params: empty_vec(), lends: false, module: "", program_module: &program_module, os: &os);
-      ctx.in_module_of(&head).parse_items(&head, tail, empty_program())
-    }
-  }
+record Parser['a] { files: &'a SourceMap@qdx_span, lends: bool, reads_tests: bool }
+
+impl['a] Clone for Parser['a] {
+  const fn clone(self: &Parser['a]) -> Parser['a] { Parser(files: self.files, lends: self.lends, reads_tests: self.reads_tests) }
 }
-test parse_module_parses_single_module_with_unresolved_external_types {
-  let src = "fn origin(p: Point@shapes) -> Option[i64] { None() }\n";
-  let prog = [tokenize@compiler/parse/lexer(&one_file@qdx_span("app/main.qdx"), 1, &src)].to_vec().parse_module(&one_file@qdx_span("a.qdx"), "app", linux_os@qdx_target);
-  prog.funcs.len() == 1 and prog.records.len() == 0
+
+fn parser_of['a](files: &'a SourceMap@qdx_span) -> Parser['a] { Parser(files: files, lends: false, reads_tests: true) }
+
+record Sample { files: SourceMap@qdx_span, tokens: Vec[Token@qdx_ast] }
+
+fn sample(text: &string) -> Sample {
+  let mut files = no_files@qdx_span();
+  let start = files.add_file("a.qdx", ".", text.clone());
+  let tokens = tokenize@compiler/parse/lexer(&mut files, start, text);
+  Sample(files: files, tokens: tokens)
 }
-test parse_module_files_each_declaration_under_its_kind {
-  let src = "const c: i64 = 1\n"
+
+fn inside_parameter['a](self: &Parser['a]) -> Parser['a] { let mut updated = self.clone(); updated.lends = true; updated }
+
+pub fn parse_file(files: &SourceMap@qdx_span, tokens: &[Token@qdx_ast], reads_tests: bool) -> SourceFile@qdx_ast {
+  let parser = Parser(files: files, lends: false, reads_tests: reads_tests);
+  SourceFile@qdx_ast(items: parser.items_loop(tokens, empty_vec()))
+}
+test parse_file_reads_each_kind_of_declaration {
+  let given = sample(&("const c: i64 = 1\n"
     ++ "record Pt { x: i64, y: i64 }\n"
     ++ "union Opt[T] { None(), Some(v: T) }\n"
     ++ "trait Tr { fn val(self) -> i64 }\n"
     ++ "impl Tr for Pt { fn val(self: Pt) -> i64 { self.x + self.y } }\n"
-    ++ "fn main() -> i64 { let mut p = Pt(x: c, y: 2); p.y = 3; match Some(v: p.val()) { None() => 0, Some(n) => n } }\n";
-  let prog = [tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, &src)].to_vec().parse_module(&one_file@qdx_span("a.qdx"), ".", linux_os@qdx_target);
-  let empty: Vec[Vec[Token@compiler/parse/lexer]] = empty_vec();
-  empty.parse_module(&one_file@qdx_span("a.qdx"), ".", linux_os@qdx_target).funcs.len() == 0
-    and prog.consts.len() == 1 and prog.records.len() == 1 and prog.unions.len() == 1
-    and prog.traits.len() == 1 and prog.impls.len() == 1 and prog.funcs.len() == 2
+    ++ "fn main() -> i64 { let mut p = Pt(x: c, y: 2); p.y = 3; match Some(v: p.val()) { None() => 0, Some(n) => n } }\n"));
+  parse_file(&given.files, &given.tokens, true).items.len() == 6
+}
+test parse_file_leaves_out_the_tests_it_is_not_asked_for {
+  let given = sample("fn f() -> i64 { 1 } test f_gives_one { f() == 1 }");
+  let read = parse_file(&given.files, &given.tokens, true);
+  let skipped = parse_file(&given.files, &given.tokens, false);
+  read.items.count_tests() == 1 and skipped.items.count_tests() == 0
 }
 
-pub fn parse_texts(paths: &[string], texts: &[string], program_module: string) -> Program@compiler/source {
-  let mut table = no_files@qdx_span();
-  let mut files: Vec[Vec[Token@compiler/parse/lexer]] = empty_vec();
-  for i in 0..paths.len() {
-    let added = table.add_file(paths.at(i).clone(), paths.at(i).module_of@compiler/source(), texts.at(i).clone());
-    table = added.files;
-    files = files.push(tokenize@compiler/parse/lexer(&table, added.start, &texts.at(i)));
-  }
-  let mut program = files.parse_module(&table, program_module, linux_os@qdx_target);
-  program.files = table;
-  program
-}
-test parse_texts_keeps_which_file_each_declaration_is_in {
-  let prog = parse_texts(&["app/a.qdx", "lib/b.qdx"].to_vec(), &["fn f() -> i64 { 1 }", "fn g() -> i64 { 2 }"].to_vec(), "app");
-  prog.funcs.map(|f| prog.files.module_at(&f.at)) == ["app", "lib"].to_vec()
-}
+fn count_tests(self: &[Item@qdx_ast]) -> i64 { self.fold(0, |sum, i| i.fold_parts[TestDef@qdx_ast](sum, |found, _| found + 1)) }

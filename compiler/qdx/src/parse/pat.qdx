@@ -1,0 +1,146 @@
+fn pat_at(span: Span@qdx_span, kind: PatKind@qdx_ast, rest: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] { Parsed(value: Pat@qdx_ast(span: span, kind: box(kind)), rest: rest) }
+
+fn is_underscore(self: &Ident@qdx_span) -> bool { self.name == sym@qdx_span(Underscore()) }
+
+fn parse_let_pat(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] {
+  let at = tokens.first().span;
+  if tokens.next_is(TkOpenParen()) {
+    let items = self.let_pats_loop(tokens.after(), empty_vec());
+    pat_at(at, PatTuple@qdx_ast(items: items.value), items.rest)
+  } else {
+    let ident = tokens.expect_small(self.files, "a variable");
+    pat_at(at, if ident.value.is_underscore() { PatWild@qdx_ast() } else { PatIdent@qdx_ast(ident: ident.value) }, ident.rest)
+  }
+}
+
+fn let_pats_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Pat@qdx_ast]) -> Parsed[Vec[Pat@qdx_ast]] {
+  if before.len() < 2 and tokens.next_is(TkCloseParen()) { Parsed(value: before, rest: tokens.after()) }
+  else {
+    let one = self.parse_let_pat(tokens);
+    let done = before.push(one.value);
+    if one.rest.next_is(TkComma()) { self.let_pats_loop(one.rest.after(), done) }
+    else { Parsed(value: done, rest: one.rest.expect_punct(self.files, TkCloseParen())) }
+  }
+}
+
+fn parse_arm_pats(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Pat@qdx_ast]) -> Parsed[Vec[Pat@qdx_ast]] {
+  let one = self.parse_arm_pat(tokens);
+  let done = before.push(one.value);
+  if one.rest.next_is(TkOr()) { self.parse_arm_pats(one.rest.after(), done) } else { Parsed(value: done, rest: one.rest) }
+}
+
+const others_stands_alone: string = "'others' cannot be combined with '|'. Write it as its own arm at the end of the match"
+
+fn parse_arm_pat(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] {
+  if tokens.next_is(TkOpenParen()) { self.parse_tuple_pat(tokens) }
+  else if tokens.next_is(TkOpenBracket()) { self.parse_slice_pat(tokens) }
+  else {
+    let ident = tokens.expect_ident(self.files);
+    let at = ident.value.span;
+    let opens = ident.rest.next_is(TkOpenParen());
+    if ident.value.is_underscore() { fail@compiler/report(self.files, &at, "a match has no catch-all arm. Give an arm for every case") };
+    if tokens.is_word(Others()) and not opens { fail@compiler/report(self.files, &at, &others_stands_alone) };
+    if not opens { check_not_a_case(self.files, &ident.value) };
+    self.parse_case_pat(ident.value, ident.rest.expect_punct(self.files, TkOpenParen()))
+  }
+}
+
+fn parse_case_pat(self: &Parser, ident: Ident@qdx_span, inside: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] {
+  let at = ident.span;
+  let name = &self.files.shown(&ident);
+  if not name.starts_with_capital() {
+    fail@compiler/report(self.files, &at, &("'" ++ name ++ "' is the name of a case, so it starts with a capital letter"))
+  };
+  let items = if inside.next_is(TkDotDot()) {
+    let all = Pat@qdx_ast(span: inside.first().span, kind: box(PatRest@qdx_ast(binding: None())));
+    Parsed(value: [all].to_vec(), rest: inside.after().expect_punct(self.files, TkCloseParen()))
+  }
+    else if inside.next_is(TkCloseParen()) { Parsed(value: empty_vec(), rest: inside.after()) }
+    else { self.pats_loop(inside, empty_vec()) };
+  let path = Path@qdx_ast(span: at, ident: ident, address: None(), args: None());
+  pat_at(at, PatCase@qdx_ast(path: path, items: items.value), items.rest)
+}
+
+fn pats_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Pat@qdx_ast]) -> Parsed[Vec[Pat@qdx_ast]] {
+  let one = self.parse_pat(tokens);
+  let done = before.push(one.value);
+  if one.rest.next_is(TkComma()) { self.pats_loop(one.rest.after(), done) }
+  else { Parsed(value: done, rest: one.rest.expect_punct(self.files, TkCloseParen())) }
+}
+
+fn parse_pat(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] {
+  let one = self.parse_single_pat(tokens);
+  if not one.rest.next_is(TkOr()) { one }
+  else {
+    let all = self.choices_loop(one.rest.after(), [one.value].to_vec());
+    pat_at(tokens.first().span, PatOr@qdx_ast(choices: all.value), all.rest)
+  }
+}
+
+fn choices_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Pat@qdx_ast]) -> Parsed[Vec[Pat@qdx_ast]] {
+  let one = self.parse_single_pat(tokens);
+  let done = before.push(one.value);
+  if one.rest.next_is(TkOr()) { self.choices_loop(one.rest.after(), done) } else { Parsed(value: done, rest: one.rest) }
+}
+
+fn parse_single_pat(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] {
+  if tokens.next_is(TkOpenParen()) { self.parse_tuple_pat(tokens) }
+  else if tokens.next_is(TkOpenBracket()) { self.parse_slice_pat(tokens) }
+  else {
+    let ident = tokens.expect_ident(self.files);
+    let at = ident.value.span;
+    if ident.rest.next_is(TkOpenParen()) { self.parse_case_pat(ident.value, ident.rest.after()) }
+    else if ident.value.is_underscore() { pat_at(at, PatWild@qdx_ast(), ident.rest) }
+    else {
+      check_not_a_case(self.files, &ident.value);
+      pat_at(at, PatIdent@qdx_ast(ident: ident.value), ident.rest)
+    }
+  }
+}
+
+fn parse_slice_pat(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] {
+  let inside = tokens.after();
+  if inside.next_is(TkDotDot()) {
+    fail@compiler/report(self.files, &inside.first().span, "'..' stands for the items after the first ones, as in [first, ..rest], and a name alone stands for all of them")
+  };
+  let items = if inside.next_is(TkCloseBracket()) { Parsed(value: empty_vec(), rest: inside.after()) } else { self.slice_items_loop(inside, empty_vec()) };
+  pat_at(tokens.first().span, PatSlice@qdx_ast(items: items.value), items.rest)
+}
+
+fn slice_items_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Pat@qdx_ast]) -> Parsed[Vec[Pat@qdx_ast]] {
+  if tokens.next_is(TkDotDot()) {
+    let rest = self.parse_rest_pat(tokens.after());
+    Parsed(value: before.push(rest.value), rest: rest.rest)
+  } else {
+    let one = self.parse_pat(tokens);
+    let done = before.push(one.value);
+    if one.rest.next_is(TkComma()) { self.slice_items_loop(one.rest.after(), done) }
+    else { Parsed(value: done, rest: one.rest.expect_punct(self.files, TkCloseBracket())) }
+  }
+}
+
+fn parse_rest_pat(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] {
+  let at = tokens.first().span;
+  if tokens.next_is(TkCloseBracket()) { pat_at(at, PatRest@qdx_ast(binding: None()), tokens.after()) }
+  else {
+    let ident = tokens.expect_ident(self.files);
+    if ident.value.is_underscore() { fail@compiler/report(self.files, &at, "'..' alone leaves out the rest, so it takes no '_'") };
+    check_not_a_case(self.files, &ident.value);
+    pat_at(at, PatRest@qdx_ast(binding: Some(value: ident.value)), ident.rest.expect_punct(self.files, TkCloseBracket()))
+  }
+}
+
+fn parse_tuple_pat(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Pat@qdx_ast] {
+  let at = tokens.first().span;
+  let inside = tokens.after();
+  if inside.next_is(TkCloseParen()) { pat_at(at, PatTuple@qdx_ast(items: empty_vec()), inside.after()) }
+  else {
+    let first = self.parse_pat(inside);
+    if not first.rest.next_is(TkComma()) { pat_at(at, PatParen@qdx_ast(inside: first.value), first.rest.expect_punct(self.files, TkCloseParen())) }
+    else if first.rest.after().next_is(TkCloseParen()) { pat_at(at, PatTuple@qdx_ast(items: [first.value].to_vec()), first.rest.after().after()) }
+    else {
+      let all = self.pats_loop(first.rest.after(), [first.value].to_vec());
+      pat_at(at, PatTuple@qdx_ast(items: all.value), all.rest)
+    }
+  }
+}

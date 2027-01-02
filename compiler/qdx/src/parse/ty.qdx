@@ -1,0 +1,144 @@
+fn parse_type_args(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Option[Vec[GenericArg@qdx_ast]]] {
+  if not tokens.next_is(TkOpenBracket()) { Parsed(value: None(), rest: tokens) }
+  else {
+    let args = self.type_args_loop(tokens.after(), empty_vec());
+    Parsed(value: Some(value: args.value), rest: args.rest)
+  }
+}
+
+fn type_args_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[GenericArg@qdx_ast]) -> Parsed[Vec[GenericArg@qdx_ast]] {
+  let one = self.parse_type_arg(tokens);
+  let done = before.push(one.value);
+  if one.rest.next_is(TkComma()) { self.type_args_loop(one.rest.after(), done) }
+  else { Parsed(value: done, rest: one.rest.expect_punct(self.files, TkCloseBracket())) }
+}
+
+fn parse_type_arg(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[GenericArg@qdx_ast] {
+  match tokens.next_lifetime() {
+    Some(found) => Parsed(value: ArgLifetime@qdx_ast(lifetime: found), rest: tokens.after()),
+    None() =>
+      if tokens.after().next_is(TkPlus()) { self.parse_bounds_arg(tokens) }
+      else {
+        let type = self.parse_type(tokens);
+        if type.rest.next_is(TkPlus()) { self.parse_bounds_arg(tokens) } else { Parsed(value: ArgType@qdx_ast(type: type.value), rest: type.rest) }
+      }
+  }
+}
+test parse_type_arg_reads_traits_joined_by_a_plus {
+  let given = sample("Into[i64] + Show]");
+  let got = parser_of(&given.files).parse_type_arg(&given.tokens);
+  let holds = match got.value { ArgBounds(bounds) => bounds.len() == 2 and got.rest.next_is(TkCloseBracket()), ArgLifetime(_) | ArgType(_) | ArgConst(_) => false };
+  holds
+}
+
+fn parse_bounds_arg(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[GenericArg@qdx_ast] {
+  let bounds = self.parse_bounds(tokens);
+  Parsed(value: ArgBounds@qdx_ast(bounds: bounds.value), rest: bounds.rest)
+}
+
+fn parse_type_path(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Path@qdx_ast] { self.parse_path_args(tokens.expect_path(self.files)) }
+
+fn parse_path_args(self: &Parser, path: Parsed[Path@qdx_ast]) -> Parsed[Path@qdx_ast] {
+  let args = self.parse_type_args(path.rest);
+  Parsed(value: { let mut updated = path.value; updated.args = args.value; updated }, rest: args.rest)
+}
+
+fn starts_mut(self: &[Token@qdx_ast]) -> bool { self.next_is(TkAnd()) and self.after().is_word(Mut()) }
+
+fn parse_param_type(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Ty@qdx_ast] { self.inside_parameter().parse_type(tokens) }
+
+fn parse_fn_param_types(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[FnParamTy@qdx_ast]) -> Parsed[Vec[FnParamTy@qdx_ast]] {
+  if before.is_empty() and tokens.next_is(TkCloseParen()) { Parsed(value: before, rest: tokens.after()) }
+  else {
+    let is_mut = tokens.starts_mut();
+    let type = if is_mut { self.parse_type(tokens.after().after()) } else { self.parse_param_type(tokens) };
+    let done = before.push(FnParamTy@qdx_ast(is_mut: is_mut, type: type.value));
+    if type.rest.next_is(TkComma()) { self.parse_fn_param_types(type.rest.after(), done) }
+    else { Parsed(value: done, rest: type.rest.expect_punct(self.files, TkCloseParen())) }
+  }
+}
+
+fn parse_tuple_types(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Ty@qdx_ast]) -> Parsed[Vec[Ty@qdx_ast]] {
+  let one = self.parse_type(tokens);
+  let done = before.push(one.value);
+  if one.rest.next_is(TkComma()) { self.parse_tuple_types(one.rest.after(), done) }
+  else { Parsed(value: done, rest: one.rest.expect_punct(self.files, TkCloseParen())) }
+}
+
+fn type_at(span: Span@qdx_span, kind: TyKind@qdx_ast, rest: &[Token@qdx_ast]) -> Parsed[Ty@qdx_ast] { Parsed(value: Ty@qdx_ast(span: span, kind: box(kind)), rest: rest) }
+
+fn parse_type(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Ty@qdx_ast] {
+  if tokens.next_is(TkAnd()) { self.parse_ref_type(tokens) }
+  else if tokens.next_is(TkOpenParen()) { self.parse_tuple_type(tokens) }
+  else if tokens.is_kw(Fn()) { self.parse_fn_type(tokens) }
+  else {
+    let path = self.parse_type_path(tokens);
+    type_at(tokens.first().span, TyPath@qdx_ast(path: path.value), path.rest)
+  }
+}
+
+fn parse_tuple_type(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Ty@qdx_ast] {
+  let at = tokens.first().span;
+  let inside = tokens.after();
+  if inside.next_is(TkCloseParen()) { type_at(at, TyTup@qdx_ast(items: empty_vec()), inside.after()) }
+  else {
+    let first = self.parse_type(inside);
+    if not first.rest.next_is(TkComma()) { type_at(at, TyParen@qdx_ast(inside: first.value), first.rest.expect_punct(self.files, TkCloseParen())) }
+    else if first.rest.after().next_is(TkCloseParen()) { type_at(at, TyTup@qdx_ast(items: [first.value].to_vec()), first.rest.after().after()) }
+    else {
+      let all = self.parse_tuple_types(first.rest.after(), [first.value].to_vec());
+      type_at(at, TyTup@qdx_ast(items: all.value), all.rest)
+    }
+  }
+}
+test parse_tuple_type_tells_parentheses_from_a_tuple_of_one {
+  let given = sample("(i64,)");
+  let paren = sample("(i64)");
+  let tuple = parser_of(&given.files).parse_tuple_type(&given.tokens).value;
+  let plain = parser_of(&paren.files).parse_tuple_type(&paren.tokens).value;
+  tuple.is_tuple() and not plain.is_tuple()
+}
+
+fn is_tuple(self: &Ty@qdx_ast) -> bool {
+  match self.kind {
+    TyTup(_) => true,
+    TySlice(_) | TyRef(..) | TyFn(..) | TyPath(_) | TyParen(_) | TyImplicitSelf() => false
+  }
+}
+
+fn parse_fn_type(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Ty@qdx_ast] {
+  let at = tokens.first().span;
+  let generics = self.parse_generics(tokens.after());
+  generics.value.refuse_trait_params(self.files, &at, "a function type");
+  generics.value.refuse_fn_bounds(self.files, &at, "a function type");
+  generics.value.refuse_lifetimes(self.files, &at, "a function type");
+  let params = self.parse_fn_param_types(generics.rest.expect_punct(self.files, TkOpenParen()), empty_vec());
+  let result = self.parse_type(params.rest.expect_punct(self.files, TkRArrow()));
+  type_at(at, TyFn@qdx_ast(generics: generics.value, params: params.value, result: result.value), result.rest)
+}
+
+fn parse_ref_type(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Ty@qdx_ast] {
+  let at = tokens.first().span;
+  let lifetime = tokens.after().next_lifetime();
+  let is_named = lifetime != None();
+  let rest = if is_named { tokens.after().after() } else { tokens.after() };
+  if is_named and rest.is_word(Mut()) { fail@compiler/report(self.files, &at, "a '&mut' has no lifetime yet, since no result can hold one") };
+  if not is_named and (rest.is_word(Mut()) or not (self.lends or rest.next_is(TkOpenBracket()))) {
+    fail@compiler/report(self.files, &at, "'&' and '&mut' are written only before the type of a parameter, as in 'p: &point' or 'fn(&mut point)'")
+  };
+  let item = if rest.next_is(TkOpenBracket()) { self.parse_slice_type(rest) } else { self.parse_type(rest) };
+  type_at(at, TyRef@qdx_ast(lifetime: lifetime, item: item.value), item.rest)
+}
+
+fn parse_slice_type(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Ty@qdx_ast] {
+  let item = self.parse_type(tokens.after());
+  type_at(tokens.first().span, TySlice@qdx_ast(item: item.value), item.rest.expect_punct(self.files, TkCloseBracket()))
+}
+
+fn parse_result(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Ty@qdx_ast] {
+  let after = tokens.after();
+  if tokens.next_is(TkAnd()) and after.next_lifetime() == None() and not after.next_is(TkOpenBracket()) {
+    fail@compiler/report(self.files, &tokens.first().span, &("a result that borrows names the parameter it borrows from by a lifetime" ++ lifetime_example))
+  };
+  self.parse_type(tokens)
+}

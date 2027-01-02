@@ -1,105 +1,78 @@
-const target_word: string = "target"
-
-const os_word: string = "os"
-
-#[derive(Show, Report)]
-record OsBranches { named: Vec[string], done: Program@compiler/source }
-
-fn parse_target_os(self: &TypeNames, tokens: &[Token@compiler/parse/lexer], done: Program@compiler/source)
-  -> Parsed[Program@compiler/source] {
-  let after_target = tokens.after();
-  if not after_target.is_word(&os_word) { after_target.expect_token(self.files, "'os' after 'target'") };
-  let opened = after_target.after().expect_sym(self.files, "{");
-  let none_named = OsBranches(named: empty_vec(), done: done);
-  let branches = if opened.is_sym("}") { Parsed(value: none_named, rest: opened.after()) }
-    else { self.os_branches_loop(opened, none_named) };
-  let named = &branches.value.named;
-  let unnamed = target_oses@qdx_target().filter(|os| not named.contains(&os));
-  if unnamed.len() > 0 {
-    fail@compiler/report(self.files, &tokens.first().at,
-      &("a 'target os' block has no branch for " ++ unnamed.join(", ") ++ ". Give a branch for every OS"))
+fn parse_target_os(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[ItemKind@qdx_ast] {
+  let after = tokens.after();
+  if not after.is_word(Os()) { after.expect_token(self.files, "'os' after 'target'") };
+  let opened = after.after().expect_punct(self.files, TkOpenBrace());
+  let branches = if opened.next_is(TkCloseBrace()) { Parsed(value: empty_vec(), rest: opened.after()) } else { self.os_branches_loop(opened, empty_vec()) };
+  let missing = target_oses@qdx_target().filter(|os| not branches.value.any(|b| self.files.shown(&b.os) == os));
+  if not missing.is_empty() {
+    fail@compiler/report(self.files, &tokens.first().span, &("a 'target os' block has no branch for " ++ missing.join(", ") ++ ". Give a branch for every OS"))
   };
-  Parsed(value: branches.value.done, rest: branches.rest)
+  Parsed(value: ItemTargetOs@qdx_ast(branches: branches.value), rest: branches.rest)
 }
-test parse_target_os_keeps_the_declarations_of_the_os_it_parses_for {
-  let tokens = &tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1,
-    "target os { linux => { pub record R { x: i64 } fn f() -> i64 { 1 } }, windows => { fn g() -> i64 { 2 } } }");
-  let linux = no_type_names(&one_file@qdx_span("a.qdx")).parse_target_os(tokens, empty_program()).value;
-  let windows = ({ let mut updated = no_type_names(&one_file@qdx_span("a.qdx")); updated.os = &windows_os@qdx_target; updated }).parse_target_os(tokens, empty_program()).value;
-  linux.funcs.map(|f| f.name.clone()) == ["f"].to_vec() and linux.records.len() == 1 and linux.public.contains("R")
-    and windows.funcs.map(|f| f.name.clone()) == ["g"].to_vec() and windows.records.len() == 0
+test parse_target_os_keeps_every_branch {
+  let given = sample("target os { linux => { pub record R { x: i64 } fn f() -> i64 { 1 } }, windows => { fn g() -> i64 { 2 } } }");
+  let holds = match parser_of(&given.files).parse_target_os(&given.tokens).value {
+    ItemTargetOs(branches) => branches.map(|b| b.items.len()) == [2, 1].to_vec(),
+    ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemFn(_) | ItemExtern(_) | ItemRecord(_) | ItemUnion(_) | ItemTrait(_)
+      | ItemClosedTrait(..) | ItemImpl(_) => false
+  };
+  holds
 }
 test parse_target_os_refuses_a_block_without_a_branch_for_every_os
   stops "a 'target os' block has no branch for windows. Give a branch for every OS" {
-  no_type_names(&one_file@qdx_span("a.qdx")).parse_target_os(&tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, "target os { linux => { } }"), empty_program())
+  let given = sample("target os { linux => { } }");
+  parser_of(&given.files).parse_target_os(&given.tokens)
 }
 test parse_target_os_needs_os_after_target stops "expected 'os' after 'target' but found name 'arch'" {
-  no_type_names(&one_file@qdx_span("a.qdx")).parse_target_os(&tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, "target arch { linux => { } }"), empty_program())
+  let given = sample("target arch { linux => { } }");
+  parser_of(&given.files).parse_target_os(&given.tokens)
 }
 
-fn os_branches_loop(self: &TypeNames, tokens: &[Token@compiler/parse/lexer], so_far: OsBranches)
-  -> Parsed[OsBranches] {
+fn os_branches_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[OsBranch@qdx_ast]) -> Parsed[Vec[OsBranch@qdx_ast]] {
   let os = tokens.expect_ident(self.files);
-  if os.value == ignored_field@compiler/source {
-    fail@compiler/report(self.files, &tokens.first().at, "a 'target os' block has no catch-all branch. Give a branch for every OS")
+  let name = &self.files.shown(&os.value);
+  let at = os.value.span;
+  if os.value.is_underscore() { fail@compiler/report(self.files, &at, "a 'target os' block has no catch-all branch. Give a branch for every OS") };
+  if not target_oses@qdx_target().contains(&name) {
+    fail@compiler/report(self.files, &at, &("no OS named '" ++ name ++ "'. The compiler targets " ++ target_oses@qdx_target().join(", ")))
   };
-  if not target_oses@qdx_target().contains(&os.value) {
-    fail@compiler/report(self.files, &tokens.first().at,
-      &("no OS named '" ++ os.value ++ "'. The compiler targets " ++ target_oses@qdx_target().join(", ")))
+  if before.any(|b| b.os.name == os.value.name) {
+    fail@compiler/report(self.files, &at, &("'" ++ name ++ "' has two branches in this 'target os' block"))
   };
-  if so_far.named.contains(&os.value) {
-    fail@compiler/report(self.files, &tokens.first().at, &("'" ++ os.value ++ "' has two branches in this 'target os' block"))
-  };
-  let opened = os.rest.expect_sym(self.files, "=>").expect_sym(self.files, "{");
-  let kept = if os.value == self.os {
-    self.branch_items(opened, so_far.done)
-  } else {
-    let items = self.branch_items(opened, empty_program());
-    Parsed(value: so_far.done.with_elsewhere(&items.value.list_declarations(), &os.value), rest: items.rest)
-  };
-  let now = OsBranches(named: [os.value].to_vec() ++ so_far.named, done: kept.value);
-  if kept.rest.is_sym(",") { self.os_branches_loop(kept.rest.after(), now) }
-  else { Parsed(value: now, rest: kept.rest.expect_sym(self.files, "}")) }
-}
-test os_branches_loop_names_each_os_and_ends_after_the_block {
-  let after = no_type_names(&one_file@qdx_span("a.qdx")).os_branches_loop(&tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, "linux => { } } const c: i64 = 1"),
-    OsBranches(named: empty_vec(), done: empty_program()));
-  after.value.named == ["linux"].to_vec() and after.rest.is_kw("const")
+  let items = self.branch_items_loop(os.rest.expect_punct(self.files, TkFatArrow()).expect_punct(self.files, TkOpenBrace()), empty_vec());
+  let done = before.push(OsBranch@qdx_ast(os: os.value, items: items.value));
+  if items.rest.next_is(TkComma()) { self.os_branches_loop(items.rest.after(), done) }
+  else { Parsed(value: done, rest: items.rest.expect_punct(self.files, TkCloseBrace())) }
 }
 test os_branches_loop_refuses_a_catch_all_branch
   stops "a 'target os' block has no catch-all branch. Give a branch for every OS" {
-  no_type_names(&one_file@qdx_span("a.qdx")).os_branches_loop(&tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, "_ => { } }"),
-    OsBranches(named: empty_vec(), done: empty_program()))
+  let given = sample("_ => { } }");
+  parser_of(&given.files).os_branches_loop(&given.tokens, empty_vec())
 }
 test os_branches_loop_refuses_an_os_the_compiler_does_not_target
   stops "no OS named 'macos'. The compiler targets linux, windows" {
-  no_type_names(&one_file@qdx_span("a.qdx")).os_branches_loop(&tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, "linux => { }, macos => { } }"),
-    OsBranches(named: empty_vec(), done: empty_program()))
+  let given = sample("linux => { }, macos => { } }");
+  parser_of(&given.files).os_branches_loop(&given.tokens, empty_vec())
 }
 test os_branches_loop_refuses_a_second_branch_for_one_os
   stops "'linux' has two branches in this 'target os' block" {
-  no_type_names(&one_file@qdx_span("a.qdx")).os_branches_loop(&tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, "linux => { }, linux => { } }"),
-    OsBranches(named: empty_vec(), done: empty_program()))
+  let given = sample("linux => { }, linux => { } }");
+  parser_of(&given.files).os_branches_loop(&given.tokens, empty_vec())
 }
 
-fn branch_items(self: &TypeNames, tokens: &[Token@compiler/parse/lexer], done: Program@compiler/source)
-  -> Parsed[Program@compiler/source] {
-  if tokens.is_sym("}") { Parsed(value: done, rest: tokens.after()) }
+fn branch_items_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Item@qdx_ast]) -> Parsed[Vec[Item@qdx_ast]] {
+  if tokens.next_is(TkCloseBrace()) { Parsed(value: before, rest: tokens.after()) }
   else {
-    let notes = self.parse_notes(tokens);
-    if notes.rest.is_word(&target_word) {
-      fail@compiler/report(self.files, &notes.rest.first().at, "a 'target os' block sits at the top level of a file, not inside another")
+    let attrs = self.parse_attributes(tokens);
+    if attrs.rest.is_word(Target()) {
+      fail@compiler/report(self.files, &attrs.rest.first().span, "a 'target os' block sits at the top level of a file, not inside another")
     };
-    let one = self.parse_declaration(notes, done);
-    self.branch_items(one.rest, one.value)
+    let one = self.parse_declaration(attrs.value, attrs.rest);
+    self.branch_items_loop(one.rest, before.push(one.value))
   }
 }
-test branch_items_parses_declarations_up_to_the_branch_s_brace {
-  let after = no_type_names(&one_file@qdx_span("a.qdx")).branch_items(&tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, "fn f() -> i64 { 1 } const c: i64 = 2 } ,"),
-    empty_program());
-  after.value.funcs.len() == 1 and after.value.consts.len() == 1 and after.rest.is_sym(",")
-}
-test branch_items_refuses_a_block_inside_a_branch
+test branch_items_loop_refuses_a_block_inside_a_branch
   stops "a 'target os' block sits at the top level of a file, not inside another" {
-  no_type_names(&one_file@qdx_span("a.qdx")).branch_items(&tokenize@compiler/parse/lexer(&one_file@qdx_span("a.qdx"), 1, "target os { linux => { } } }"), empty_program())
+  let given = sample("target os { linux => { } } }");
+  parser_of(&given.files).branch_items_loop(&given.tokens, empty_vec())
 }

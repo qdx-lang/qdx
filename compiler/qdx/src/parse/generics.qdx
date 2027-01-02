@@ -1,0 +1,133 @@
+pub const lifetime_example: string = ", as in fn name_of['a](p: &'a Person) -> &'a string"
+
+fn generic_param(ident: Ident@qdx_span, kind: GenericParamKind@qdx_ast) -> GenericParam@qdx_ast {
+  GenericParam@qdx_ast(span: ident.span, ident: ident, kind: kind, bounds: empty_vec(), is_explicit: false, is_output: false)
+}
+
+fn lifetime_params(self: &[Token@qdx_ast], files: &SourceMap@qdx_span, before: Vec[GenericParam@qdx_ast]) -> Parsed[Vec[GenericParam@qdx_ast]] {
+  match self.next_lifetime() {
+    None() => Parsed(value: before, rest: self),
+    Some(found) => {
+      if before.any(|p| p.ident.name == found.ident.name) {
+        fail@compiler/report(files, &found.ident.span, &("the lifetime " ++ files.shown(&found.ident) ++ " is declared twice"))
+      };
+      let done = before.push(generic_param(found.ident, ParamLifetime@qdx_ast()));
+      let after = self.after();
+      if after.next_is(TkComma()) { after.after().lifetime_params(files, done) } else { Parsed(value: done, rest: after) }
+    }
+  }
+}
+test lifetime_params_stops_at_the_first_type_parameter {
+  let given = sample("'a, 'from, T]");
+  let got = (&given.tokens).lifetime_params(&given.files, empty_vec());
+  got.value.map(|p| given.files.shown(&p.ident).clone()) == ["'a", "'from"].to_vec() and got.rest.next_ident().map(|i| given.files.shown(&i).clone()) == Some(value: "T")
+}
+test lifetime_params_refuses_the_same_name_twice stops "the lifetime 'a is declared twice" {
+  let given = sample("'a, 'a]");
+  (&given.tokens).lifetime_params(&given.files, empty_vec())
+}
+
+fn parse_generics(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Generics@qdx_ast] {
+  if not tokens.next_is(TkOpenBracket()) { Parsed(value: no_generics@qdx_ast(), rest: tokens) }
+  else {
+    let lifetimes = tokens.after().lifetime_params(self.files, empty_vec());
+    let all: Parsed[Vec[GenericParam@qdx_ast]] = if not lifetimes.value.is_empty() and lifetimes.rest.next_is(TkCloseBracket()) {
+      Parsed(value: lifetimes.value, rest: lifetimes.rest.after())
+    } else { self.type_params_loop(lifetimes.rest, lifetimes.value) };
+    Parsed(value: Generics@qdx_ast(params: all.value), rest: all.rest)
+  }
+}
+test parse_generics_reads_lifetimes_and_then_type_parameters {
+  let given = sample("['a, explicit T: Show + Order, trait F](");
+  let got = parser_of(&given.files).parse_generics(&given.tokens);
+  got.value.params.map(|p| given.files.shown(&p.ident).clone()) == ["'a", "T", "F"].to_vec() and got.value.params.map(|p| p.bounds.len()) == [0, 2, 0].to_vec()
+    and got.value.params.map(|p| p.is_explicit) == [false, true, false].to_vec() and got.value.params.at(2).stands_for_traits()
+    and got.rest.next_is(TkOpenParen())
+}
+
+fn starts_trait_param(self: &[Token@qdx_ast]) -> bool { self.is_word(Trait()) and self.after().starts_name() }
+
+fn stands_for_traits(self: &GenericParam@qdx_ast) -> bool {
+  match self.kind { ParamTrait(_) => true, ParamLifetime() | ParamType(_) => false }
+}
+
+fn is_lifetime(self: &GenericParam@qdx_ast) -> bool { self.kind == ParamLifetime@qdx_ast() }
+
+fn type_params_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[GenericParam@qdx_ast]) -> Parsed[Vec[GenericParam@qdx_ast]] {
+  let is_explicit = tokens.is_word(Explicit());
+  let after_word = if is_explicit { tokens.after() } else { tokens };
+  let is_trait = after_word.starts_trait_param();
+  let ident = (if is_trait { after_word.after() } else { after_word }).expect_capital(self.files, "a type parameter");
+  if is_trait and ident.rest.next_is(TkColon()) {
+    fail@compiler/report(self.files, &ident.rest.first().span, &("'" ++ self.files.shown(&ident.value) ++ "' stands for traits, so it takes none itself"))
+  };
+  let bounds: Parsed[Vec[GenericBound@qdx_ast]] = if ident.rest.next_is(TkColon()) { self.parse_bounds(ident.rest.after()) }
+    else { Parsed(value: empty_vec(), rest: ident.rest) };
+  match before.last() {
+    Some(earlier) => if is_explicit and not earlier.is_explicit and not earlier.is_lifetime() {
+      fail@compiler/report(self.files, &earlier.span, &("'" ++ self.files.shown(&earlier.ident) ++ "' stands before a type parameter marked 'explicit', and those come first"))
+    },
+    None() => ()
+  };
+  let mut made = generic_param(ident.value, if is_trait { ParamTrait@qdx_ast(default: None()) } else { ParamType@qdx_ast(default: None()) });
+  made.span = tokens.first().span;
+  made.bounds = bounds.value;
+  made.is_explicit = is_explicit;
+  let done = before.push(made);
+  if bounds.rest.next_is(TkComma()) { self.type_params_loop(bounds.rest.after(), done) }
+  else { Parsed(value: done, rest: bounds.rest.expect_punct(self.files, TkCloseBracket())) }
+}
+test type_params_loop_refuses_an_explicit_parameter_after_another
+  stops "'T' stands before a type parameter marked 'explicit', and those come first" {
+  let given = sample("T, explicit U]");
+  parser_of(&given.files).type_params_loop(&given.tokens, empty_vec())
+}
+
+fn parse_bounds(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Vec[GenericBound@qdx_ast]] {
+  if tokens.is_kw(Fn()) { self.parse_fn_bound(tokens) } else { self.parse_trait_bounds(tokens) }
+}
+
+fn parse_fn_bound(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Vec[GenericBound@qdx_ast]] {
+  let type = self.parse_type(tokens);
+  if tokens.after().next_is(TkOpenBracket()) {
+    fail@compiler/report(self.files, &tokens.first().span, "a function that takes types of its own cannot be a constraint, so write it as the type of the parameter")
+  };
+  if type.rest.next_is(TkPlus()) {
+    fail@compiler/report(self.files, &type.rest.first().span, "a type parameter that stands for a function has no other constraint")
+  };
+  Parsed(value: [BoundFn@qdx_ast(type: type.value)].to_vec(), rest: type.rest)
+}
+
+fn parse_trait_bounds(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Vec[GenericBound@qdx_ast]] {
+  let path = self.inside_parameter().parse_type_path(tokens);
+  let one = [BoundTrait@qdx_ast(path: path.value)].to_vec();
+  if path.rest.next_is(TkPlus()) {
+    let more = self.parse_bounds(path.rest.after());
+    Parsed(value: one ++ more.value, rest: more.rest)
+  } else { Parsed(value: one, rest: path.rest) }
+}
+
+fn refuse_fn_bounds(self: &Generics@qdx_ast, files: &SourceMap@qdx_span, at: &Span@qdx_span, what: &string) -> () {
+  if self.params.any(|p| p.bounds.any(|b| match b { BoundFn(_) => true, BoundTrait(_) => false })) {
+    fail@compiler/report(files, at, &(what ++ " cannot have a type parameter that stands for a function, so declare it on the function around it"))
+  };
+}
+
+fn refuse_trait_params(self: &Generics@qdx_ast, files: &SourceMap@qdx_span, at: &Span@qdx_span, what: &string) -> () {
+  if self.params.any(|p| p.stands_for_traits()) {
+    fail@compiler/report(files, at, &(what ++ " cannot declare a trait parameter of its own, so declare it on the function around it"))
+  };
+}
+
+fn refuse_lifetimes(self: &Generics@qdx_ast, files: &SourceMap@qdx_span, at: &Span@qdx_span, what: &string) -> () {
+  if self.params.any(|p| p.is_lifetime()) { fail@compiler/report(files, at, &(what ++ " declares no lifetime. Only a function does" ++ lifetime_example)) };
+}
+
+fn refuse_bounds(self: &Generics@qdx_ast, files: &SourceMap@qdx_span, at: &Span@qdx_span, name: &string) -> () {
+  if self.params.any(|p| not p.bounds.is_empty()) {
+    fail@compiler/report(files, at, &("'" ++ name ++ "' cannot put a constraint on a type parameter. Only a function can"))
+  };
+  if self.params.any(|p| p.is_explicit) {
+    fail@compiler/report(files, at, &("'" ++ name ++ "' cannot mark a type parameter 'explicit'. Only a function can"))
+  };
+}

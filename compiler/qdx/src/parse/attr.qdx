@@ -1,0 +1,83 @@
+const note_open_places: string = "notes can only be attached to main, a static, a record, a union, a union case or a field"
+
+fn parse_attributes(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Vec[Attribute@qdx_ast]] { self.attribute_lists(tokens, empty_vec()) }
+
+fn attribute_lists(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Attribute@qdx_ast]) -> Parsed[Vec[Attribute@qdx_ast]] {
+  if not tokens.next_is(TkPoundBracket()) { Parsed(value: before, rest: tokens) }
+  else if tokens.after().next_is(TkCloseBracket()) { fail@compiler/report(self.files, &tokens.first().span, "a note list cannot be empty") }
+  else {
+    let list = self.attributes_loop(tokens.after(), before);
+    self.attribute_lists(list.rest, list.value)
+  }
+}
+
+fn attributes_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Attribute@qdx_ast]) -> Parsed[Vec[Attribute@qdx_ast]] {
+  let one = if tokens.is_word(Derive()) { self.parse_derive(tokens) } else { self.parse_attribute(tokens) };
+  let done = before.push(one.value);
+  if one.rest.next_is(TkComma()) { self.attributes_loop(one.rest.after(), done) }
+  else { Parsed(value: done, rest: one.rest.expect_punct(self.files, TkCloseBracket())) }
+}
+
+fn parse_attribute(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Attribute@qdx_ast] {
+  let at = tokens.first().span;
+  let ident = tokens.expect_small(self.files, "a note");
+  if ident.rest.next_is(TkEq()) {
+    let value = self.parse_expr(ident.rest.after());
+    Parsed(value: Attribute@qdx_ast(span: at, kind: AttrValue@qdx_ast(ident: ident.value, value: value.value)), rest: value.rest)
+  } else { Parsed(value: Attribute@qdx_ast(span: at, kind: AttrWord@qdx_ast(ident: ident.value)), rest: ident.rest) }
+}
+
+fn parse_derive(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Attribute@qdx_ast] {
+  let at = tokens.first().span;
+  let opened = tokens.after().expect_punct(self.files, TkOpenParen());
+  if opened.next_is(TkCloseParen()) { fail@compiler/report(self.files, &at, "'derive' needs a trait, as in #[derive(Show)]") };
+  let traits = opened.derived_traits(self.files, empty_vec());
+  Parsed(value: Attribute@qdx_ast(span: at, kind: AttrDerive@qdx_ast(traits: traits.value)), rest: traits.rest)
+}
+test parse_derive_reads_each_trait_with_its_place {
+  let given = sample("derive(Equal, Show@std/fmt)]");
+  let got = parser_of(&given.files).parse_derive(&given.tokens);
+  let holds = match got.value.kind {
+    AttrDerive(traits) => traits.map(|t| t.full_name(&given.files.names)) == ["Equal", "Show@std/fmt"].to_vec()
+      and traits.map(|t| t.span.start()) == [8, 15].to_vec() and got.rest.next_is(TkCloseBracket()),
+    AttrWord(_) | AttrValue(..) => false
+  };
+  holds
+}
+test parse_derive_refuses_an_empty_list stops "'derive' needs a trait, as in #[derive(Show)]" {
+  let given = sample("derive()]");
+  parser_of(&given.files).parse_derive(&given.tokens)
+}
+
+fn derived_traits(self: &[Token@qdx_ast], files: &SourceMap@qdx_span, before: Vec[Path@qdx_ast]) -> Parsed[Vec[Path@qdx_ast]] {
+  let path = self.expect_path(files);
+  if path.rest.next_is(TkOpenBracket()) {
+    fail@compiler/report(files, &path.value.span, &("'derive' takes a trait by its name alone, so write an impl to give '" ++ path.value.full_name(&files.names) ++ "' type arguments"))
+  };
+  let done = before.push(path.value);
+  if path.rest.next_is(TkComma()) { path.rest.after().derived_traits(files, done) }
+  else { Parsed(value: done, rest: path.rest.expect_punct(files, TkCloseParen())) }
+}
+test derived_traits_refuses_type_arguments
+  stops "'derive' takes a trait by its name alone, so write an impl to give 'Equal' type arguments" {
+  let given = sample("Equal[i64])]");
+  (&given.tokens).derived_traits(&given.files, empty_vec())
+}
+
+fn is_derive(self: &Attribute@qdx_ast) -> bool {
+  match self.kind { AttrDerive(_) => true, AttrWord(_) | AttrValue(..) => false }
+}
+
+fn refuse_derives(self: &[Attribute@qdx_ast], files: &SourceMap@qdx_span) -> () {
+  for a in self {
+    match &a.kind {
+      AttrDerive(traits) => fail@compiler/report(files, &traits.at(0).span, "'derive' goes only before a record or a union"),
+      AttrWord(_) | AttrValue(..) => ()
+    }
+  }
+}
+
+fn refuse_attributes(self: &[Attribute@qdx_ast], files: &SourceMap@qdx_span) -> () {
+  self.refuse_derives(files);
+  if not self.is_empty() { fail@compiler/report(files, &self.at(0).span, &note_open_places) };
+}

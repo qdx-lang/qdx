@@ -1,0 +1,84 @@
+fn parse_block(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Block@qdx_ast] {
+  self.stmts_loop(tokens.first().span, tokens.expect_punct(self.files, TkOpenBrace()), empty_vec())
+}
+
+fn block_of(span: Span@qdx_span, stmts: Vec[Stmt@qdx_ast], close: &[Token@qdx_ast]) -> Parsed[Block@qdx_ast] {
+  Parsed(value: Block@qdx_ast(span: span, stmts: stmts, close: close.first().span), rest: close.after())
+}
+
+fn semi_stmt(value: Expr@qdx_ast) -> Stmt@qdx_ast { Stmt@qdx_ast(span: value.span, kind: StmtSemi@qdx_ast(value: value)) }
+
+fn expr_stmt(value: Expr@qdx_ast) -> Stmt@qdx_ast { Stmt@qdx_ast(span: value.span, kind: StmtExpr@qdx_ast(value: value)) }
+
+fn stmts_loop(self: &Parser, open: Span@qdx_span, tokens: &[Token@qdx_ast], before: Vec[Stmt@qdx_ast]) -> Parsed[Block@qdx_ast] {
+  if tokens.is_kw(Let()) {
+    let one = self.parse_let(tokens);
+    self.stmts_loop(open, one.rest, before.push(one.value))
+  }
+  else if tokens.next_is(TkCloseBrace()) { block_of(open, before, tokens) }
+  else if tokens.is_kw(Break()) or tokens.is_kw(Continue()) {
+    let one = self.parse_leave(tokens);
+    self.stmts_loop(open, one.rest, before.push(one.value))
+  }
+  else if tokens.starts_block_stmt() {
+    let head = self.method_dots(self.parse_primary(tokens));
+    let is_whole = head.value.is_complete();
+    if is_whole and head.rest.continues_as_operand() {
+      fail@compiler/report(self.files, &head.rest.first().span, &("a statement that starts with '" ++ tokens.first().kind.written(&self.files.names)
+        ++ "' ends at its block, so put it in parentheses to use its value with an operator, as in (if a { 1 } else { 2 }) + 3"))
+    }
+    else if is_whole and not head.rest.next_is(TkSemi()) and not head.rest.next_is(TkCloseBrace()) {
+      self.stmts_loop(open, head.rest, before.push(expr_stmt(head.value)))
+    }
+    else { self.parse_expr_stmt(open, tokens, before) }
+  }
+  else { self.parse_expr_stmt(open, tokens, before) }
+}
+
+fn parse_expr_stmt(self: &Parser, open: Span@qdx_span, tokens: &[Token@qdx_ast], before: Vec[Stmt@qdx_ast]) -> Parsed[Block@qdx_ast] {
+  let value = self.parse_expr(tokens);
+  if value.rest.next_is(TkSemi()) { self.stmts_loop(open, value.rest.after(), before.push(semi_stmt(value.value))) }
+  else {
+    value.rest.expect_punct(self.files, TkCloseBrace());
+    block_of(open, before.push(expr_stmt(value.value)), value.rest)
+  }
+}
+
+fn parse_leave(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Stmt@qdx_ast] {
+  let ended = tokens.after().expect_punct(self.files, TkSemi());
+  if not ended.next_is(TkCloseBrace()) {
+    fail@compiler/report(self.files, &ended.first().span, &("nothing after '" ++ tokens.first().kind.written(&self.files.names) ++ "' in this block would run"))
+  };
+  let kind = if tokens.is_kw(Break()) { ExprBreak@qdx_ast() } else { ExprContinue@qdx_ast() };
+  Parsed(value: semi_stmt(Expr@qdx_ast(span: tokens.first().span, kind: box(kind))), rest: ended)
+}
+
+fn parse_let(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Stmt@qdx_ast] {
+  let after = tokens.after();
+  let is_mut = after.is_word(Mut()) and after.after().starts_name();
+  let pat = self.parse_let_pat(if is_mut { after.after() } else { after });
+  let type: Parsed[Option[Ty@qdx_ast]] = if pat.rest.next_is(TkColon()) {
+    let written = self.parse_param_type(pat.rest.after());
+    Parsed(value: Some(value: written.value), rest: written.rest)
+  } else { Parsed(value: None(), rest: pat.rest) };
+  let value = self.parse_expr(type.rest.expect_punct(self.files, TkEq()));
+  let local = Local@qdx_ast(pat: pat.value, is_mut: is_mut, type: type.value, value: value.value);
+  Parsed(value: Stmt@qdx_ast(span: tokens.first().span, kind: StmtLet@qdx_ast(local: local)), rest: value.rest.expect_punct(self.files, TkSemi()))
+}
+
+fn continues_as_operand(self: &[Token@qdx_ast]) -> bool {
+  let starts_its_own_value = self.next_is(TkMinus()) or self.next_is(TkOr());
+  self.is_kw(And()) or self.is_kw(Or())
+    or (not starts_its_own_value and (self.comparison_op() != None() or self.arithmetic_op() != None() or self.bits_op() != None()))
+}
+
+fn starts_block_stmt(self: &[Token@qdx_ast]) -> bool {
+  self.is_kw(If()) or self.is_kw(Match()) or self.is_kw(Region()) or self.is_kw(While()) or self.is_kw(For()) or self.next_is(TkOpenBrace())
+    or self.starts_with_binding()
+}
+
+fn method_dots(self: &Parser, target: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  if target.rest.next_is(TkDot()) { self.method_dots(self.after_dot(target)) }
+  else if target.rest.next_is(TkQuestion()) { self.method_dots(target.tried()) }
+  else { target }
+}

@@ -1,0 +1,608 @@
+fn expr_at(span: Span@qdx_span, kind: ExprKind@qdx_ast, rest: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] { Parsed(value: Expr@qdx_ast(span: span, kind: box(kind)), rest: rest) }
+
+fn comparison_op(self: &[Token@qdx_ast]) -> Option[BinOp@qdx_ast] {
+  if self.next_is(TkEqEq()) { Some(value: BinEq@qdx_ast()) }
+  else if self.next_is(TkNe()) { Some(value: BinNe@qdx_ast()) }
+  else if self.next_is(TkLt()) { Some(value: BinLt@qdx_ast()) }
+  else if self.next_is(TkLe()) { Some(value: BinLe@qdx_ast()) }
+  else if self.next_is(TkGt()) { Some(value: BinGt@qdx_ast()) }
+  else if self.next_is(TkGe()) { Some(value: BinGe@qdx_ast()) }
+  else { None() }
+}
+
+fn additive_op(self: &[Token@qdx_ast]) -> Option[BinOp@qdx_ast] {
+  if self.next_is(TkPlus()) { Some(value: BinAdd@qdx_ast()) }
+  else if self.next_is(TkMinus()) { Some(value: BinSub@qdx_ast()) }
+  else if self.next_is(TkPlusPlus()) { Some(value: BinAppend@qdx_ast()) }
+  else { None() }
+}
+
+fn multiplicative_op(self: &[Token@qdx_ast]) -> Option[BinOp@qdx_ast] {
+  if self.next_is(TkStar()) { Some(value: BinMul@qdx_ast()) }
+  else if self.next_is(TkSlash()) { Some(value: BinDiv@qdx_ast()) }
+  else if self.next_is(TkPercent()) { Some(value: BinRem@qdx_ast()) }
+  else { None() }
+}
+
+fn arithmetic_op(self: &[Token@qdx_ast]) -> Option[BinOp@qdx_ast] {
+  match self.additive_op() { Some(op) => Some(value: op), None() => self.multiplicative_op() }
+}
+
+fn bits_op(self: &[Token@qdx_ast]) -> Option[BinOp@qdx_ast] {
+  if self.next_is(TkAnd()) { Some(value: BinBitAnd@qdx_ast()) }
+  else if self.next_is(TkOr()) { Some(value: BinBitOr@qdx_ast()) }
+  else if self.next_is(TkCaret()) { Some(value: BinBitXor@qdx_ast()) }
+  else if self.next_is(TkShl()) { Some(value: BinShl@qdx_ast()) }
+  else if self.next_is(TkShr()) { Some(value: BinShr@qdx_ast()) }
+  else if self.next_is(TkShrZero()) { Some(value: BinShrZero@qdx_ast()) }
+  else { None() }
+}
+
+fn is_shift(self: &BinOp@qdx_ast) -> bool { self == BinShl@qdx_ast() or self == BinShr@qdx_ast() or self == BinShrZero@qdx_ast() }
+
+fn binary(span: Span@qdx_span, op: BinOp@qdx_ast, left: Parsed[Expr@qdx_ast], right: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  expr_at(span, ExprBinary@qdx_ast(op: op, left: left.value, right: right.value), right.rest)
+}
+
+fn parse_expr(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] { self.or_loop(self.parse_and(tokens)) }
+
+fn or_loop(self: &Parser, left: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = left.rest.first().span;
+  if left.rest.is_kw(Or()) {
+    let right = self.parse_and(left.rest.after());
+    self.or_loop(binary(at, BinOr@qdx_ast(), left, right))
+  }
+  else if left.rest.next_is(TkOrOr()) { fail@compiler/report(self.files, &at, "'||' is written 'or'") }
+  else { left }
+}
+
+fn parse_and(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] { self.and_loop(self.parse_not(tokens)) }
+
+fn and_loop(self: &Parser, left: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  if not left.rest.is_kw(And()) { left }
+  else {
+    let at = left.rest.first().span;
+    let right = self.parse_not(left.rest.after());
+    self.and_loop(binary(at, BinAnd@qdx_ast(), left, right))
+  }
+}
+
+fn parse_not(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  if not tokens.is_kw(Not()) { self.parse_comparison(tokens) }
+  else {
+    let operand = self.parse_not(tokens.after());
+    expr_at(tokens.first().span, ExprUnary@qdx_ast(op: UnNot@qdx_ast(), operand: operand.value), operand.rest)
+  }
+}
+
+fn parse_comparison(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let left = self.parse_operands(tokens);
+  match left.rest.comparison_op() {
+    None() => left,
+    Some(op) => {
+      let at = left.rest.first().span;
+      let right = self.parse_operands(left.rest.after());
+      binary(at, op, left, right)
+    }
+  }
+}
+
+fn no_order(files: &SourceMap@qdx_span, at: &Span@qdx_span, earlier: &BinOp@qdx_ast, later: &BinOp@qdx_ast) -> never {
+  let one = earlier.symbol_of();
+  let two = later.symbol_of();
+  let readings = ". Write (a " ++ one ++ " b) " ++ two ++ " c or a " ++ one ++ " (b " ++ two ++ " c)";
+  if earlier == later { fail@compiler/report(files, at, &("'" ++ one ++ "' does not chain" ++ readings)) }
+  else { fail@compiler/report(files, at, &("'" ++ one ++ "' and '" ++ two ++ "' have no order between them" ++ readings)) }
+}
+
+record Operands { parsed: Parsed[Expr@qdx_ast], last: Option[BinOp@qdx_ast] }
+
+fn parse_operands(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let operand = self.parse_unary(tokens);
+  match operand.rest.bits_op() {
+    Some(op) => self.bits_loop(operand, op),
+    None() => {
+      let factors = self.multiplicative_loop(Operands(parsed: operand, last: None()));
+      let terms = self.additive_loop(factors);
+      match terms.parsed.rest.bits_op() {
+        None() => terms.parsed,
+        Some(op) => no_order(self.files, &terms.parsed.rest.first().span, &terms.last.unwrap(), &op)
+      }
+    }
+  }
+}
+
+fn bits_loop(self: &Parser, left: Parsed[Expr@qdx_ast], op: BinOp@qdx_ast) -> Parsed[Expr@qdx_ast] {
+  let at = left.rest.first().span;
+  let right = self.parse_unary(left.rest.after());
+  let joined = binary(at, op, left, right);
+  let next_at = joined.rest.first().span;
+  match joined.rest.bits_op() {
+    Some(next) => if next == op and not op.is_shift() { self.bits_loop(joined, op) } else { no_order(self.files, &next_at, &op, &next) },
+    None() => match joined.rest.arithmetic_op() {
+      Some(next) => no_order(self.files, &next_at, &op, &next),
+      None() => joined
+    }
+  }
+}
+
+fn additive_loop(self: &Parser, left: Operands) -> Operands {
+  match left.parsed.rest.additive_op() {
+    None() => left,
+    Some(op) => {
+      let at = left.parsed.rest.first().span;
+      let right = self.multiplicative_loop(Operands(parsed: self.parse_unary(left.parsed.rest.after()), last: None()));
+      self.additive_loop(Operands(parsed: binary(at, op, left.parsed, right.parsed), last: Some(value: op)))
+    }
+  }
+}
+
+fn multiplicative_loop(self: &Parser, left: Operands) -> Operands {
+  match left.parsed.rest.multiplicative_op() {
+    None() => left,
+    Some(op) => {
+      let at = left.parsed.rest.first().span;
+      let right = self.parse_unary(left.parsed.rest.after());
+      self.multiplicative_loop(Operands(parsed: binary(at, op, left.parsed, right), last: Some(value: op)))
+    }
+  }
+}
+
+fn parse_unary(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  if tokens.next_is(TkMinus()) { self.parse_sign(tokens, UnNeg@qdx_ast()) }
+  else if tokens.next_is(TkTilde()) { self.parse_sign(tokens, UnComplement@qdx_ast()) }
+  else if tokens.starts_mut() {
+    let path = tokens.after().after().expect_path(self.files);
+    let operand = Expr@qdx_ast(span: path.value.span, kind: box(ExprPath@qdx_ast(path: path.value)));
+    expr_at(tokens.first().span, ExprAddrOf@qdx_ast(is_mut: true, operand: operand), path.rest)
+  }
+  else if tokens.next_is(TkAnd()) { self.parse_borrow(tokens) }
+  else { self.assign_field(self.dot_loop(self.parse_primary(tokens)).refuse_update(self.files)) }
+}
+
+fn parse_sign(self: &Parser, tokens: &[Token@qdx_ast], op: UnOp@qdx_ast) -> Parsed[Expr@qdx_ast] {
+  let operand = self.parse_unary(tokens.after());
+  expr_at(tokens.first().span, ExprUnary@qdx_ast(op: op, operand: operand.value), operand.rest)
+}
+
+fn parse_borrow(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let operand = self.dot_loop(self.parse_primary(tokens.after()));
+  expr_at(tokens.first().span, ExprAddrOf@qdx_ast(is_mut: false, operand: operand.value), operand.rest)
+}
+test parse_borrow_takes_the_fields_after_a_name_and_no_operator {
+  let given = sample("&p.items + 1");
+  parser_of(&given.files).parse_borrow(&given.tokens).rest.next_is(TkPlus())
+}
+
+fn assigned_root(self: &Expr@qdx_ast) -> Option[Span@qdx_span] {
+  match self.kind {
+    ExprField(target, _) => target.assigned_root(),
+    ExprParen(inside) => inside.assigned_root(),
+    ExprPath(path) => if path.args == None() { Some(value: self.span) } else { None() },
+    ExprList(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_) | ExprIf(..) | ExprWhile(..)
+      | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..)
+      | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprTry(_) | ExprCode(_) | ExprPut(_) | ExprTupField(..) => None()
+  }
+}
+
+fn is_field(self: &Expr@qdx_ast) -> bool {
+  match self.without_parens().kind {
+    ExprField(..) => true,
+    ExprParen(_) | ExprPath(_) | ExprList(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_)
+      | ExprIf(..) | ExprWhile(..) | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..)
+      | ExprAssign(..) | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprTry(_) | ExprCode(_) | ExprPut(_) | ExprTupField(..) => false
+  }
+}
+
+fn assign_field(self: &Parser, target: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  if not target.rest.next_is(TkEq()) { target }
+  else {
+    let root = if target.value.is_field() { target.value.assigned_root() } else { None() };
+    match root {
+      None() => fail@compiler/report(self.files, &target.rest.first().span, "'=' assigns to a name or to a field of one, as in p.x = 1"),
+      Some(at) => self.parse_assigned(at, target)
+    }
+  }
+}
+
+fn parse_assigned(self: &Parser, at: Span@qdx_span, target: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let value = self.parse_expr(target.rest.after());
+  expr_at(at, ExprAssign@qdx_ast(target: target.value, value: value.value), value.rest)
+}
+
+fn refuse_update(self: Parsed[Expr@qdx_ast], files: &SourceMap@qdx_span) -> Parsed[Expr@qdx_ast] {
+  if self.rest.is_word(With()) and self.rest.after().next_is(TkOpenBrace()) {
+    fail@compiler/report(files, &self.rest.first().span, &("a record changes by assigning a field of a 'let mut', as in 'p.x = 1', "
+      ++ "since 'with' only binds an ambient"))
+  } else { self }
+}
+
+fn tried(self: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  expr_at(self.rest.first().span, ExprTry@qdx_ast(operand: self.value), self.rest.after())
+}
+
+fn dot_loop(self: &Parser, target: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  if target.rest.next_is(TkDot()) { self.dot_loop(self.after_dot(target)) }
+  else if target.rest.next_is(TkQuestion()) { self.dot_loop(target.tried()) }
+  else if target.rest.next_is(TkOpenParen()) {
+    let args = self.parse_args(target.rest.after());
+    self.dot_loop(expr_at(target.rest.first().span, ExprCall@qdx_ast(callee: target.value, args: args.value), args.rest))
+  }
+  else { target }
+}
+
+
+const widest_index: i64 = 63
+
+fn tuple_index(self: &[Token@qdx_ast], files: &SourceMap@qdx_span) -> Option[Lit@qdx_ast] {
+  let at = self.first().span;
+  match self.first().kind {
+    TkLiteral(lit) =>
+      if lit.kind != LitInteger@qdx_ast() { None() }
+      else if lit.text.is_hexadecimal@qdx_ast() { fail@compiler/report(files, &at, "a tuple index must be a non-negative decimal integer") }
+      else if lit.text.read_integer@qdx_ast().bit_length() > widest_index { fail@compiler/report(files, &at, "a tuple index is too large") }
+      else { Some(value: lit.clone()) },
+    TkPunct(_) | TkIdent(_) | TkKeyword(_) | TkAddress(_) | TkLifetime(_) | TkEof() => None()
+  }
+}
+
+fn after_dot(self: &Parser, target: Parsed[Expr@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let dot = target.rest.first().span;
+  let names = target.rest.after();
+  match names.tuple_index(self.files) {
+    Some(index) => expr_at(dot, ExprTupField@qdx_ast(target: target.value, index: index), names.after()),
+    None() => self.parse_method_or_field(dot, target.value, names)
+  }
+}
+
+fn parse_method_or_field(self: &Parser, dot: Span@qdx_span, target: Expr@qdx_ast, names: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let plain = names.expect_path(self.files);
+  let path = self.parse_path_args(plain);
+  let rest = path.rest;
+  if not rest.next_is(TkOpenParen()) {
+    if path.value.args != None() { rest.expect_token(self.files, "'(' after type arguments") }
+    else if path.value.address != None() { rest.expect_token(self.files, "'(' after an address") }
+    else { expr_at(dot, ExprField@qdx_ast(target: target, ident: path.value.ident), rest) }
+  }
+  else if rest.after().starts_named_value() {
+    let name = path.value.full_name(&self.files.names);
+    fail@compiler/report(self.files, &names.first().span, &("'" ++ name ++ "' is a constructor and cannot be called with a dot. Write " ++ name ++ "(field: value)"))
+  }
+  else {
+    let args = self.parse_args(rest.after());
+    expr_at(names.first().span, ExprMethodCall@qdx_ast(receiver: target, path: path.value, args: args.value), args.rest)
+  }
+}
+
+fn parse_primary(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = tokens.first().span;
+  match tokens.first().kind {
+    TkLiteral(lit) => expr_at(at, ExprLit@qdx_ast(lit: lit.clone()), tokens.after()),
+    TkIdent(_) =>
+      if tokens.starts_with_binding() { self.parse_with(tokens) }
+      else if tokens.is_word(Code()) and tokens.after().next_is(TkOpenBrace()) {
+        let body = self.parse_block(tokens.after());
+        expr_at(at, ExprCode@qdx_ast(body: body.value), body.rest)
+      }
+      else { self.parse_path_expr(tokens) },
+    TkKeyword(_) => self.parse_keyword_expr(tokens),
+    TkPunct(_) => self.parse_punct_expr(tokens),
+    TkAddress(_) | TkLifetime(_) | TkEof() => tokens.expect_token(self.files, "an expression")
+  }
+}
+test parse_primary_takes_a_whole_block_after_code {
+  let given = sample("code { let v = $value; v * v } + 1");
+  parser_of(&given.files).parse_primary(&given.tokens).rest.next_is(TkPlus())
+}
+
+fn parse_put(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = tokens.first().span;
+  let after = tokens.after();
+  if after.next_is(TkOpenParen()) {
+    let inside = self.parse_expr(after.after());
+    expr_at(at, ExprPut@qdx_ast(value: inside.value), inside.rest.expect_punct(self.files, TkCloseParen()))
+  } else {
+    match after.next_ident() {
+      None() => fail@compiler/report(self.files, &at, "'$' is followed by a name or by an expression in parentheses, as in $value or $(value_code(1))"),
+      Some(ident) => {
+        let name_at = ident.span;
+        let path = Path@qdx_ast(span: name_at, ident: ident, address: None(), args: None());
+        expr_at(at, ExprPut@qdx_ast(value: Expr@qdx_ast(span: name_at, kind: box(ExprPath@qdx_ast(path: path)))), after.after())
+      }
+    }
+  }
+}
+test parse_put_takes_only_the_name_before_a_dot {
+  let given = sample("$value.show()");
+  parser_of(&given.files).parse_put(&given.tokens).rest.next_is(TkDot())
+}
+test parse_put_takes_an_expression_in_parentheses {
+  let given = sample("$(f(1)).show()");
+  parser_of(&given.files).parse_put(&given.tokens).rest.next_is(TkDot())
+}
+test parse_put_refuses_anything_else
+  stops "'$' is followed by a name or by an expression in parentheses, as in $value or $(value_code(1))" {
+  let given = sample("$1");
+  parser_of(&given.files).parse_put(&given.tokens)
+}
+
+fn starts_with_binding(self: &[Token@qdx_ast]) -> bool {
+  let after = self.after();
+  let name = if after.is_word(Mut()) { after.after() } else { after };
+  self.is_word(With()) and name.starts_name() and (name.after().next_is(TkEq()) or name.after().starts_address() and name.after().after().next_is(TkEq()))
+}
+
+fn starts_address(self: &[Token@qdx_ast]) -> bool {
+  match self.first().kind {
+    TkAddress(_) | TkLifetime(_) => true,
+    TkPunct(_) | TkLiteral(_) | TkIdent(_) | TkKeyword(_) | TkEof() => false
+  }
+}
+
+fn bindings_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[WithBinding@qdx_ast]) -> Parsed[Vec[WithBinding@qdx_ast]] {
+  let is_mut = tokens.is_word(Mut());
+  let path = (if is_mut { tokens.after() } else { tokens }).expect_path(self.files);
+  let value = self.parse_expr(path.rest.expect_punct(self.files, TkEq()));
+  let done = before.push(WithBinding@qdx_ast(span: tokens.first().span, path: path.value, is_mut: is_mut, value: value.value));
+  if value.rest.next_is(TkComma()) { self.bindings_loop(value.rest.after(), done) } else { Parsed(value: done, rest: value.rest) }
+}
+
+fn parse_with(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let bindings = self.bindings_loop(tokens.after(), empty_vec());
+  let body = self.parse_block(bindings.rest);
+  expr_at(tokens.first().span, ExprWith@qdx_ast(bindings: bindings.value, body: body.value), body.rest)
+}
+
+fn truth(tokens: &[Token@qdx_ast], text: string) -> Parsed[Expr@qdx_ast] {
+  expr_at(tokens.first().span, ExprLit@qdx_ast(lit: Lit@qdx_ast(kind: LitBool@qdx_ast(), text: text)), tokens.after())
+}
+
+fn parse_keyword_expr(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = tokens.first().span;
+  if tokens.is_kw(True()) { truth(tokens, "true") }
+  else if tokens.is_kw(False()) { truth(tokens, "false") }
+  else if tokens.is_kw(If()) { self.parse_if(tokens) }
+  else if tokens.is_kw(Match()) { self.parse_match(tokens) }
+  else if tokens.is_kw(Region()) {
+    let body = self.parse_block(tokens.after());
+    expr_at(at, ExprRegion@qdx_ast(body: body.value), body.rest)
+  }
+  else if tokens.is_kw(While()) {
+    let condition = self.parse_expr(tokens.after());
+    let body = self.parse_block(condition.rest);
+    expr_at(at, ExprWhile@qdx_ast(condition: condition.value, body: body.value), body.rest)
+  }
+  else if tokens.is_kw(For()) { self.parse_for(tokens) }
+  else if tokens.is_kw(Break()) or tokens.is_kw(Continue()) {
+    let word = tokens.first().kind.written(&self.files.names);
+    fail@compiler/report(self.files, &at, &("'" ++ word ++ "' is a statement of its own and gives no value, as in if done { " ++ word ++ "; }"))
+  }
+  else if tokens.is_kw(Fn()) and tokens.after().next_is(TkOpenBracket()) { self.parse_generic_closure(tokens) }
+  else { tokens.expect_token(self.files, "an expression") }
+}
+
+fn parse_for(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let pat = self.parse_let_pat(tokens.after());
+  if not pat.rest.is_word(In()) { pat.rest.expect_token(self.files, "'in'") };
+  let items = self.parse_expr(pat.rest.after());
+  let end: Parsed[Option[Expr@qdx_ast]] = if items.rest.next_is(TkDotDot()) {
+    let last = self.parse_expr(items.rest.after());
+    Parsed(value: Some(value: last.value), rest: last.rest)
+  } else { Parsed(value: None(), rest: items.rest) };
+  let body = self.parse_block(end.rest);
+  expr_at(tokens.first().span, ExprForLoop@qdx_ast(pat: pat.value, items: items.value, end: end.value, body: body.value), body.rest)
+}
+
+fn parse_generic_closure(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = tokens.first().span;
+  let generics = self.parse_generics(tokens.after());
+  generics.value.refuse_trait_params(self.files, &at, "a closure");
+  generics.value.refuse_lifetimes(self.files, &at, "a closure");
+  if generics.value.params.any(|p| p.is_explicit) {
+    fail@compiler/report(self.files, &at, "a type parameter of a closure cannot be 'explicit', since a closure is never called by name")
+  };
+  if not generics.rest.next_is(TkOrOr()) { generics.rest.expect_punct(self.files, TkOr()); };
+  self.parse_closure(at, generics.value, generics.rest)
+}
+
+fn parse_closure(self: &Parser, at: Span@qdx_span, generics: Generics@qdx_ast, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let params = if tokens.next_is(TkOrOr()) { Parsed(value: empty_vec(), rest: tokens.after()) } else { tokens.after().closure_params(self.files, empty_vec()) };
+  let body = self.parse_expr(params.rest);
+  expr_at(at, ExprClosure@qdx_ast(generics: generics, params: params.value, body: body.value), body.rest)
+}
+
+fn closure_params(self: &[Token@qdx_ast], files: &SourceMap@qdx_span, before: Vec[Ident@qdx_span]) -> Parsed[Vec[Ident@qdx_span]] {
+  let ident = self.expect_small(files, "a parameter");
+  if ident.rest.next_is(TkColon()) {
+    fail@compiler/report(files, &ident.rest.first().span, &("closure parameter '" ++ files.shown(&ident.value)
+      ++ "' cannot have a type annotation because closure types are inferred from context"))
+  };
+  let done = before.push(ident.value);
+  if ident.rest.next_is(TkComma()) { ident.rest.after().closure_params(files, done) }
+  else { Parsed(value: done, rest: ident.rest.expect_punct(files, TkOr())) }
+}
+
+fn exprs_loop(self: &Parser, tokens: &[Token@qdx_ast], closer: Punct@qdx_ast, before: Vec[Expr@qdx_ast]) -> Parsed[Vec[Expr@qdx_ast]] {
+  let one = self.parse_expr(tokens);
+  let done = before.push(one.value);
+  if one.rest.next_is(TkComma()) { self.exprs_loop(one.rest.after(), closer, done) }
+  else { Parsed(value: done, rest: one.rest.expect_punct(self.files, closer)) }
+}
+
+fn parse_args(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Vec[Expr@qdx_ast]] {
+  if tokens.next_is(TkCloseParen()) { Parsed(value: empty_vec(), rest: tokens.after()) }
+  else { self.exprs_loop(tokens, TkCloseParen@qdx_ast(), empty_vec()) }
+}
+
+fn parse_punct_expr(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = tokens.first().span;
+  if tokens.next_is(TkOpenParen()) { self.parse_tuple_expr(tokens) }
+  else if tokens.next_is(TkOpenBrace()) {
+    let body = self.parse_block(tokens);
+    expr_at(at, ExprBlock@qdx_ast(body: body.value), body.rest)
+  }
+  else if tokens.next_is(TkOpenBracket()) {
+    let items = if tokens.after().next_is(TkCloseBracket()) { Parsed(value: empty_vec(), rest: tokens.after().after()) }
+      else { self.exprs_loop(tokens.after(), TkCloseBracket@qdx_ast(), empty_vec()) };
+    expr_at(at, ExprList@qdx_ast(items: items.value), items.rest)
+  }
+  else if tokens.next_is(TkOr()) or tokens.next_is(TkOrOr()) { self.parse_closure(at, no_generics@qdx_ast(), tokens) }
+  else if tokens.next_is(TkDollar()) { self.parse_put(tokens) }
+  else { tokens.expect_token(self.files, "an expression") }
+}
+
+fn parse_tuple_expr(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = tokens.first().span;
+  let inside = tokens.after();
+  if inside.next_is(TkCloseParen()) { expr_at(at, ExprTup@qdx_ast(items: empty_vec()), inside.after()) }
+  else {
+    let first = self.parse_expr(inside);
+    if not first.rest.next_is(TkComma()) { expr_at(at, ExprParen@qdx_ast(inside: first.value), first.rest.expect_punct(self.files, TkCloseParen())) }
+    else if first.rest.after().next_is(TkCloseParen()) { expr_at(at, ExprTup@qdx_ast(items: [first.value].to_vec()), first.rest.after().after()) }
+    else {
+      let all = self.exprs_loop(first.rest.after(), TkCloseParen@qdx_ast(), [first.value].to_vec());
+      expr_at(at, ExprTup@qdx_ast(items: all.value), all.rest)
+    }
+  }
+}
+
+fn parse_path_expr(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let at = tokens.first().span;
+  let path = self.parse_path_args(tokens.expect_path(self.files));
+  let rest = path.rest;
+  let is_plain = path.value.args == None();
+  if not rest.next_is(TkOpenParen()) {
+    let used = expr_at(at, ExprPath@qdx_ast(path: path.value), rest);
+    if is_plain and rest.next_is(TkEq()) { self.parse_assigned(at, used) } else { used }
+  }
+  else if rest.after().starts_named_value() {
+    let fields = self.field_inits_loop(rest.after(), empty_vec());
+    expr_at(at, ExprStruct@qdx_ast(path: path.value, fields: fields.value), fields.rest)
+  }
+  else {
+    let args = self.parse_args(rest.after());
+    expr_at(at, ExprCall@qdx_ast(callee: Expr@qdx_ast(span: at, kind: box(ExprPath@qdx_ast(path: path.value))), args: args.value), args.rest)
+  }
+}
+
+fn starts_named_value(self: &[Token@qdx_ast]) -> bool { self.starts_name() and self.after().next_is(TkColon()) }
+
+fn field_inits_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[FieldInit@qdx_ast]) -> Parsed[Vec[FieldInit@qdx_ast]] {
+  let ident = tokens.expect_ident(self.files);
+  let value = self.parse_expr(ident.rest.expect_punct(self.files, TkColon()));
+  let done = before.push(FieldInit@qdx_ast(ident: ident.value, value: value.value));
+  if value.rest.next_is(TkComma()) { self.field_inits_loop(value.rest.after(), done) }
+  else { Parsed(value: done, rest: value.rest.expect_punct(self.files, TkCloseParen())) }
+}
+
+fn parse_if(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let condition = self.parse_expr(tokens.after());
+  let then_block = self.parse_block(condition.rest);
+  let otherwise: Parsed[Option[Expr@qdx_ast]] = if not then_block.rest.is_kw(Else()) { Parsed(value: None(), rest: then_block.rest) }
+    else {
+      let found = self.parse_else(then_block.rest.after());
+      Parsed(value: Some(value: found.value), rest: found.rest)
+    };
+  expr_at(tokens.first().span, ExprIf@qdx_ast(condition: condition.value, then_block: then_block.value, otherwise: otherwise.value), otherwise.rest)
+}
+
+fn parse_else(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  if tokens.is_kw(If()) { self.parse_if(tokens) }
+  else {
+    let body = self.parse_block(tokens);
+    expr_at(tokens.first().span, ExprBlock@qdx_ast(body: body.value), body.rest)
+  }
+}
+
+fn parse_match(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Expr@qdx_ast] {
+  let value = self.parse_expr(tokens.after());
+  let arms = self.arms_loop(value.rest.expect_punct(self.files, TkOpenBrace()), empty_vec());
+  arms.value.check_others_arm(self.files, &value.value);
+  expr_at(tokens.first().span, ExprMatch@qdx_ast(value: value.value, arms: arms.value), arms.rest)
+}
+
+fn is_others(self: &Arm@qdx_ast) -> bool { self.pats.len() == 1 and self.pats.at(0).kind == box(PatOthers@qdx_ast()) }
+
+fn check_others_arm(self: &[Arm@qdx_ast], files: &SourceMap@qdx_span, matched: &Expr@qdx_ast) -> () {
+  match self {
+    [] => (),
+    [head, ..tail] =>
+      if not head.is_others() { tail.check_others_arm(files, matched) }
+      else if not tail.is_empty() { fail@compiler/report(files, &head.span, "'others' is the last arm of a match") }
+      else if not head.body.passes_on(&matched.field_path()) {
+        fail@compiler/report(files, &head.span, "an 'others' arm hands the whole value on to a function, as in others => self.rename(names)")
+      }
+  }
+}
+
+fn hands_on(self: &[Expr@qdx_ast], matched: &[Symbol@qdx_span]) -> bool {
+  not matched.is_empty() and self.any(|arg| {
+    let path = arg.field_path();
+    not path.is_empty() and matched.starts_with_names(&path)
+  })
+}
+
+fn passes_on(self: &Expr@qdx_ast, matched: &[Symbol@qdx_span]) -> bool {
+  match self.without_parens().kind {
+    ExprCall(callee, args) => callee.is_path() and args.hands_on(matched),
+    ExprMethodCall(receiver, _, args) => [receiver.clone()].to_vec().hands_on(matched) or args.hands_on(matched),
+    ExprAddrOf(is_mut, operand) => not is_mut and [operand.clone()].to_vec().hands_on(matched),
+    ExprList(_) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_) | ExprIf(..) | ExprWhile(..) | ExprForLoop(..) | ExprMatch(..)
+      | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..) | ExprField(..) | ExprTupField(..) | ExprPath(_)
+      | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprParen(_) | ExprTry(_) | ExprCode(_) | ExprPut(_) => false
+  }
+}
+
+fn is_path(self: &Expr@qdx_ast) -> bool {
+  match self.kind {
+    ExprPath(_) => true,
+    ExprList(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_) | ExprIf(..) | ExprWhile(..)
+      | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..) | ExprField(..)
+      | ExprTupField(..) | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprParen(_) | ExprTry(_) | ExprCode(_) | ExprPut(_) => false
+  }
+}
+
+fn field_path(self: &Expr@qdx_ast) -> Vec[Symbol@qdx_span] {
+  match self.without_parens().kind {
+    ExprPath(path) => if path.address == None() and path.args == None() { [path.ident.name].to_vec() } else { empty_vec() },
+    ExprField(target, ident) => {
+      let before = target.field_path();
+      if before.is_empty() { before } else { before.push(ident.name) }
+    },
+    ExprList(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_) | ExprIf(..) | ExprWhile(..)
+      | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..) | ExprTupField(..)
+      | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprParen(_) | ExprTry(_) | ExprCode(_) | ExprPut(_) => empty_vec()
+  }
+}
+
+fn starts_with_names(self: &[Symbol@qdx_span], start: &[Symbol@qdx_span]) -> bool {
+  match start {
+    [] => true,
+    [name, ..later] => match self {
+      [] => false,
+      [head, ..tail] => head == name and tail.starts_with_names(later)
+    }
+  }
+}
+test starts_with_names_holds_for_a_path_and_the_value_it_starts_at {
+  let whole = [sym@qdx_span(Self()), sym@qdx_span(Code())].to_vec();
+  let start = [sym@qdx_span(Self())].to_vec();
+  (&whole).starts_with_names(&start) and (&whole).starts_with_names(&whole) and not (&start).starts_with_names(&whole)
+    and not (&whole).starts_with_names(&[sym@qdx_span(Code())].to_vec())
+}
+
+fn arms_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Arm@qdx_ast]) -> Parsed[Vec[Arm@qdx_ast]] {
+  let one = self.parse_arm(tokens);
+  let done = before.push(one.value);
+  if one.rest.next_is(TkComma()) { self.arms_loop(one.rest.after(), done) }
+  else { Parsed(value: done, rest: one.rest.expect_punct(self.files, TkCloseBrace())) }
+}
+
+fn parse_arm(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Arm@qdx_ast] {
+  let at = tokens.first().span;
+  let pats = if tokens.is_word(Others()) and tokens.after().next_is(TkFatArrow()) {
+    Parsed(value: [Pat@qdx_ast(span: at, kind: box(PatOthers@qdx_ast()))].to_vec(), rest: tokens.after())
+  } else { self.parse_arm_pats(tokens, empty_vec()) };
+  let body = self.parse_expr(pats.rest.expect_punct(self.files, TkFatArrow()));
+  Parsed(value: Arm@qdx_ast(span: at, pats: pats.value, body: body.value), rest: body.rest)
+}

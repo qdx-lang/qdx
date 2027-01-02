@@ -1,133 +1,78 @@
-#[derive(Clone, Equal, Show, Report)]
-pub union TokenKind {
-  TkInt(text: string, value: BigInt@std/math/big, hex: bool),
-  TkFloat(text: string),
-  TkBytes(text: bytes),
-  TkChar(text: string, value: i64),
-  TkIdent(name: string),
-  TkKeyword(word: string),
-  TkSymbol(text: string),
-  TkAddress(path: string),
-  TkLifetime(name: string),
-  TkEnd()
-}
-
-#[derive(Clone, Show, Report)]
-pub record Token { kind: TokenKind, at: Span@qdx_span, written: string }
-
-pub fn address_path_of(self: &Token) -> string {
-  match self.kind {
-    TkAddress(path) => path.clone(),
-    TkInt(..) | TkFloat(..) | TkBytes(_) | TkChar(..) | TkIdent(_) | TkKeyword(_) | TkSymbol(_) | TkLifetime(_) | TkEnd() => ""
-  }
-}
-
-pub const no_closure_params: string = "||"
-
 const and_of_other_languages: string = "&&"
 
-fn is_keyword(self: &string) -> bool {
-  let first = self.byte_at(0);
-  if first == 'f' { self == "fn" or self == "false" or self == "for" }
-  else if first == 'r' { self == "record" or self == "region" }
-  else if first == 'c' { self == "const" or self == "continue" }
-  else if first == 'u' { self == "union" }
-  else if first == 'l' { self == "let" }
-  else if first == 'i' { self == "if" }
-  else if first == 'e' { self == "else" }
-  else if first == 'm' { self == "match" }
-  else if first == 't' { self == "true" }
-  else if first == 'a' { self == "and" }
-  else if first == 'w' { self == "while" }
-  else if first == 'b' { self == "break" }
-  else if first == 'o' { self == "or" }
-  else if first == 'n' { self == "not" }
-  else { self == "pub" }
-}
-test is_keyword_knows_every_keyword_and_nothing_else {
-  "fn".is_keyword() and "false".is_keyword() and "record".is_keyword() and "region".is_keyword()
-    and "const".is_keyword() and "union".is_keyword() and "let".is_keyword()
-    and "if".is_keyword() and "else".is_keyword() and "match".is_keyword() and "true".is_keyword()
-    and "and".is_keyword() and "or".is_keyword() and "not".is_keyword() and "pub".is_keyword()
-    and "while".is_keyword() and "for".is_keyword() and "break".is_keyword() and "continue".is_keyword()
-    and not "fns".is_keyword() and not "trait".is_keyword() and not "x".is_keyword() and not "_".is_keyword()
-    and not "world".is_keyword() and not "component".is_keyword() and not "keeps".is_keyword()
+fn symbol_of(files: &SourceMap@qdx_span, at: &Span@qdx_span, written: &string) -> TokenKind@qdx_ast {
+  if written == and_of_other_languages { fail@compiler/report(files, at, "'&&' is written 'and'") }
+  else { TkPunct@qdx_ast(punct: find_punct@qdx_ast(written).unwrap()) }
 }
 
-fn symbol_of(files: &SourceMap@qdx_span, at: &Span@qdx_span, written: string) -> TokenKind {
-  if written == and_of_other_languages { fail@compiler/report(files, at, "'&&' is written 'and'") } else { TkSymbol(text: written) }
+fn address_of(files: &mut SourceMap@qdx_span, at: &Span@qdx_span, path: string) -> TokenKind@qdx_ast {
+  if path.is_module_path@compiler/source() { TkAddress@qdx_ast(path: files.names.intern(&path)) }
+  else { fail@compiler/report(&files, at, "an address is a directory path of lowercase names after '@', as in step@engine/physics") }
 }
 
-fn address_of(files: &SourceMap@qdx_span, at: &Span@qdx_span, path: string) -> TokenKind {
-  if path.is_module_path@compiler/source() { TkAddress(path: path) }
-  else { fail@compiler/report(files, at, "an address is a directory path of lowercase names after '@', as in step@engine/physics") }
-}
-
-fn kind_of(files: &SourceMap@qdx_span, at: &Span@qdx_span, written: &string, token: &Token@qdx_lexer, before_word: bool) -> TokenKind {
+fn kind_of(files: &mut SourceMap@qdx_span, at: &Span@qdx_span, written: &string, token: &Token@qdx_lexer, before_word: bool) -> TokenKind@qdx_ast {
   match token.kind {
-    Word() => if written.is_keyword() { TkKeyword(word: written.clone()) } else { TkIdent(name: written.clone()) },
-    Address() => address_of(files, at, written.slice(1, written.len())),
-    Lifetime() => TkLifetime(name: written.clone()),
-    Whole(base) => match base {
-      Decimal() => { check_number_ends(files, at, before_word); written.decimal_number() },
-      Hexadecimal() => hexadecimal_number(files, at, written, before_word)
+    Word() => {
+      let name = files.names.intern(written);
+      if name.is_keyword() { TkKeyword@qdx_ast(name: name) } else { TkIdent@qdx_ast(name: name) }
     },
-    Fraction() => { check_number_ends(files, at, before_word); TkFloat(text: written.clone()) },
-    Text(ends) => TkBytes(text: text_of(files, at, written, ends)),
-    Character(ends) => character_of(files, at, written, ends),
-    Symbol() => symbol_of(files, at, written.clone()),
-    Unknown() => fail@compiler/report(files, at, &("unexpected character '" ++ written ++ "'")),
+    Address() => address_of(&mut files, at, written.slice(1, written.len())),
+    Lifetime() => TkLifetime@qdx_ast(name: files.names.intern(written)),
+    Whole(base) => {
+      match base { Decimal() => check_number_ends(&files, at, before_word), Hexadecimal() => check_hexadecimal(&files, at, written, before_word) };
+      number_literal(LitInteger@qdx_ast(), written)
+    },
+    Fraction() => { check_number_ends(&files, at, before_word); number_literal(LitFloat@qdx_ast(), written) },
+    Text(ends) => text_literal(&files, at, written, ends),
+    Character(ends) => character_literal(&files, at, written, ends),
+    Symbol() => symbol_of(&files, at, written),
+    Unknown() => fail@compiler/report(&files, at, &("unexpected character '" ++ written ++ "'")),
     Space() => panic("a space is no token of the parser")
   }
 }
 
-pub fn tokenize(files: &SourceMap@qdx_span, start: i64, src: &string) -> Vec[Token] {
+pub fn tokenize(files: &mut SourceMap@qdx_span, start: i64, src: &string) -> Vec[Token@qdx_ast] {
   let cut = tokenize@qdx_lexer(src);
-  let mut tokens: Vec[Token] = empty_vec();
+  let mut tokens: Vec[Token@qdx_ast] = empty_vec();
   let mut at = 0;
   for index in 0..cut.len() {
     let token = cut.at(index);
     let end = at + token.length;
     if token.kind != Space@qdx_lexer() {
       let span = span_of@qdx_span(start + at, token.length);
-      let written = src.slice(at, end);
       let before_word = index + 1 < cut.len() and cut.at(index + 1).kind == Word@qdx_lexer();
-      tokens = tokens.push(Token(kind: kind_of(files, &span, &written, &token, before_word), at: span, written: written));
+      tokens = tokens.push(Token@qdx_ast(kind: kind_of(&mut files, &span, &src.slice(at, end), &token, before_word), span: span));
     }
     at = end;
   }
-  tokens.push(Token(kind: TkEnd(), at: span_of@qdx_span(start + at, 0), written: ""))
+  tokens.push(Token@qdx_ast(kind: TkEof@qdx_ast(), span: span_of@qdx_span(start + at, 0)))
 }
 test tokenize_gives_each_token_the_span_of_its_text {
-  let tokens = tokenize(&one_file@qdx_span("a.qdx"), 1, "let\n  ab");
-  tokens.map(|t| t.at) == [span_of@qdx_span(1, 3), span_of@qdx_span(7, 2), span_of@qdx_span(9, 0)].to_vec()
+  let mut files = one_file@qdx_span("a.qdx");
+  tokenize(&mut files, 1, "let\n  ab").map(|t| t.span) == [span_of@qdx_span(1, 3), span_of@qdx_span(7, 2), span_of@qdx_span(9, 0)].to_vec()
 }
-test tokenize_reads_hex_chars_addresses_and_end_token {
-  let tokens = tokenize(&one_file@qdx_span("sample.qdx"), 1, "step@engine/physics 0xff_00 1_000_000 '\\n'");
-  tokens.len() == 6 and tokens.into_iter().map(|t| t.address_path_of()).collect().at(1) == "engine/physics"
+test tokenize_tells_a_keyword_from_another_name {
+  let mut files = one_file@qdx_span("a.qdx");
+  let tokens = tokenize(&mut files, 1, "while world");
+  tokens.at(0).kind == TkKeyword@qdx_ast(name: kw@qdx_span(While())) and tokens.at(1).kind == TkIdent@qdx_ast(name: files.names.intern("world"))
 }
-test tokenize_reads_floats_with_a_fraction_or_an_exponent {
-  tokenize(&one_file@qdx_span("a.qdx"), 1, "1.5 2e10 1_0.2_5e-3 7").into_iter().map(|t| t.kind).collect() == [
-    TkFloat(text: "1.5"),
-    TkFloat(text: "2e10"),
-    TkFloat(text: "1_0.2_5e-3"),
-    TkInt(text: "7", value: big@std/math/big(7), hex: false),
-    TkEnd()
-  ].to_vec()
+test tokenize_keeps_numbers_as_they_are_written {
+  let mut files = one_file@qdx_span("a.qdx");
+  tokenize(&mut files, 1, "1.5 2e10 0xff_00 7").map(|t| t.kind.clone()) == [
+    number_literal(LitFloat@qdx_ast(), "1.5"), number_literal(LitFloat@qdx_ast(), "2e10"), number_literal(LitInteger@qdx_ast(), "0xff_00"),
+    number_literal(LitInteger@qdx_ast(), "7"), TkEof@qdx_ast()].to_vec()
 }
-test tokenize_reads_characters_by_their_number {
-  tokenize(&one_file@qdx_span("a.qdx"), 1, "'a' '\xC3\xA9' '\\u{1f600}' '\\''").into_iter().map(|t| t.kind).collect() == [
-    TkChar(text: "'a'", value: 0x61),
-    TkChar(text: "'\xC3\xA9'", value: 0xE9),
-    TkChar(text: "'\\u{1f600}'", value: 0x1F600),
-    TkChar(text: "'\\''", value: 0x27),
-    TkEnd()
-  ].to_vec()
-}
-test tokenize_writes_a_numbered_character_in_text_as_utf8 {
-  tokenize(&one_file@qdx_span("a.qdx"), 1, "\"Zo\\u{eb}!\"").into_iter().map(|t| t.kind).collect() == [TkBytes(text: "Zo\xC3\xAB!"), TkEnd()].to_vec()
+test tokenize_keeps_the_escapes_of_a_text {
+  let mut files = one_file@qdx_span("a.qdx");
+  let tokens = tokenize(&mut files, 1, "\"Zo\\u{eb}!\"");
+  tokens.written_texts(&files.names) == ["Zo\\u{eb}!", ""].to_vec()
 }
 test tokenize_reads_numbers_after_a_dot_as_positions {
-  tokenize(&one_file@qdx_span("a.qdx"), 1, "t.0.1").into_iter().map(|t| t.written).collect() == ["t", ".", "0", ".", "1", ""].to_vec()
-    and tokenize(&one_file@qdx_span("a.qdx"), 1, "1.show").into_iter().map(|t| t.written).collect() == ["1", ".", "show", ""].to_vec()
+  let mut files = one_file@qdx_span("a.qdx");
+  let positions = tokenize(&mut files, 1, "t.0.1");
+  let method = tokenize(&mut files, 1, "1.show");
+  positions.written_texts(&files.names) == ["t", ".", "0", ".", "1", ""].to_vec()
+    and method.written_texts(&files.names) == ["1", ".", "show", ""].to_vec()
 }
+
+fn written_texts(self: &[Token@qdx_ast], names: &Interner@qdx_span) -> Vec[string] { self.map(|t| t.kind.written(names)) }

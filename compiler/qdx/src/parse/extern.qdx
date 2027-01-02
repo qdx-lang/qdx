@@ -1,0 +1,87 @@
+const library_extension_mark: string = "."
+
+fn not_a_library(files: &SourceMap@qdx_span, at: &Span@qdx_span, written: &string) -> never {
+  fail@compiler/report(files, at, &("'" ++ written ++ "' is not the file name of a library, so write the name with its extension, as in \"ntdll.dll\""))
+}
+
+fn find_library(self: &[Token@qdx_ast], files: &SourceMap@qdx_span) -> string {
+  let at = self.first().span;
+  match self.first().kind {
+    TkLiteral(lit) =>
+      if lit.kind != LitStr@qdx_ast() { refuse_library(files, &at) }
+      else {
+        let data = lit.text.read_text@qdx_ast();
+        match data.clone().to_string() {
+          Ok(text) => if text.contains(&library_extension_mark) { text } else { not_a_library(files, &at, &text) },
+          Err(_) => not_a_library(files, &at, &data.show())
+        }
+      },
+    TkPunct(_) | TkIdent(_) | TkKeyword(_) | TkAddress(_) | TkLifetime(_) | TkEof() => refuse_library(files, &at)
+  }
+}
+test find_library_refuses_a_name_that_is_not_a_library_file
+  stops "'qdx' is not the file name of a library, so write the name with its extension, as in \"ntdll.dll\"" {
+  let given = sample("\"qdx\"");
+  (&given.tokens).find_library(&given.files)
+}
+test find_library_refuses_anything_but_qdx_or_a_library
+  stops "'extern' takes 'qdx' or the file name of a library, as in extern \"ntdll.dll\" { ... }" {
+  let given = sample("ntdll");
+  (&given.tokens).find_library(&given.files)
+}
+
+fn refuse_library(files: &SourceMap@qdx_span, at: &Span@qdx_span) -> never {
+  fail@compiler/report(files, at, "'extern' takes 'qdx' or the file name of a library, as in extern \"ntdll.dll\" { ... }")
+}
+
+fn parse_extern(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[ItemKind@qdx_ast] {
+  let named = tokens.after();
+  let source = if named.is_word(Qdx()) { ExternPrimitives@qdx_ast() } else { ExternLibrary@qdx_ast(name: named.find_library(self.files)) };
+  let items = self.extern_fns_loop(named.after().expect_punct(self.files, TkOpenBrace()), empty_vec());
+  Parsed(value: ItemExtern@qdx_ast(declared: ExternBlock@qdx_ast(source: source, items: items.value)), rest: items.rest)
+}
+
+fn extern_fns_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[ExternFn@qdx_ast]) -> Parsed[Vec[ExternFn@qdx_ast]] {
+  if tokens.next_is(TkCloseBrace()) { Parsed(value: before, rest: tokens.after()) }
+  else {
+    let is_public = tokens.is_kw(Pub());
+    let word = if is_public { tokens.after() } else { tokens };
+    if not word.is_kw(Fn()) { word.expect_token(self.files, "'fn' or '}' in an 'extern' block") };
+    let one = self.parse_extern_fn(word);
+    self.extern_fns_loop(one.rest, before.push(ExternFn@qdx_ast(is_public: is_public, declared: one.value)))
+  }
+}
+
+fn parse_extern_fn(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Fn@qdx_ast] {
+  let head = self.parse_fn_head(tokens);
+  let at = head.span;
+  let name = self.files.shown(&head.ident).clone();
+  if head.generics.params.any(|p| not p.is_lifetime()) {
+    fail@compiler/report(self.files, &at, &("'" ++ name ++ "' is in an 'extern' block, so it takes no type parameters"))
+  };
+  head.params.value.refuse_special_params(self.files);
+  let result: Parsed[Option[Ty@qdx_ast]] = if not head.params.rest.next_is(TkRArrow()) { Parsed(value: None(), rest: head.params.rest) }
+    else {
+      let written = self.parse_type(head.params.rest.after());
+      Parsed(value: Some(value: written.value), rest: written.rest)
+    };
+  let using = result.rest.parse_using(self.files);
+  if using.value.is_empty() {
+    fail@compiler/report(self.files, &at, &("'" ++ name ++ "' runs code outside the program, so it must name the capability it needs in 'using'"))
+  };
+  if using.rest.next_is(TkOpenBrace()) { fail@compiler/report(self.files, &at, &("'" ++ name ++ "' is in an 'extern' block and cannot have a body")) };
+  Parsed(value: head.with_sig(result.value, using.value, None(), empty_vec()), rest: using.rest)
+}
+test parse_extern_fn_refuses_a_function_without_a_capability
+  stops "'raw_args' runs code outside the program, so it must name the capability it needs in 'using'" {
+  let given = sample("fn raw_args() -> i64 }");
+  parser_of(&given.files).parse_extern_fn(&given.tokens)
+}
+test parse_extern_fn_refuses_a_body stops "'raw_args' is in an 'extern' block and cannot have a body" {
+  let given = sample("fn raw_args() -> i64 using (io) { 1 } }");
+  parser_of(&given.files).parse_extern_fn(&given.tokens)
+}
+test parse_extern_fn_can_give_nothing {
+  let given = sample("fn RtlExitUserThread(status: u32) using (io) }");
+  parser_of(&given.files).parse_extern_fn(&given.tokens).value.sig.result == None()
+}

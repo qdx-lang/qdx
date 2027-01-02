@@ -1,0 +1,177 @@
+fn paths_loop(self: &[Token@qdx_ast], files: &SourceMap@qdx_span, before: Vec[Path@qdx_ast]) -> Parsed[Vec[Path@qdx_ast]] {
+  if self.next_is(TkCloseParen()) { Parsed(value: before, rest: self.after()) }
+  else {
+    let path = self.expect_path(files);
+    let done = before.push(path.value);
+    if path.rest.next_is(TkComma()) { path.rest.after().paths_loop(files, done) }
+    else { Parsed(value: done, rest: path.rest.expect_punct(files, TkCloseParen())) }
+  }
+}
+
+fn parse_using(self: &[Token@qdx_ast], files: &SourceMap@qdx_span) -> Parsed[Vec[Path@qdx_ast]] {
+  if self.is_word(Using()) { self.after().expect_punct(files, TkOpenParen()).paths_loop(files, empty_vec()) }
+  else { Parsed(value: empty_vec(), rest: self) }
+}
+
+fn starts_const_fn(self: &[Token@qdx_ast]) -> bool { self.is_kw(Const()) and self.after().is_kw(Fn()) }
+
+record FnHead { span: Span@qdx_span, is_const: bool, ident: Ident@qdx_span, generics: Generics@qdx_ast, params: Parsed[Vec[Param@qdx_ast]] }
+
+fn parse_fn_head(self: &Parser, tokens: &[Token@qdx_ast]) -> FnHead {
+  let is_const = tokens.starts_const_fn();
+  let word = if is_const { tokens.after() } else { tokens };
+  let ident = word.expect_kw(self.files, Fn()).expect_ident(self.files);
+  let generics = self.parse_generics(ident.rest);
+  let params = self.parse_params(generics.rest.expect_punct(self.files, TkOpenParen()), empty_vec());
+  FnHead(span: word.first().span, is_const: is_const, ident: ident.value, generics: generics.value, params: params)
+}
+
+fn takes_self(self: &[Param@qdx_ast]) -> bool { not self.is_empty() and self.at(0).ident.name == sym@qdx_span(Self()) }
+
+fn with_sig(self: FnHead, result: Option[Ty@qdx_ast], using: Vec[Path@qdx_ast], body: Option[Block@qdx_ast], tests: Vec[TestDef@qdx_ast]) -> Fn@qdx_ast {
+  Fn@qdx_ast(span: self.span, ident: self.ident, generics: self.generics,
+    sig: FnSig@qdx_ast(is_const: self.is_const, params: self.params.value, result: result, using: using), body: body, tests: tests)
+}
+
+fn parse_fn(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Fn@qdx_ast] {
+  let head = self.parse_fn_head(tokens);
+  check_small(self.files, &head.span, &head.ident, "a function");
+  if head.params.value.takes_self() { head.params.value.refuse_templates(self.files) };
+  let result = self.parse_result(head.params.rest.expect_punct(self.files, TkRArrow()));
+  let using = result.rest.parse_using(self.files);
+  let body = self.parse_block(using.rest);
+  let tests = self.parse_tests(body.rest, empty_vec());
+  Parsed(value: head.with_sig(Some(value: result.value), using.value, Some(value: body.value), tests.value), rest: tests.rest)
+}
+
+fn parse_trait_fn(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Fn@qdx_ast] {
+  let head = self.parse_fn_head(tokens);
+  check_small(self.files, &head.ident.span, &head.ident, "a function");
+  head.params.value.refuse_templates(self.files);
+  let result = self.parse_result(head.params.rest.expect_punct(self.files, TkRArrow()));
+  let using = result.rest.parse_using(self.files);
+  if using.rest.next_is(TkOpenBrace()) {
+    let body = self.parse_block(using.rest);
+    let tests = self.parse_tests(body.rest, empty_vec());
+    Parsed(value: head.with_sig(Some(value: result.value), using.value, Some(value: body.value), tests.value), rest: tests.rest)
+  } else {
+    using.rest.refuse_test_here(self.files, &head.ident);
+    Parsed(value: head.with_sig(Some(value: result.value), using.value, None(), empty_vec()), rest: using.rest)
+  }
+}
+
+fn fns_loop(self: &Parser, tokens: &[Token@qdx_ast], in_trait: bool, before: Vec[Fn@qdx_ast]) -> Parsed[Vec[Fn@qdx_ast]] {
+  if tokens.next_is(TkCloseBrace()) { Parsed(value: before, rest: tokens.after()) }
+  else {
+    tokens.refuse_test_first(self.files);
+    let one = if in_trait { self.parse_trait_fn(tokens) } else { self.parse_fn(tokens) };
+    self.fns_loop(one.rest, in_trait, before.push(one.value))
+  }
+}
+
+fn parse_param_kind(self: &[Token@qdx_ast]) -> Parsed[ParamKind@qdx_ast] {
+  if self.is_kw(Const()) { Parsed(value: KindConst@qdx_ast(), rest: self.after()) }
+  else if self.is_word(Template()) and self.after().starts_name() { Parsed(value: KindTemplate@qdx_ast(), rest: self.after()) }
+  else if self.next_is(TkDotDot()) { Parsed(value: KindRest@qdx_ast(), rest: self.after()) }
+  else { Parsed(value: KindValue@qdx_ast(), rest: self) }
+}
+
+fn starts_untyped_self(self: &[Token@qdx_ast]) -> bool {
+  let word = if self.next_is(TkAnd()) { self.after() } else { self };
+  word.is_word(Self()) and not word.after().next_is(TkColon())
+}
+
+fn parse_untyped_self(self: &[Token@qdx_ast]) -> Parsed[Param@qdx_ast] {
+  let at = self.first().span;
+  let borrows = self.next_is(TkAnd());
+  let word = if borrows { self.after() } else { self };
+  let own = Ty@qdx_ast(span: word.first().span, kind: box(TyImplicitSelf@qdx_ast()));
+  Parsed(value: Param@qdx_ast(attrs: empty_vec(), span: at, kind: KindValue@qdx_ast(), ident: Ident@qdx_span(name: sym@qdx_span(Self()), span: word.first().span), is_mut: false,
+    type: if borrows { Ty@qdx_ast(span: at, kind: box(TyRef@qdx_ast(lifetime: None(), item: own))) } else { own }), rest: word.after())
+}
+
+fn parse_param(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Param@qdx_ast] {
+  let attrs = self.parse_attributes(tokens);
+  attrs.value.refuse_attributes(self.files);
+  if attrs.rest.starts_untyped_self() { attrs.rest.parse_untyped_self() } else { self.parse_typed_param(attrs.rest) }
+}
+
+fn parse_typed_param(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[Param@qdx_ast] {
+  let kind = tokens.parse_param_kind();
+  let is_plain = kind.value == KindValue@qdx_ast();
+  let at = kind.rest.first().span;
+  let ident = kind.rest.expect_small(self.files, "a parameter");
+  if ident.value.name == sym@qdx_span(Self()) and not is_plain {
+    fail@compiler/report(self.files, &at, "'self' is the value before the dot, so it takes neither 'const' nor '..'")
+  };
+  let typed = ident.rest.expect_punct(self.files, TkColon());
+  let is_mut = typed.starts_mut();
+  if is_mut and not is_plain {
+    fail@compiler/report(self.files, &at, &("'" ++ self.files.shown(&ident.value) ++ "' is '&mut', so it takes neither 'const', 'template' nor '..'"))
+  };
+  let type = if is_mut { self.parse_type(typed.after().after()) } else { self.parse_param_type(typed) };
+  if kind.value == KindRest@qdx_ast() and type.rest.next_is(TkComma()) {
+    fail@compiler/report(self.files, &at, &("'.." ++ self.files.shown(&ident.value) ++ "' takes the rest of the arguments, so it must be the last parameter"))
+  };
+  Parsed(value: Param@qdx_ast(attrs: empty_vec(), span: at, kind: kind.value, ident: ident.value, is_mut: is_mut, type: type.value), rest: type.rest)
+}
+test parse_typed_param_refuses_a_rest_before_another_parameter
+  stops "'..values' takes the rest of the arguments, so it must be the last parameter" {
+  let given = sample("..values: T, x: i64)");
+  parser_of(&given.files).parse_typed_param(&given.tokens)
+}
+
+fn parse_params(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Param@qdx_ast]) -> Parsed[Vec[Param@qdx_ast]] {
+  if before.is_empty() and tokens.next_is(TkCloseParen()) { Parsed(value: before, rest: tokens.after()) }
+  else {
+    let one = self.parse_param(tokens);
+    let done = before.push(one.value);
+    if one.rest.next_is(TkComma()) { self.parse_params(one.rest.after(), done) }
+    else { Parsed(value: done, rest: one.rest.expect_punct(self.files, TkCloseParen())) }
+  }
+}
+
+const only_with_a_body: string = "'const', 'template' and '..' are only for the parameters of a function with a body"
+
+fn refuse_mut(files: &SourceMap@qdx_span, ident: &Ident@qdx_span) -> never {
+  fail@compiler/report(files, &ident.span, &("'" ++ files.shown(ident) ++ "' cannot be '&mut', because only a parameter of a function written in qdx changes its caller's value"))
+}
+
+fn parse_field(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[FieldDef@qdx_ast] {
+  let attrs = self.parse_attributes(tokens);
+  attrs.value.refuse_derives(self.files);
+  let start = attrs.rest;
+  if start.starts_untyped_self() { fail@compiler/report(self.files, &start.first().span, "'self' needs its type here, as in 'self: Point'") };
+  let kind = start.parse_param_kind();
+  let ident = kind.rest.expect_small(self.files, "a field");
+  let typed = ident.rest.expect_punct(self.files, TkColon());
+  if kind.value != KindValue@qdx_ast() { fail@compiler/report(self.files, &ident.value.span, &only_with_a_body) };
+  if typed.starts_mut() { refuse_mut(self.files, &ident.value) };
+  let type = self.parse_type(typed);
+  Parsed(value: FieldDef@qdx_ast(attrs: attrs.value, span: ident.value.span, ident: ident.value, type: type.value), rest: type.rest)
+}
+
+fn parse_fields(self: &Parser, tokens: &[Token@qdx_ast], closer: Punct@qdx_ast, before: Vec[FieldDef@qdx_ast]) -> Parsed[Vec[FieldDef@qdx_ast]] {
+  if before.is_empty() and tokens.next_is(closer) { Parsed(value: before, rest: tokens.after()) }
+  else {
+    let one = self.parse_field(tokens);
+    let done = before.push(one.value);
+    if one.rest.next_is(TkComma()) { self.parse_fields(one.rest.after(), closer, done) }
+    else { Parsed(value: done, rest: one.rest.expect_punct(self.files, closer)) }
+  }
+}
+
+fn refuse_special_params(self: &[Param@qdx_ast], files: &SourceMap@qdx_span) -> () {
+  for p in self {
+    if p.kind != KindValue@qdx_ast() { fail@compiler/report(files, &p.span, &only_with_a_body) };
+    if p.is_mut { refuse_mut(files, &p.ident) };
+  }
+}
+
+fn refuse_templates(self: &[Param@qdx_ast], files: &SourceMap@qdx_span) -> () {
+  match self.first_where(|p| p.kind == KindTemplate@qdx_ast()) {
+    None() => (),
+    Some(found) => fail@compiler/report(files, &found.span,
+      "a 'template' parameter takes names from where its function is called, so the function has no 'self'. Use 'const' here")
+  }
+}

@@ -1,0 +1,251 @@
+fn starts_item(self: &[Token@qdx_ast]) -> bool {
+  self.is_kw(Fn()) or self.is_kw(Record()) or self.is_kw(Union()) or self.is_kw(Const())
+    or self.is_word(Trait()) or self.is_word(Ambient()) or self.is_word(Static())
+}
+
+fn items_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Item@qdx_ast]) -> Vec[Item@qdx_ast] {
+  if tokens.is_end() { before }
+  else {
+    let attrs = self.parse_attributes(tokens);
+    let one = if attrs.rest.is_word(Target()) {
+      attrs.value.refuse_attributes(self.files);
+      item_at(attrs.rest.first().span, self.parse_target_os(attrs.rest))
+    } else { self.parse_declaration(attrs.value, attrs.rest) };
+    self.items_loop(one.rest, before.push(one.value))
+  }
+}
+test items_loop_reads_declarations_and_target_os_blocks_to_the_end {
+  let given = sample("const c: i64 = 1 target os { linux => { fn f() -> i64 { c } }, windows => { } }");
+  parser_of(&given.files).items_loop(&given.tokens, empty_vec()).len() == 2
+}
+test items_loop_refuses_notes_before_a_target_os_block
+  stops "notes can only be attached to main, a static, a record, a union, a union case or a field" {
+  let given = sample("#[flag] target os { linux => { } }");
+  parser_of(&given.files).items_loop(&given.tokens, empty_vec())
+}
+
+fn item_at(span: Span@qdx_span, kind: Parsed[ItemKind@qdx_ast]) -> Parsed[Item@qdx_ast] {
+  Parsed(value: Item@qdx_ast(attrs: empty_vec(), span: span, is_public: false, kind: kind.value), rest: kind.rest)
+}
+
+fn parse_declaration(self: &Parser, attrs: Vec[Attribute@qdx_ast], tokens: &[Token@qdx_ast]) -> Parsed[Item@qdx_ast] {
+  let at = tokens.first().span;
+  let after = tokens.after();
+  if tokens.is_kw(Pub()) {
+    if after.next_is(TkPoundBracket()) { fail@compiler/report(self.files, &after.first().span, "notes go before 'pub', as in #[...] pub record ...") }
+    else if after.is_word(Opaque()) {
+      let kind = after.after();
+      if not kind.is_kw(Record()) and not kind.is_kw(Union()) { kind.expect_token(self.files, "'record' or 'union' after 'opaque'") };
+      self.parse_item(attrs, kind, true, true)
+    }
+    else if after.starts_item() { self.parse_item(attrs, after, true, false) }
+    else if after.is_word(Impl()) { fail@compiler/report(self.files, &at, "an impl takes no 'pub'. It is visible wherever its trait and type are") }
+    else if after.is_word(Extern()) { fail@compiler/report(self.files, &at, "an 'extern' block takes no 'pub', so mark each function in it instead") }
+    else { after.expect_token(self.files, "'fn', 'record', 'union', 'const' or 'trait' after 'pub'") }
+  }
+  else if tokens.is_word(Impl()) {
+    attrs.refuse_attributes(self.files);
+    item_at(at, self.parse_impl(tokens))
+  }
+  else if tokens.is_word(Extern()) {
+    attrs.refuse_attributes(self.files);
+    item_at(at, self.parse_extern(tokens))
+  }
+  else if tokens.is_word(Test()) {
+    attrs.refuse_attributes(self.files);
+    fail@compiler/report(self.files, &at, "a test follows the function it checks")
+  }
+  else if tokens.is_word(Opaque()) {
+    fail@compiler/report(self.files, &at, "'opaque' needs 'pub' before it. A private type is already hidden outside its directory")
+  }
+  else if tokens.starts_item() { self.parse_item(attrs, tokens, false, false) }
+  else { tokens.expect_token(self.files, "'fn', 'record', 'union', 'const', 'trait' or 'impl'") }
+}
+
+fn parse_item(self: &Parser, attrs: Vec[Attribute@qdx_ast], tokens: &[Token@qdx_ast], is_public: bool, is_opaque: bool) -> Parsed[Item@qdx_ast] {
+  let kind = if tokens.is_kw(Fn()) or tokens.starts_const_fn() {
+    let declared = self.parse_fn(tokens);
+    if self.files.shown(&declared.value.ident) == entry_name { attrs.refuse_derives(self.files) } else { attrs.refuse_attributes(self.files) };
+    Parsed(value: ItemFn@qdx_ast(declared: declared.value), rest: declared.rest)
+  }
+    else if tokens.is_kw(Record()) { self.parse_record(tokens, is_opaque) }
+    else if tokens.is_kw(Union()) { self.parse_union(tokens, is_opaque) }
+    else if tokens.is_word(Trait()) { attrs.refuse_attributes(self.files); self.parse_trait(tokens) }
+    else if tokens.is_word(Ambient()) { attrs.refuse_attributes(self.files); self.parse_ambient(tokens) }
+    else if tokens.is_word(Static()) { self.parse_static(&attrs, tokens) }
+    else { self.parse_const(&attrs, tokens) };
+  let mut item = item_at(tokens.first().span, kind);
+  item.value.attrs = attrs;
+  item.value.is_public = is_public;
+  item
+}
+
+const entry_name: string = "main"
+
+fn is_keep(self: &Attribute@qdx_ast) -> bool {
+  match self.kind {
+    AttrWord(ident) => ident.name == sym@qdx_span(Keep()),
+    AttrValue(..) | AttrDerive(_) => false
+  }
+}
+
+fn names_keep(self: &Attribute@qdx_ast) -> bool {
+  match self.kind {
+    AttrWord(ident) | AttrValue(ident, _) => ident.name == sym@qdx_span(Keep()),
+    AttrDerive(_) => false
+  }
+}
+
+fn parse_const(self: &Parser, attrs: &[Attribute@qdx_ast], tokens: &[Token@qdx_ast]) -> Parsed[ItemKind@qdx_ast] {
+  match attrs.first_where(|a| a.names_keep()) {
+    Some(found) => fail@compiler/report(self.files, &found.span, "a constant has no place in the executable, so '#[keep]' goes on a static"),
+    None() => attrs.refuse_attributes(self.files)
+  };
+  let declared = self.parse_named_value(tokens, "constant", "const");
+  Parsed(value: ItemConst@qdx_ast(declared: declared.value), rest: declared.rest)
+}
+
+fn parse_static(self: &Parser, attrs: &[Attribute@qdx_ast], tokens: &[Token@qdx_ast]) -> Parsed[ItemKind@qdx_ast] {
+  attrs.refuse_derives(self.files);
+  if tokens.after().is_word(Mut()) {
+    fail@compiler/report(self.files, &tokens.after().first().span, "'static mut' is not built yet, so a static holds a value that never changes")
+  };
+  let declared = self.parse_named_value(tokens, "static", "static");
+  match attrs.first_where(|a| not a.is_keep()) {
+    Some(found) => fail@compiler/report(self.files, &found.span, "a static takes no note but '#[keep]'"),
+    None() => ()
+  };
+  Parsed(value: ItemStatic@qdx_ast(declared: declared.value), rest: declared.rest)
+}
+
+fn parse_named_value(self: &Parser, tokens: &[Token@qdx_ast], shown: &string, word: &string) -> Parsed[ConstItem@qdx_ast] {
+  let ident = tokens.after().expect_small(self.files, &("a " ++ shown));
+  if not ident.rest.next_is(TkColon()) {
+    fail@compiler/report(self.files, &ident.rest.first().span, &("a " ++ shown ++ " writes its type, as in " ++ word ++ " page: i64 = 4096"))
+  };
+  let type = self.parse_type(ident.rest.after());
+  let value = self.parse_expr(type.rest.expect_punct(self.files, TkEq()));
+  Parsed(value: ConstItem@qdx_ast(ident: ident.value, type: type.value, value: value.value), rest: value.rest)
+}
+
+fn parse_ambient(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[ItemKind@qdx_ast] {
+  let after = tokens.after();
+  let is_mut = after.is_word(Mut());
+  let ident = (if is_mut { after.after() } else { after }).expect_small(self.files, "an ambient");
+  let type = self.parse_type(ident.rest.expect_punct(self.files, TkColon()));
+  Parsed(value: ItemAmbient@qdx_ast(ident: ident.value, is_mut: is_mut, type: type.value), rest: type.rest)
+}
+
+fn view_wording(is_ordered: bool) -> string { if is_ordered { "ordered as" } else { "compared as" } }
+
+fn parse_view(self: &Parser, tokens: &[Token@qdx_ast], is_opaque: bool) -> Parsed[Option[ViewClause@qdx_ast]] {
+  let at = tokens.first().span;
+  let is_ordered = tokens.is_word(Ordered());
+  if not is_ordered and not tokens.is_word(Compared()) { Parsed(value: None(), rest: tokens) }
+  else if not is_opaque {
+    fail@compiler/report(self.files, &at, &("'" ++ view_wording(is_ordered) ++ "' is only for opaque types. Plain types are compared by their fields"))
+  }
+  else if not tokens.after().is_word(As()) {
+    tokens.after().expect_token(self.files, &("'as' after '" ++ tokens.first().kind.written(&self.files.names) ++ "'"))
+  }
+  else {
+    let function = tokens.after().after().expect_ident(self.files);
+    Parsed(value: Some(value: ViewClause@qdx_ast(span: at, is_ordered: is_ordered, function: function.value)), rest: function.rest)
+  }
+}
+
+fn parse_record(self: &Parser, tokens: &[Token@qdx_ast], is_opaque: bool) -> Parsed[ItemKind@qdx_ast] {
+  let ident = tokens.after().expect_capital(self.files, "a record");
+  let generics = self.parse_generics(ident.rest);
+  generics.value.refuse_bounds(self.files, &tokens.first().span, &self.files.shown(&ident.value));
+  let view = self.parse_view(generics.rest, is_opaque);
+  let fields = self.parse_fields(view.rest.expect_punct(self.files, TkOpenBrace()), TkCloseBrace@qdx_ast(), empty_vec());
+  Parsed(value: ItemRecord@qdx_ast(declared: RecordDef@qdx_ast(ident: ident.value, generics: generics.value, is_opaque: is_opaque, view: view.value,
+    fields: fields.value)), rest: fields.rest)
+}
+
+fn cases_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[CaseDef@qdx_ast]) -> Parsed[Vec[CaseDef@qdx_ast]] {
+  let attrs = self.parse_attributes(tokens);
+  let ident = attrs.rest.expect_capital(self.files, "a case");
+  let fields = self.parse_fields(ident.rest.expect_punct(self.files, TkOpenParen()), TkCloseParen@qdx_ast(), empty_vec());
+  attrs.value.refuse_derives(self.files);
+  let done = before.push(CaseDef@qdx_ast(attrs: attrs.value, span: ident.value.span, ident: ident.value, fields: fields.value));
+  if fields.rest.next_is(TkComma()) { self.cases_loop(fields.rest.after(), done) }
+  else { Parsed(value: done, rest: fields.rest.expect_punct(self.files, TkCloseBrace())) }
+}
+
+fn parse_union(self: &Parser, tokens: &[Token@qdx_ast], is_opaque: bool) -> Parsed[ItemKind@qdx_ast] {
+  let at = tokens.first().span;
+  let ident = tokens.after().expect_capital(self.files, "a union");
+  let name = &self.files.shown(&ident.value);
+  let generics = self.parse_generics(ident.rest);
+  generics.value.refuse_lifetimes(self.files, &at, &("'" ++ name ++ "'"));
+  generics.value.refuse_bounds(self.files, &at, &name);
+  let view = self.parse_view(generics.rest, is_opaque);
+  let cases = self.cases_loop(view.rest.expect_punct(self.files, TkOpenBrace()), empty_vec());
+  Parsed(value: ItemUnion@qdx_ast(declared: UnionDef@qdx_ast(ident: ident.value, generics: generics.value, is_opaque: is_opaque, view: view.value,
+    cases: cases.value)), rest: cases.rest)
+}
+
+fn parse_impl(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[ItemKind@qdx_ast] {
+  let generics = self.parse_generics(tokens.after());
+  if generics.value.params.any(|p| p.is_explicit) {
+    fail@compiler/report(self.files, &tokens.first().span, "an impl cannot mark a type parameter 'explicit'. Only a function can")
+  };
+  let of_trait = self.parse_type_path(generics.rest);
+  if not of_trait.rest.is_kw(For()) { of_trait.rest.expect_token(self.files, "'for' and a type after the trait") };
+  let self_type = self.parse_type(of_trait.rest.after());
+  let items = self.fns_loop(self_type.rest.expect_punct(self.files, TkOpenBrace()), false, empty_vec());
+  Parsed(value: ItemImpl@qdx_ast(declared: ImplDef@qdx_ast(generics: generics.value, of_trait: of_trait.value, self_type: self_type.value, items: items.value)),
+    rest: items.rest)
+}
+
+fn trait_params_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[GenericParam@qdx_ast]) -> Parsed[Vec[GenericParam@qdx_ast]] {
+  let is_output = tokens.is_word(Out()) and tokens.after().starts_name();
+  let start = if is_output { tokens.after() } else { tokens };
+  let is_trait = start.starts_trait_param();
+  let ident = (if is_trait { start.after() } else { start }).expect_capital(self.files, "a type parameter");
+  let default: Parsed[Option[GenericArg@qdx_ast]] = if ident.rest.next_is(TkEq()) {
+    let written = self.parse_type_arg(ident.rest.after());
+    Parsed(value: Some(value: written.value), rest: written.rest)
+  } else { Parsed(value: None(), rest: ident.rest) };
+  if default.value == None() and before.any(|p| p.default_of() != None()) {
+    fail@compiler/report(self.files, &tokens.first().span, &("'" ++ self.files.shown(&ident.value)
+      ++ "' follows a type parameter with a default, so it needs a default too"))
+  };
+  let mut made = generic_param(ident.value, if is_trait { ParamTrait@qdx_ast(default: default.value) } else { ParamType@qdx_ast(default: default.value) });
+  made.span = tokens.first().span;
+  made.is_output = is_output;
+  let done = before.push(made);
+  if default.rest.next_is(TkComma()) { self.trait_params_loop(default.rest.after(), done) }
+  else { Parsed(value: done, rest: default.rest.expect_punct(self.files, TkCloseBracket())) }
+}
+
+fn default_of(self: &GenericParam@qdx_ast) -> Option[GenericArg@qdx_ast] {
+  match self.kind { ParamLifetime() => None(), ParamType(default) | ParamTrait(default) => default.clone() }
+}
+
+fn member_types_loop(self: &Parser, tokens: &[Token@qdx_ast], before: Vec[Ty@qdx_ast]) -> Parsed[Vec[Ty@qdx_ast]] {
+  let one = self.parse_type(tokens);
+  let done = before.push(one.value);
+  if one.rest.next_is(TkOr()) { self.member_types_loop(one.rest.after(), done) } else { Parsed(value: done, rest: one.rest) }
+}
+
+fn parse_trait(self: &Parser, tokens: &[Token@qdx_ast]) -> Parsed[ItemKind@qdx_ast] {
+  let ident = tokens.after().expect_capital(self.files, "a trait");
+  let params = if ident.rest.next_is(TkOpenBracket()) { self.trait_params_loop(ident.rest.after(), empty_vec()) }
+    else { Parsed(value: empty_vec(), rest: ident.rest) };
+  if params.rest.next_is(TkEq()) {
+    if not params.value.is_empty() {
+      fail@compiler/report(self.files, &tokens.first().span, &("'" ++ self.files.shown(&ident.value)
+        ++ "' is a closed trait, so it lists its types and takes no type parameters"))
+    };
+    let members = self.member_types_loop(params.rest.after(), empty_vec());
+    Parsed(value: ItemClosedTrait@qdx_ast(ident: ident.value, members: members.value), rest: members.rest)
+  } else {
+    let bounds = if params.rest.next_is(TkColon()) { self.parse_bounds(params.rest.after()) } else { Parsed(value: empty_vec(), rest: params.rest) };
+    let items = self.fns_loop(bounds.rest.expect_punct(self.files, TkOpenBrace()), true, empty_vec());
+    Parsed(value: ItemTrait@qdx_ast(declared: TraitDef@qdx_ast(ident: ident.value, generics: Generics@qdx_ast(params: params.value), bounds: bounds.value,
+      items: items.value)), rest: items.rest)
+  }
+}
