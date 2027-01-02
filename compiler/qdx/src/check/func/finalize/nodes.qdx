@@ -20,7 +20,7 @@ fn build_stmt(self: &mut Builder, from: &Solved, stmt: &PStmt@compiler/check/con
   match stmt {
     PsBind(name, value) => {
       let made = self.build(from, &value);
-      StmtLet@qdx_thir(local: self.bind(name.clone(), value.at, made.type, false), value: made)
+      StmtLet@qdx_thir(local: self.bind(name.clone(), value.at, made.type, from.changed.contains(&name)), value: made)
     },
     PsRun(value) => StmtExpr@qdx_thir(value: self.build(from, &value))
   }
@@ -42,7 +42,49 @@ fn locals_read(self: &mut Builder, from: &Solved, span: Span@qdx_span, reads: &V
 }
 
 fn place_named(self: &mut Builder, name: &string, is_ambient: bool, span: Span@qdx_span, type: &Ty@qdx_ty) -> Place@qdx_thir {
-  if is_ambient { PlaceAmbient@qdx_thir(name: name.clone()) } else { PlaceLocal@qdx_thir(local: self.local_named(name, span, type)) }
+  let root = if is_ambient { RootAmbient@qdx_thir(name: name.clone()) } else { RootLocal@qdx_thir(local: self.local_named(name, span, type)) };
+  Place@qdx_thir(root: root, type: self.add_tree(type), steps: empty_vec())
+}
+
+fn updated_record['a](self: &'a PExprKind@compiler/check/context) -> Option[&'a PExpr@compiler/check/context] {
+  match self { PeBlock(body, _) => Some(value: &body.result), others => self.same_node() }
+}
+
+fn same_node['a](self: &'a PExprKind@compiler/check/context) -> Option[&'a PExpr@compiler/check/context] { None() }
+
+fn inside_of['a](self: &'a PExprKind@compiler/check/context) -> (&'a Itype@compiler/check/context, &'a Vec[PPlaced@compiler/check/context]) {
+  match self { PeMake(of, _, fields) => (&of, &fields), others => self.not_made() }
+}
+
+fn not_made['a](self: &'a PExprKind@compiler/check/context) -> (&'a Itype@compiler/check/context, &'a Vec[PPlaced@compiler/check/context]) { panic("a changed field is not in a record") }
+
+record FieldChange['a] { steps: Vec[PlaceStep@qdx_thir], value: &'a PExpr@compiler/check/context }
+
+fn hole_of(self: &PExprKind@compiler/check/context) -> Option[i64] { match self { PeHole(hole) => Some(value: hole), others => self.no_hole() } }
+
+fn no_hole(self: &PExprKind@compiler/check/context) -> Option[i64] { None() }
+
+fn behind_hole['a](self: &'a PExpr@compiler/check/context, from: &'a Solved) -> &'a PExpr@compiler/check/context {
+  match self.kind.inside.hole_of() {
+    Some(hole) => match from.solver.holes.value_of(&hole) { Some(filled) => &filled.behind_hole(from), None() => self },
+    None() => self
+  }
+}
+
+fn change_in['a](self: &mut Builder, from: &'a Solved, value: &'a PExpr@compiler/check/context, fields: i64) -> FieldChange['a] {
+  let mut steps: Vec[PlaceStep@qdx_thir] = empty_vec();
+  let mut now = &value.behind_hole(from);
+  let mut left = fields;
+  while left > 0 {
+    let made = match now.kind.inside.updated_record() { Some(held) => &held.behind_hole(from), None() => now };
+    let (of, held) = made.kind.inside.inside_of();
+    let inside = &held.at(0).value;
+    let type = self.add_tree(&from.concrete(&inside.type));
+    if from.tables.context().is_read_through_type(&from.concrete(of)) { steps = steps.push(StepDeref@qdx_thir(type: type)); }
+    else { steps = steps.push(StepField@qdx_thir(index: held.at(0).slot, type: type)); left = left - 1; }
+    now = &inside.behind_hole(from);
+  }
+  FieldChange(steps: steps, value: now)
 }
 
 fn case_field_types(self: &Builder, from: &Solved, of: &Ty@qdx_ty, case_index: i64) -> Vec[Ty@qdx_ty] {

@@ -128,6 +128,39 @@ fn is_borrow_type(self: &Ty@qdx_ty) -> bool {
 
 fn not_a_borrow(self: &Ty@qdx_ty) -> bool { false }
 
+fn bind_written(self: &mut Builder, name: &string, span: Span@qdx_span, type: Ty@qdx_ty/context) -> Option[LocalId@qdx_thir] {
+  if name == ignored_field@qdx_hir { None() } else { Some(value: self.bind(name.clone(), span, type, false)) }
+}
+
+fn lends_a_field(self: &PBlock@compiler/check/context) -> bool {
+  self.stmts.len() == 3 and match &self.stmts.at(0) { PsBind(name, _) => name.starts_with(&field_target_name@compiler/check/context), PsRun(_) => false }
+}
+
+fn place_changed(self: &mut Builder, from: &Solved, span: Span@qdx_span, set: &PExprKind@compiler/check/context) -> Place@qdx_thir {
+  match set {
+    PeSet(root, is_ambient, fields, value) => {
+      let change = self.change_in(from, &value, fields);
+      let mut place = self.place_named(&root, is_ambient, span, &from.concrete(&value.type));
+      place.steps = change.steps;
+      place
+    },
+    others => set.no_change()
+  }
+}
+
+fn no_change(self: &PExprKind@compiler/check/context) -> Place@qdx_thir { panic("a lent field is not written back") }
+
+fn build_lent(self: &mut Builder, from: &Solved, b: &PBlock@compiler/check/context) -> Expr@qdx_thir {
+  match (&b.stmts.at(0), &b.stmts.at(1), &b.stmts.at(2)) {
+    (PsBind(name, _), PsBind(_, call), PsRun(set)) => {
+      let place = self.place_changed(from, set.at, &set.kind.inside);
+      self.lent = self.lent.with_entry(name.clone(), place);
+      self.build(from, &call)
+    },
+    (_, _, _) => panic("a lent field is not written back")
+  }
+}
+
 pub fn build(self: &mut Builder, from: &Solved, e: &PExpr@compiler/check/context) -> Expr@qdx_thir {
   let at = e.at;
   let files = &from.tables.files;
@@ -241,7 +274,23 @@ pub fn build(self: &mut Builder, from: &Solved, e: &PExpr@compiler/check/context
       if from.concrete(&of).is_borrow_type() { self.node(at, &tree, ExprDeref@qdx_thir(operand: inside)) }
       else { self.node(at, &tree, ExprField@qdx_thir(target: inside, index: index)) }
     },
-    PeBlock(body, made) => { let inside = self.build_block(from, &body); let tree = from.concrete(&made); self.node(at, &tree, ExprBlock@qdx_thir(body: inside)) },
+    PeSlice(slice, item, empty, first, rest, filled, made) => {
+      let held = self.build(from, &slice);
+      let none = self.build(from, &empty);
+      let depth = self.shadowed.len();
+      let item_type = self.add_tree(&from.concrete(&item));
+      let first_item = self.bind_written(&first, at, item_type);
+      let others = self.bind_written(&rest, at, held.type);
+      let some = self.build(from, &filled);
+      self.leave_scope(depth);
+      let tree = from.concrete(&made);
+      self.node(at, &tree, ExprMatchSlice@qdx_thir(slice: held, item: item_type, empty: none, first: first_item, rest: others, filled: some))
+    },
+    PeBlock(body, made) => if body.lends_a_field() { self.build_lent(from, &body) } else {
+      let inside = self.build_block(from, &body);
+      let tree = from.concrete(&made);
+      self.node(at, &tree, ExprBlock@qdx_thir(body: inside))
+    },
     PeRegion(body, kept) => { let inside = self.build_block(from, &body); let tree = from.concrete(&kept); self.node(at, &tree, ExprRegion@qdx_thir(body: inside)) },
     PeSwitch(scrutinee, arms, of, made) => {
       let held = self.build(from, &scrutinee);
@@ -274,13 +323,22 @@ pub fn build(self: &mut Builder, from: &Solved, e: &PExpr@compiler/check/context
       let tree = from.concrete(&e.type);
       self.node(at, &tree, ExprWith@qdx_thir(bindings: built, body: inside))
     },
-    PeSet(name, is_ambient, value) => {
-      let inside = self.build(from, &value);
+    PeSet(name, is_ambient, fields, value) => {
+      let change = self.change_in(from, &value, fields);
+      let inside = self.build(from, change.value);
       let tree = from.concrete(&e.type);
-      let place = self.place_named(&name, is_ambient, at, &from.concrete(&value.type));
+      let mut place = self.place_named(&name, is_ambient, at, &from.concrete(&value.type));
+      place.steps = change.steps;
       self.node(at, &tree, ExprAssign@qdx_thir(place: place, value: inside))
     },
-    PeMutArg(name, is_ambient, type) => { let tree = from.concrete(&type); let place = self.place_named(&name, is_ambient, at, &tree); self.node(at, &tree, ExprBorrowMut@qdx_thir(place: place)) },
+    PeMutArg(name, is_ambient, type) => {
+      let tree = from.concrete(&type);
+      let place = match self.lent.value_of(&name) {
+        Some(field) => { let lent = field.clone(); self.lent_types = self.lent_types.with_entry(lent_name@compiler/check/checked(at), tree.clone()); lent },
+        None() => self.place_named(&name, is_ambient, at, &tree)
+      };
+      self.node(at, &tree, ExprBorrowMut@qdx_thir(place: place))
+    },
     PeWhile(cond, body, next, reads) => {
       let c = self.build(from, &cond);
       let first = self.build_block(from, &body);

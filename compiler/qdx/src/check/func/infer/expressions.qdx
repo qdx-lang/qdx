@@ -372,8 +372,8 @@ fn type_expr_kind(self: Context@compiler/check/context, env: OrderedMap@std/coll
     ExprTry(operand, names) => self.type_try(env, e, operand, names, expected, st),
     ExprWith(bindings, body) => self.type_with(env, e, &bindings, body, expected, st),
     ExprAssign(res, path, value) => match &path {
-      [] => self.type_assign(env, e, self.text_of(&res), value, false, st),
-      [_, ..] => self.type_assign(env, e, self.text_of(&res), e.rebuilt_along(Expr@qdx_hir(at: e.at, kind: box(ExprPath(res: res, type_args: empty_vec()))), &path, value), true, st)
+      [] => self.type_assign(env, e, self.text_of(&res), value, 0, st),
+      [_, ..] => self.type_assign(env, e, self.text_of(&res), e.rebuilt_along(Expr@qdx_hir(at: e.at, kind: box(ExprPath(res: res, type_args: empty_vec()))), &path, value), path.len(), st)
     },
     ExprCode(body) => self.type_code(env, e, body, expected, st),
     ExprLoop(cond, body, next) => self.type_while(env, e, cond, body, next, st),
@@ -434,17 +434,17 @@ fn rebuilt_along(self: Expr@qdx_hir, base: Expr@qdx_hir, path: &[string], value:
 }
 
 fn type_assign(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@qdx_hir, name: string,
-  value: Expr@qdx_hir, in_field: bool, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  value: Expr@qdx_hir, fields: i64, st: Solver@compiler/check/context) -> Typed@compiler/check/context {
   match env.value_of(&name) {
     Some(local_ty) =>
       if self.is_mutable_local(&name) {
         let target_ty = st.resolve(local_ty);
         let written = self.written_local(name);
         let given = self.opened_for(target_ty, self.type_expr(env, value, Some(value: target_ty), st));
-        let v = if in_field and self.is_borrow_itype(&target_ty) and not self.is_borrow_itype(&given.state.resolve(given.type)) { self.borrowed(given) } else { given };
+        let v = if fields > 0 and self.is_borrow_itype(&target_ty) and not self.is_borrow_itype(&given.state.resolve(given.type)) { self.borrowed(given) } else { given };
         let next = v.state.unify_assign@compiler/check/func/unify(&self.tables.files, value.at, &("assigned value for '" ++ name ++ "'"), target_ty, v.type);
         Typed@compiler/check/context(type: IvTuple(items: empty_vec()),
-          value: e.p_rebuilt(PeSet(name: written, is_ambient: false, value: v.value)),
+          value: e.p_rebuilt(PeSet(name: written, is_ambient: false, fields: fields, value: v.value)),
           state: { let mut updated = next; updated.assigned = updated.assigned.push(AssignedLocal@compiler/check/context(name: written, type: target_ty)); updated })
       } else {
         st.type_error(&self.tables.files, e.at, &("cannot assign to immutable binding '" ++ name.bare_name@qdx_ty()
@@ -458,7 +458,7 @@ fn type_assign(self: Context@compiler/check/context, env: OrderedMap@std/collect
           let next = v.state.unify_assign@compiler/check/func/unify(&self.tables.files, value.at,
             &("assigned value for ambient '" ++ decl.name.bare_name@qdx_ty() ++ "'"), target_ty, v.type);
           Typed@compiler/check/context(type: IvTuple(items: empty_vec()),
-            value: e.p_rebuilt(PeSet(name: decl.name, is_ambient: true, value: v.value)), state: next)
+            value: e.p_rebuilt(PeSet(name: decl.name, is_ambient: true, fields: fields, value: v.value)), state: next)
         } else {
           st.type_error(&self.tables.files, e.at, &("cannot assign to read-only ambient '" ++ decl.name.bare_name@qdx_ty()
             ++ "'. Declare it with 'ambient mut'"))
@@ -973,7 +973,7 @@ fn before_lending(self: PExpr@compiler/check/context) -> PExpr@compiler/check/co
       | PeCompare(..) | PeIf(..) | PeCall(..)
       | PeFn(..) | PeClosure(..) | PeCallIndirect(..) | PeCallPoly(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
       | PeSwitch(..) | PeShape(..) | PeTry(..)
-      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => self
+      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeSlice(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => self
   }
 }
 
@@ -1062,7 +1062,7 @@ fn compare_alike(self: &Typed@compiler/check/context) -> Option[ComparedSides] {
       | PeFn(..) | PeClosure(..) | PeCallIndirect(..) | PeCallPoly(..)
       | PeMake(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
       | PeSwitch(..) | PeShape(..) | PeTry(..)
-      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => None()
+      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeSlice(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => None()
   }
 }
 
@@ -1255,7 +1255,7 @@ fn plain_var_name(self: &PExprKind@compiler/check/context) -> Option[string] {
       | PeCast(..) | PeCompare(..) | PeIf(..) | PeCall(..)
       | PeCallIndirect(..) | PeCallPoly(..) | PeMake(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
       | PeSwitch(..) | PeShape(..) | PeTry(..)
-      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => None()
+      | PeAmbient(_) | PeWith(..) | PeSet(..) | PeSlice(..) | PeMutArg(..) | PeHole(_) | PeCode(..) | PePut(..) | PeWhile(..) | PeLeave(_) => None()
   }
 }
 
