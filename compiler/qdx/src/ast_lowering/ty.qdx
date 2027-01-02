@@ -1,0 +1,147 @@
+fn lower_type(self: &Lowering, type: &Ty@qdx_ast) -> Ty@compiler/source {
+  let at = type.span;
+  match type.kind {
+    TyParen(inside) => self.lower_type(&inside),
+    TyTup(items) => TTuple(items: items.map(|t| self.lower_type(&t))),
+    TyFn(generics, params, result) => self.lower_fn_type(&generics, &params, &result),
+    TyRef(lifetime, item) => self.lower_ref_type(&at, &lifetime, &item),
+    TySlice(item) => TRecord(name: pack_site@compiler/source(&at, &slice_type@compiler/source), args: [self.lower_type(&item)].to_vec()),
+    TyImplicitSelf() => self.own_type(&at),
+    TyPath(path) => self.lower_path_type(&at, &path)
+  }
+}
+
+fn own_type(self: &Lowering, at: &Span@qdx_span) -> Ty@compiler/source {
+  if self.params.contains(&self_param@compiler/source) { TParam(name: self_param@compiler/source) }
+  else { fail@compiler/report(self.files, at, "'self' needs its type here, as in 'self: Point'") }
+}
+
+fn lower_ref_type(self: &Lowering, at: &Span@qdx_span, lifetime: &Option[Lifetime@qdx_ast], item: &Ty@qdx_ast) -> Ty@compiler/source {
+  let named = match lifetime {
+    None() => empty_vec(),
+    Some(found) => {
+      let name = &self.files.names.text_of(found.ident.name);
+      if not self.params.contains(&name) {
+        fail@compiler/report(self.files, at, &("the lifetime " ++ name ++ " is not declared here. A function declares it after its name" ++ lifetime_example@compiler/parse))
+      };
+      [TParam@compiler/source(name: name.clone())].to_vec()
+    }
+  };
+  match item.kind {
+    TySlice(inside) => TRecord(name: pack_site@compiler/source(at, &slice_type@compiler/source), args: [self.lower_type(&inside)].to_vec() ++ named),
+    TyRef(..) | TyFn(..) | TyTup(_) | TyPath(_) | TyParen(_) | TyImplicitSelf() =>
+      TRecord(name: pack_site@compiler/source(at, &borrow_type@compiler/source), args: [self.lower_type(item)].to_vec() ++ named)
+  }
+}
+
+fn lower_fn_type(self: &Lowering, generics: &Generics@qdx_ast, params: &[FnParamTy@qdx_ast], result: &Ty@qdx_ast) -> Ty@compiler/source {
+  let given = self.lower_generics(generics);
+  let inside = self.with_params(&given.values);
+  let types = params.map(|p| inside.lower_type(&p.type));
+  let modes = params.map(|p| if p.is_mut { ModeMut@compiler/source() } else { ModeValue@compiler/source() }).written_modes@compiler/source();
+  let ret = box(inside.lower_type(result));
+  if given.values.is_empty() { TFn(params: types, ret: ret, modes: modes) }
+  else { TPolyFn(type_params: given.values, constraints: given.constraints, params: types, ret: ret, modes: modes) }
+}
+
+const vec_word: string = "Vec"
+
+fn lower_path_type(self: &Lowering, at: &Span@qdx_span, path: &Path@qdx_ast) -> Ty@compiler/source {
+  let name = path.full_name(&self.files.names);
+  if self.params.contains(&name) {
+    if path.args != None() { fail@compiler/report(self.files, at, &("type parameter '" ++ name ++ "' takes no type arguments")) };
+    TParam(name: name)
+  }
+  else if self.params.contains(&name.as_trait_param@compiler/source()) {
+    fail@compiler/report(self.files, at, &("'" ++ name ++ "' stands for traits and not for a type, so it goes after a ':', as in F: " ++ name))
+  }
+  else if name == vec_word {
+    let args = self.lower_args(&path.args);
+    if args.len() != 1 { fail@compiler/report(self.files, at, "'Vec' takes 1 type argument, as in Vec[i64]") };
+    TVec(elem: box(args.at(0).clone()))
+  }
+  else if name == refused_int@compiler/source { fail@compiler/report(self.files, at, &refuse_int_text@compiler/source()) }
+  else {
+    match name.find_primitive() {
+      Some(type) => {
+        if path.args != None() { fail@compiler/report(self.files, at, &("'" ++ name ++ "' takes no type arguments")) };
+        type
+      },
+      None() => TRecord(name: pack_site@compiler/source(at, &name), args: self.lower_args(&path.args))
+    }
+  }
+}
+
+fn find_primitive(self: &string) -> Option[Ty@compiler/source] {
+  if self == "bool" { Some(value: TBool()) }
+  else if self == "bytes" { Some(value: TBytes()) }
+  else if self == "string" { Some(value: TString()) }
+  else if self == "char" { Some(value: TChar()) }
+  else if self == "never" { Some(value: TNever()) }
+  else if self == "pointer" { Some(value: TPointer()) }
+  else {
+    match self.find_int_kind@compiler/source() {
+      Some(kind) => Some(value: TInt(kind: kind)),
+      None() => match self.find_simd_kind@compiler/source() {
+        Some(elem) => Some(value: TSimd(elem: elem)),
+        None() => self.find_float_kind@compiler/source().map(|kind| TFloat@compiler/source(kind: kind))
+      }
+    }
+  }
+}
+test find_primitive_knows_the_types_of_the_language { "u8".find_primitive() != None() and "f64".find_primitive() != None() and "Point".find_primitive() == None() }
+
+fn lower_args(self: &Lowering, args: &Option[Vec[GenericArg@qdx_ast]]) -> Vec[Ty@compiler/source] {
+  match args { None() => empty_vec(), Some(given) => given.map(|a| self.lower_arg(&a)) }
+}
+
+fn lower_arg(self: &Lowering, arg: &GenericArg@qdx_ast) -> Ty@compiler/source {
+  match arg {
+    ArgLifetime(lifetime) => {
+      let name = &self.files.names.text_of(lifetime.ident.name);
+      if not self.params.contains(&name) {
+        fail@compiler/report(self.files, &lifetime.ident.span, &("the lifetime " ++ name ++ " is not declared here" ++ lifetime_example@compiler/parse))
+      };
+      TParam(name: name.clone())
+    },
+    ArgType(type) => match self.trait_param_in(&type) {
+      Some(param) => make_trait_set@compiler/source(&[param].to_vec().constraints_on@compiler/source(&set_owner@compiler/source)),
+      None() => self.lower_type(&type)
+    },
+    ArgBounds(bounds) => {
+      let traits = self.lower_bounds(&bounds).constraints_on@compiler/source(&set_owner@compiler/source);
+      if bounds.starts_with_plain_trait() { make_trait_set@compiler/source(&traits) } else { TTraits(traits: traits) }
+    },
+    ArgConst(value) => fail@compiler/report(self.files, &value.span, "a type argument cannot be a number")
+  }
+}
+
+fn starts_with_plain_trait(self: &[GenericBound@qdx_ast]) -> bool {
+  match self.at(0) { BoundTrait(path) => path.args == None() and path.address == None(), BoundFn(_) => false }
+}
+
+fn trait_param_in(self: &Lowering, type: &Ty@qdx_ast) -> Option[TraitRef@compiler/source] {
+  match type.kind {
+    TyPath(path) => {
+      let as_param = path.full_name(&self.files.names).as_trait_param@compiler/source();
+      if path.args == None() and self.params.contains(&as_param) { Some(value: trait_param_ref(as_param)) } else { None() }
+    },
+    TyRef(..) | TySlice(_) | TyFn(..) | TyTup(_) | TyParen(_) | TyImplicitSelf() => None()
+  }
+}
+
+fn trait_param_ref(param: string) -> TraitRef@compiler/source {
+  TraitRef@compiler/source(name: trait_set_mark@compiler/source, args: [TParam@compiler/source(name: param)].to_vec())
+}
+
+fn lower_bounds(self: &Lowering, bounds: &[GenericBound@qdx_ast]) -> Vec[TraitRef@compiler/source] {
+  bounds.map(|b| match b {
+    BoundFn(type) => TraitRef@compiler/source(name: function_need@compiler/source, args: [self.lower_type(&type)].to_vec()),
+    BoundTrait(path) => {
+      let name = path.full_name(&self.files.names);
+      let as_param = name.as_trait_param@compiler/source();
+      if self.params.contains(&as_param) { trait_param_ref(as_param) }
+      else { TraitRef@compiler/source(name: pack_site@compiler/source(&path.span, &name), args: self.lower_args(&path.args)) }
+    }
+  })
+}

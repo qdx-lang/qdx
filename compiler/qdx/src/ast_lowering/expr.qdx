@@ -1,0 +1,169 @@
+fn expr_at(at: &Span@qdx_span, kind: ExprKind@compiler/source) -> Expr@compiler/source { Expr@compiler/source(at: at, kind: box(kind)) }
+
+fn named(at: &Span@qdx_span, name: string) -> Expr@compiler/source { expr_at(at, EVar@compiler/source(name: name)) }
+
+fn nothing_at(at: &Span@qdx_span) -> Expr@compiler/source { expr_at(at, ETuple@compiler/source(items: empty_vec())) }
+
+fn lower_lit(lit: &Lit@qdx_ast) -> ExprKind@compiler/source {
+  match lit.kind {
+    LitBool() => EBool(value: lit.text == "true"),
+    LitInteger() => EInt(value: lit.text.read_integer@qdx_ast(), hex: lit.text.is_hexadecimal@qdx_ast(), text: lit.text.clone()),
+    LitFloat() => EFloat(value: WrittenFloat@compiler/source(text: lit.text.clone(), negated: false), shown: "number " ++ lit.text),
+    LitStr() => EBytes(text: lit.text.read_text@qdx_ast()),
+    LitChar() => EChar(value: lit.text.read_character@qdx_ast(), written: "'" ++ lit.text ++ "'")
+  }
+}
+
+fn lower_op(op: &BinOp@qdx_ast) -> Binop@compiler/source {
+  match op {
+    BinAdd() => OpAdd(), BinSub() => OpSub(), BinMul() => OpMul(), BinDiv() => OpDiv(), BinRem() => OpMod(),
+    BinAppend() => OpAppend(appended: append_name@compiler/source),
+    BinAnd() => OpAnd(), BinOr() => OpOr(),
+    BinBitXor() => OpBitXor(), BinBitAnd() => OpBitAnd(), BinBitOr() => OpBitOr(),
+    BinShl() => OpShiftLeft(), BinShr() => OpShiftRight(), BinShrZero() => OpShiftRightZero(),
+    BinEq() => OpCompare(kind: CEq()), BinNe() => OpCompare(kind: CNe()), BinLt() => OpCompare(kind: CLt()),
+    BinLe() => OpCompare(kind: CLe()), BinGt() => OpCompare(kind: CGt()), BinGe() => OpCompare(kind: CGe())
+  }
+}
+
+fn lower_exprs(self: &Lowering, exprs: &[Expr@qdx_ast]) -> Vec[Expr@compiler/source] { exprs.map(|e| self.lower_expr(&e)) }
+
+fn call_lookup(path: &Path@qdx_ast) -> CallLookup@compiler/source { if path.address == None() { ByName() } else { ByAddress() } }
+
+fn lower_expr(self: &Lowering, e: &Expr@qdx_ast) -> Expr@compiler/source {
+  let at = e.span;
+  let kind: ExprKind@compiler/source = match e.kind {
+    ExprParen(inside) => return_kind(self.lower_expr(&inside)),
+    ExprLit(lit) => lower_lit(&lit),
+    ExprPath(path) => match &path.args {
+      None() => EVar(name: path.full_name(&self.files.names)),
+      Some(_) => EFnRef(name: path.full_name(&self.files.names), type_args: self.lower_args(&path.args))
+    },
+    ExprUnary(op, operand) => {
+      let inside = self.lower_expr(&operand);
+      match op { UnNeg() => ENeg(operand: inside), UnComplement() => EComplement(operand: inside), UnNot() => ENot(operand: inside) }
+    },
+    ExprBinary(op, left, right) => EBinary(op: lower_op(&op), left: self.lower_expr(&left), right: self.lower_expr(&right)),
+    ExprCall(callee, args) => self.lower_call(&callee, &args),
+    ExprMethodCall(receiver, path, args) => ECall(name: path.full_name(&self.files.names), type_args: self.lower_args(&path.args),
+      args: [self.lower_expr(&receiver)].to_vec() ++ self.lower_exprs(&args), dotted: true, lookup: call_lookup(&path)),
+    ExprStruct(path, fields) => EMake(name: path.full_name(&self.files.names), type_args: self.lower_args(&path.args),
+      inits: fields.map(|f| Init@compiler/source(name: self.text(&f.ident), value: self.lower_expr(&f.value)))),
+    ExprField(target, ident) => EField(target: self.lower_expr(&target), name: self.text(&ident)),
+    ExprTupField(target, index) => ETupleIndex(target: self.lower_expr(&target), index: index.text.read_integer@qdx_ast().to_i64().unwrap()),
+    ExprAddrOf(is_mut, operand) => if is_mut { self.lower_change(&operand) } else { self.lower_borrow(&operand) },
+    ExprAssign(target, value) => self.lower_assign(&target, &value),
+    ExprList(items) => EList(items: self.lower_exprs(&items), empty: empty_list_name@compiler/source, item: list_item_name@compiler/source),
+    ExprTup(items) => ETuple(items: self.lower_exprs(&items)),
+    ExprClosure(generics, params, body) => self.lower_closure(&generics, &params, &body),
+    ExprIf(condition, then_block, otherwise) => EIf(cond: self.lower_expr(&condition), then_block: self.lower_block(&then_block),
+      else_block: self.lower_else(&at, &otherwise)),
+    ExprMatch(value, arms) => EMatch(scrutinee: self.lower_expr(&value), arms: arms.map(|a| self.lower_arm(&a))),
+    ExprWhile(condition, body) => EWhile(cond: self.lower_expr(&condition), body: self.lower_block(&body), next: empty_block(&at)),
+    ExprForLoop(pat, items, end, body) => self.lower_for(&at, &pat, &items, &end, &body),
+    ExprBlock(body) => EBlock(body: self.lower_block(&body)),
+    ExprRegion(body) => ERegion(body: self.lower_block(&body)),
+    ExprWith(bindings, body) => EWith(bindings: bindings.map(|b| AmbientBind@compiler/source(at: b.span, name: b.path.full_name(&self.files.names),
+      is_mut: b.is_mut, value: self.lower_expr(&b.value))), body: self.lower_block(&body)),
+    ExprTry(operand) => ETry(operand: self.lower_expr(&operand), names: try_names_syntax@compiler/source()),
+    ExprCode(body) => ECode(body: self.lower_block(&body)),
+    ExprPut(value) => EPut(value: self.lower_expr(&value)),
+    ExprBreak() => ELeave(again: false),
+    ExprContinue() => ELeave(again: true)
+  };
+  expr_at(&self.expr_place(e), kind)
+}
+
+fn return_kind(e: Expr@compiler/source) -> ExprKind@compiler/source { e.kind.inside }
+
+fn expr_place(self: &Lowering, e: &Expr@qdx_ast) -> Span@qdx_span { e.without_parens().span }
+
+fn lower_call(self: &Lowering, callee: &Expr@qdx_ast, args: &[Expr@qdx_ast]) -> ExprKind@compiler/source {
+  let given = self.lower_exprs(args);
+  match callee.kind {
+    ExprPath(path) => ECall(name: path.full_name(&self.files.names), type_args: self.lower_args(&path.args), args: given, dotted: false, lookup: call_lookup(&path)),
+    ExprParen(_) | ExprList(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_) | ExprIf(..)
+      | ExprWhile(..) | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..)
+      | ExprField(..) | ExprTupField(..) | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprTry(_) | ExprCode(_) | ExprPut(_) =>
+      ECallExpr(callee: self.lower_expr(callee), args: given)
+  }
+}
+
+fn slice_maker(self: &Expr@compiler/source) -> string {
+  match self.kind {
+    EList(..) => slice_of_list_name@compiler/source,
+    EInt(..) | EFloat(..) | EBool(_) | EBytes(_) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_)
+      | EBinary(..) | EIf(..) | ECall(..) | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_)
+      | ERegion(_) | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) => slice_of_name@compiler/source
+  }
+}
+
+fn lower_borrow(self: &Lowering, operand: &Expr@qdx_ast) -> ExprKind@compiler/source {
+  let borrowed = self.lower_expr(operand);
+  let maker = borrowed.slice_maker();
+  ECall(name: maker ++ address_mark@compiler/source ++ slice_module@compiler/source, type_args: empty_vec(), args: [borrowed].to_vec(),
+    dotted: false, lookup: ByAddress())
+}
+
+record Target { name: string, path: Vec[string] }
+
+fn target_of(self: &Lowering, e: &Expr@qdx_ast, path: Vec[string]) -> Target {
+  match e.without_parens().kind {
+    ExprField(target, ident) => self.target_of(&target, [self.text(&ident)].to_vec() ++ path),
+    ExprPath(found) => Target(name: found.full_name(&self.files.names), path: path),
+    ExprParen(_) | ExprList(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_) | ExprIf(..)
+      | ExprWhile(..) | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..)
+      | ExprTupField(..) | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprTry(_) | ExprCode(_) | ExprPut(_) =>
+      panic("the parser assigns only to a name or its fields")
+  }
+}
+
+fn lower_change(self: &Lowering, operand: &Expr@qdx_ast) -> ExprKind@compiler/source { EMut(name: self.target_of(operand, empty_vec()).name) }
+
+fn lower_assign(self: &Lowering, target: &Expr@qdx_ast, value: &Expr@qdx_ast) -> ExprKind@compiler/source {
+  let found = self.target_of(target, empty_vec());
+  EAssign(name: found.name, path: found.path, value: self.lower_expr(value))
+}
+
+fn lower_closure(self: &Lowering, generics: &Generics@qdx_ast, params: &[Ident@qdx_span], body: &Expr@qdx_ast) -> ExprKind@compiler/source {
+  let given = self.lower_generics(generics);
+  EClosure(types: ClosureTypes@compiler/source(params: given.values.clone(), constraints: given.constraints), params: params.map(|p| self.text(&p)),
+    body: self.with_params(&given.values).lower_expr(body), captures: empty_vec())
+}
+
+fn lower_else(self: &Lowering, at: &Span@qdx_span, otherwise: &Option[Expr@qdx_ast]) -> Block@compiler/source {
+  match otherwise {
+    None() => empty_block(at),
+    Some(found) => {
+      let whole = self.lower_expr(&found);
+      match whole.kind {
+        EBlock(body) => body.clone(),
+        others => whole.as_result()
+      }
+    }
+  }
+}
+
+fn as_result(self: Expr@compiler/source) -> Block@compiler/source { Block@compiler/source(stmts: empty_vec(), result: self) }
+
+fn empty_block(at: &Span@qdx_span) -> Block@compiler/source { nothing_at(at).as_result() }
+
+fn lower_arm(self: &Lowering, arm: &Arm@qdx_ast) -> Arm@compiler/source {
+  Arm@compiler/source(at: arm.span, patterns: arm.pats.map(|p| self.lower_pat(&p)), body: self.lower_expr(&arm.body))
+}
+
+fn lower_for(self: &Lowering, at: &Span@qdx_span, pat: &Pat@qdx_ast, items: &Expr@qdx_ast, end: &Option[Expr@qdx_ast], body: &Block@qdx_ast) -> ExprKind@compiler/source {
+  let first = self.lower_expr(items);
+  let item = named(&first.at, walked_item@compiler/source);
+  let bind: Vec[Stmt@compiler/source] = match self.lower_let_pat(pat) {
+    LpName(name) => if name == ignored_field@compiler/source { empty_vec() } else { [SLet@compiler/source(at: at, name: name, annotation: None(), value: item)].to_vec() },
+    LpTuple(tuple) => [SLetTuple@compiler/source(at: at, pat: LpTuple@compiler/source(items: tuple), annotation: None(), value: item)].to_vec()
+  };
+  let read: fn(string, Vec[Expr@compiler/source]) -> Expr@compiler/source = |name, others| expr_at(at, ECall@compiler/source(name: name, type_args: empty_vec(),
+    args: [named(at, walked_items@compiler/source)].to_vec() ++ others, dotted: true, lookup: ByName@compiler/source()));
+  let mut inside = self.lower_block(body);
+  inside.stmts = bind ++ inside.stmts;
+  let all = match end { None() => [first].to_vec(), Some(last) => [first, self.lower_expr(&last)].to_vec() };
+  EFor(items: all, body: inside, reads: [read("len", empty_vec()), read("at", [named(at, walked_place@compiler/source)].to_vec())].to_vec(),
+    empty: empty_list_name@compiler/source, item: list_item_name@compiler/source)
+}

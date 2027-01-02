@@ -1,0 +1,264 @@
+record Subject { name: string, owner: Option[Span@qdx_span] }
+
+fn lower_notes(self: &Lowering, attrs: &[Attribute@qdx_ast]) -> Vec[NoteDecl@compiler/source] {
+  attrs.fold(empty_vec(), |found, a| match &a.kind {
+    AttrWord(ident) => found.push(NoteDecl@compiler/source(at: a.span, name: self.text(&ident), kind: NkFlag@compiler/source())),
+    AttrValue(ident, value) => found.push(NoteDecl@compiler/source(at: a.span, name: self.text(&ident), kind: NkExpr@compiler/source(value: self.lower_expr(&value)))),
+    AttrDerive(_) => found
+  })
+}
+
+fn lower_params(self: &Lowering, params: &[Param@qdx_ast]) -> Vec[Param@compiler/source] {
+  params.map(|p| {
+    let made = Param@compiler/source(at: p.span, name: self.text(&p.ident), type: self.lower_type(&p.type), passing: match p.kind {
+      KindValue() => if p.is_mut { ByMut@compiler/source() } else { ByValue@compiler/source() },
+      KindConst() => ByConst@compiler/source(),
+      KindTemplate() => ByTemplate@compiler/source(),
+      KindRest() => ByRest@compiler/source()
+    }, notes: empty_vec());
+    made.check_passing(self.files);
+    made
+  })
+}
+
+fn lower_fields(self: &Lowering, fields: &[FieldDef@qdx_ast]) -> Vec[Param@compiler/source] {
+  fields.map(|f| Param@compiler/source(at: f.span, name: self.text(&f.ident), type: self.lower_type(&f.type), passing: ByValue@compiler/source(),
+    notes: self.lower_notes(&f.attrs)))
+}
+
+record Signature { given: GivenParams, inside: Lowering, lending: Lending, using: Vec[string] }
+
+fn lower_signature(self: &Lowering, f: &Fn@qdx_ast) -> Signature {
+  let given = self.lower_generics(&f.generics);
+  let inside = self.with_params(&given.values);
+  let naming = inside.with_params(&given.lifetimes);
+  let params = naming.lower_params(&f.sig.params);
+  if not params.takes_self@compiler/source() { params.check_templates(self.files); };
+  let ret = match &f.sig.result { Some(type) => naming.lower_type(&type), None() => TTuple@compiler/source(items: empty_vec()) };
+  let lending = given.lifetimes.lending(self.files, &f.span, &params, ret);
+  Signature(given: given, inside: inside, lending: lending, using: f.sig.using.map(|p| p.full_name(&self.files.names)))
+}
+
+fn lower_fn(self: &Lowering, f: &Fn@qdx_ast, public: bool) -> Func@compiler/source {
+  let sig = self.lower_signature(f);
+  let body = match &f.body { Some(block) => sig.inside.lower_block(&block), None() => panic("only a trait or an extern has a function without a body") };
+  Func@compiler/source(at: f.span, name: self.identity(&self.text(&f.ident), public).label_by_self@compiler/source(&sig.lending.params),
+    type_params: sig.given.values, explicit_count: sig.given.explicit_count, constraints: sig.given.constraints.without_lifetimes_in(),
+    params: sig.lending.params, ret: sig.lending.ret, lent: sig.lending.lent, ambients: sig.using, body: body, test: None(), impl_of: None(),
+    is_const: f.sig.is_const)
+}
+
+fn lower_tests(self: &Lowering, tests: &[TestDef@qdx_ast], subject: &Subject) -> Vec[Func@compiler/source] {
+  tests.map(|t| Func@compiler/source(at: t.span, name: self.identity(&self.text(&t.ident), false), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(),
+    params: empty_vec(), ret: TBool@compiler/source(), lent: empty_vec(), ambients: empty_vec(), body: self.lower_block(&t.body),
+    test: Some(value: TestOf@compiler/source(subject: subject.name.clone(), owner: subject.owner, stops: t.stops.clone(), claim: t.claim.whole.clone(),
+      parts: t.claim.parts.clone())), impl_of: None(), is_const: false))
+}
+
+fn add_fn(self: &Lowering, item: &Item@qdx_ast, f: &Fn@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
+  let made = self.lower_fn(f, item.is_public);
+  let name = made.name.clone();
+  let tests = self.lower_tests(&f.tests, &Subject(name: name.clone(), owner: None()));
+  done.with_func(made).with_funcs(tests).mark_public(name, item.is_public).with_main_notes(self.lower_notes(&item.attrs))
+}
+
+fn lower_view(self: &Lowering, is_opaque: bool, view: &Option[ViewClause@qdx_ast]) -> Hiding@compiler/source {
+  Hiding@compiler/source(opaque: is_opaque, view: match view {
+    None() => None(),
+    Some(v) => Some(value: ViewClause@compiler/source(at: v.span, function: self.identity(&self.text(&v.function), false), ordered: v.is_ordered,
+      order_trait: ordered_name@compiler/source))
+  })
+}
+
+fn add_derives(self: &Lowering, attrs: &[Attribute@qdx_ast], name: &string, params: &Vec[string], done: Program@compiler/source) -> Program@compiler/source {
+  attrs.fold(done, |all, a| match &a.kind {
+    AttrDerive(traits) => traits.fold(all, |some, t| some.with_impl(self.derived_impl(&t, name, params))),
+    AttrWord(_) | AttrValue(..) => all
+  })
+}
+
+fn derived_impl(self: &Lowering, derived: &Path@qdx_ast, name: &string, params: &Vec[string]) -> ImplDecl@compiler/source {
+  let trait = pack_site@compiler/source(&derived.span, &derived.full_name(&self.files.names));
+  let types = params.filter(|p| not p.is_trait_param@compiler/source());
+  ImplDecl@compiler/source(at: derived.span, trait: trait.clone(), trait_args: empty_vec(), type_params: params.clone(),
+    constraints: types.map(|p| TypeConstraint@compiler/source(param: p.clone(), trait: trait.clone(), args: empty_vec())),
+    for_type: TRecord@compiler/source(name: pack_site@compiler/source(&derived.span, name), args: params.map(|p| TParam@compiler/source(name: p.clone()))),
+    funcs: empty_vec())
+}
+
+fn add_record(self: &Lowering, item: &Item@qdx_ast, r: &RecordDef@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
+  let given = self.lower_generics(&r.generics);
+  let written = self.text(&r.ident);
+  let fields = self.with_params(&given.values).with_params(&given.lifetimes).lower_fields(&r.fields);
+  let used = fields.fold(empty_vec(), |all, f| f.type.lifetimes_in(all));
+  for lifetime in &given.lifetimes {
+    if not used.contains(&lifetime) {
+      fail@compiler/report(self.files, &item.span, &("the lifetime " ++ lifetime ++ " is not used in any field of '" ++ written ++ "', so leave it out"))
+    };
+  }
+  let name = self.identity(&written, item.is_public);
+  let plain = fields.map(|f| { let mut field = f.clone(); field.type = field.type.without_lifetimes(); field });
+  let made = RecordDecl@compiler/source(at: item.span, name: name.clone(), params: given.values.clone(), fields: plain, hidden: self.lower_view(r.is_opaque, &r.view),
+    notes: self.lower_notes(&item.attrs));
+  self.add_derives(&item.attrs, &name.bare_name@compiler/source(), &given.values, done.with_record(made).mark_public(name, item.is_public))
+}
+
+fn add_union(self: &Lowering, item: &Item@qdx_ast, u: &UnionDef@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
+  let given = self.lower_generics(&u.generics);
+  let inside = self.with_params(&given.values);
+  let name = self.identity(&self.text(&u.ident), item.is_public);
+  let cases = u.cases.map(|c| CaseDecl@compiler/source(at: c.span, name: self.identity(&self.text(&c.ident), item.is_public), fields: inside.lower_fields(&c.fields),
+    notes: inside.lower_notes(&c.attrs)));
+  let made = UnionDecl@compiler/source(at: item.span, name: name.clone(), params: given.values.clone(), cases: cases, hidden: self.lower_view(u.is_opaque, &u.view),
+    notes: self.lower_notes(&item.attrs));
+  self.add_derives(&item.attrs, &name.bare_name@compiler/source(), &given.values, done.with_union(made).mark_public(name, item.is_public))
+}
+
+fn add_impl(self: &Lowering, item: &Item@qdx_ast, i: &ImplDef@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
+  let given = self.lower_generics(&i.generics);
+  let inner = self.with_params(&given.values).with_params(&given.lifetimes);
+  let trait = pack_site@compiler/source(&i.of_trait.span, &i.of_trait.full_name(&self.files.names));
+  let trait_args = inner.lower_args(&i.of_trait.args);
+  let for_type = inner.lower_type(&i.self_type);
+  let used = trait_args.fold(for_type.lifetimes_in(empty_vec()), |all, t| t.lifetimes_in(all));
+  for lifetime in &given.lifetimes {
+    if not used.contains(&lifetime) { fail@compiler/report(self.files, &item.span, &("the lifetime " ++ lifetime ++ " is not used in this impl, so leave it out")) };
+  }
+  let constraints = given.constraints.without_lifetimes_in();
+  let plain_type = for_type.without_lifetimes();
+  let in_type = plain_type.clone().params_in_order();
+  let impl_params = if in_type.len() == given.values.len() { in_type } else { given.values.clone() };
+  let mut all = done;
+  let mut parts: Vec[ImplFunc@compiler/source] = empty_vec();
+  for f in &i.items {
+    let written = self.text(&f.ident);
+    let own = inner.lower_fn(&f, false);
+    let name = written ++ "#" ++ position_text@compiler/report(self.files, &own.at);
+    let mut made = own;
+    made.name = name.clone();
+    made.type_params = impl_params ++ made.type_params;
+    made.constraints = constraints ++ made.constraints;
+    made.impl_of = Some(value: trait.clone());
+    all = all.with_func(made).with_funcs(self.lower_tests(&f.tests, &Subject(name: written.clone(), owner: Some(value: item.span))));
+    parts = parts.push(ImplFunc@compiler/source(written: written, name: name, is_default: false, on_demand: false));
+  }
+  all.with_impl(ImplDecl@compiler/source(at: item.span, trait: trait, trait_args: trait_args.map(|t| t.clone().without_lifetimes()), type_params: given.values,
+    constraints: constraints, for_type: plain_type, funcs: parts))
+}
+
+fn lower_trait_params(self: &Lowering, params: &[GenericParam@qdx_ast]) -> Vec[TraitParam@compiler/source] {
+  let mut made: Vec[TraitParam@compiler/source] = empty_vec();
+  for p in params {
+    let earlier = self.with_params(&[self_param@compiler/source].to_vec()).with_params(&made.trait_param_names@compiler/source());
+    let default = match &p.kind {
+      ParamType(given) | ParamTrait(given) => match &given { Some(arg) => Some(value: earlier.lower_arg(&arg)), None() => None() },
+      ParamLifetime() => None()
+    };
+    made = made.push(TraitParam@compiler/source(name: self.param_name(&p), output: p.is_output, default: default));
+  }
+  made
+}
+
+fn as_whole(self: Param@compiler/source) -> Param@compiler/source {
+  if self.passing == ByRest@compiler/source() { let mut whole = self; whole.passing = ByValue@compiler/source(); whole } else { self }
+}
+
+fn default_func(self: &TraitFunc@compiler/source, trait: &TypeConstraint@compiler/source, params: &Vec[string], body: Block@compiler/source) -> Func@compiler/source {
+  Func@compiler/source(at: self.at, name: self.default_function(), type_params: [self_param@compiler/source].to_vec() ++ params.clone() ++ self.type_params.clone(),
+    explicit_count: 0, constraints: [trait.clone()].to_vec() ++ self.constraints.clone(), params: self.params.map(|p| p.clone().as_whole()), ret: self.ret.clone(),
+    lent: self.lent.clone(), ambients: self.ambients.clone(), body: body, test: None(), impl_of: None(), is_const: self.is_const)
+}
+
+fn add_trait(self: &Lowering, item: &Item@qdx_ast, t: &TraitDef@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
+  let params = self.lower_trait_params(&t.generics.params);
+  let names = params.trait_param_names@compiler/source();
+  let inside = self.with_params(&names);
+  let written = self.text(&t.ident);
+  let own = TypeConstraint@compiler/source(param: self_param@compiler/source, trait: pack_site@compiler/source(&item.span, &written),
+    args: names.map(|n| TParam@compiler/source(name: n.clone())));
+  let mut funcs: Vec[TraitFunc@compiler/source] = empty_vec();
+  let mut defaults: Vec[Func@compiler/source] = empty_vec();
+  let asked = inside.lower_bounds(&t.bounds);
+  for f in &t.items {
+    let sig = inside.with_params(&[self_param@compiler/source].to_vec()).lower_signature(&f);
+    let name = self.identity(&self.text(&f.ident), item.is_public);
+    let made = TraitFunc@compiler/source(at: f.span, name: name.clone(), type_params: sig.given.values, explicit_count: sig.given.explicit_count,
+      constraints: sig.given.constraints, params: sig.lending.params, ret: sig.lending.ret, lent: sig.lending.lent, ambients: sig.using,
+      has_default: f.body != None(), is_const: f.sig.is_const);
+    match &f.body {
+      None() => (),
+      Some(block) => {
+        defaults = defaults.push(made.default_func(&own, &names, sig.inside.lower_block(&block)))
+          ++ self.lower_tests(&f.tests, &Subject(name: name, owner: Some(value: item.span)));
+      }
+    };
+    funcs = funcs.push(made);
+  }
+  let name = self.identity(&written, item.is_public);
+  done.mark_trait_funcs(&funcs, item.is_public).with_trait(TraitDecl@compiler/source(at: item.span, name: name.clone(), params: params, asked: asked, funcs: funcs,
+    members: empty_vec())).mark_public(name, item.is_public).with_funcs(defaults)
+}
+
+fn add_const(self: &Lowering, item: &Item@qdx_ast, c: &ConstItem@qdx_ast, is_static: bool, done: Program@compiler/source) -> Program@compiler/source {
+  let name = self.identity(&self.text(&c.ident), item.is_public);
+  done.with_const(ConstDecl@compiler/source(at: item.span, name: name.clone(), type: Some(value: self.lower_type(&c.type)), value: self.lower_expr(&c.value),
+    is_static: is_static, is_kept: is_static and not item.attrs.is_empty())).mark_public(name, item.is_public)
+}
+
+fn add_extern(self: &Lowering, block: &ExternBlock@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
+  block.items.fold(done, |all, item| {
+    let f = &item.declared;
+    let at = f.span;
+    let written = self.text(&f.ident);
+    let sig = self.lower_signature(&f);
+    let params = sig.lending.params;
+    let ret = sig.lending.ret;
+    let callee = match &block.source {
+      ExternPrimitives() => written.primitive_identity@compiler/source(),
+      ExternLibrary(library) => {
+        check_library_types(self.files, &at, &written, &library, &params, &ret);
+        written.library_identity@compiler/source(&library)
+      }
+    };
+    let call = expr_at(&at, ECall@compiler/source(name: callee, type_args: empty_vec(), args: params.map(|p| named(&at, p.name.clone())), dotted: false,
+      lookup: ByAddress@compiler/source()));
+    let name = self.identity(&written, item.is_public);
+    let types = params.param_types@compiler/source();
+    let made = Func@compiler/source(at: at, name: name.clone(), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(), params: params, ret: ret.clone(),
+      lent: empty_vec(), ambients: sig.using, body: call.as_result(), test: None(), impl_of: None(), is_const: false);
+    let with_func = all.with_extern(made).mark_public(name, item.is_public);
+    match &block.source {
+      ExternPrimitives() => with_func,
+      ExternLibrary(library) => with_func.with_library_func(LibraryFunc@compiler/source(at: at, library: library.clone(), name: written, params: types, ret: ret))
+    }
+  })
+}
+
+fn add_item(self: &Lowering, item: &Item@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
+  match &item.kind {
+    ItemFn(f) => self.add_fn(item, &f, done),
+    ItemRecord(r) => self.add_record(item, &r, done),
+    ItemUnion(u) => self.add_union(item, &u, done),
+    ItemTrait(t) => self.add_trait(item, &t, done),
+    ItemImpl(i) => self.add_impl(item, &i, done),
+    ItemConst(c) => self.add_const(item, &c, false, done),
+    ItemStatic(c) => self.add_const(item, &c, true, done),
+    ItemExtern(block) => self.add_extern(&block, done),
+    ItemClosedTrait(ident, members) => {
+      let name = self.identity(&self.text(&ident), item.is_public);
+      done.with_trait(TraitDecl@compiler/source(at: item.span, name: name.clone(), params: empty_vec(), asked: empty_vec(), funcs: empty_vec(),
+        members: members.map(|t| self.lower_type(&t)))).mark_public(name, item.is_public)
+    },
+    ItemAmbient(ident, is_mut, type) => {
+      let name = self.identity(&self.text(&ident), item.is_public);
+      done.with_ambient(AmbientDecl@compiler/source(at: item.span, name: name.clone(), type: self.lower_type(&type), is_mut: is_mut)).mark_public(name, item.is_public)
+    },
+    ItemTargetOs(branches) => branches.fold(done, |all, b| {
+      let os = &self.files.names.text_of(b.os.name);
+      if os == self.os { self.add_items(&b.items, all) }
+      else { all.with_elsewhere(&self.add_items(&b.items, empty_program()).list_declarations(), &os) }
+    })
+  }
+}
+
+fn add_items(self: &Lowering, items: &[Item@qdx_ast], done: Program@compiler/source) -> Program@compiler/source { items.fold(done, |all, item| self.add_item(&item, all)) }
