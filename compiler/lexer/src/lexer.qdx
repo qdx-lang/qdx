@@ -1,0 +1,165 @@
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union Base { Decimal(), Hexadecimal() }
+
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub union TokenKind {
+  Space(),
+  Word(),
+  Address(),
+  Lifetime(),
+  Whole(base: Base),
+  Fraction(),
+  Text(ends: bool),
+  Character(ends: bool),
+  Symbol(),
+  Unknown()
+}
+
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub record Token { kind: TokenKind, length: i64 }
+
+fn is_space(self: u8) -> bool { self == ' ' or self == '\n' or self == '\t' or self == '\x0D' }
+
+fn is_digit(self: u8) -> bool { self >= '0' and self <= '9' }
+
+fn is_hex_digit(self: u8) -> bool { self.is_digit() or (self >= 'a' and self <= 'f') or (self >= 'A' and self <= 'F') }
+
+fn starts_word(self: u8) -> bool { (self >= 'a' and self <= 'z') or (self >= 'A' and self <= 'Z') or self == '_' }
+
+fn continues_word(self: u8) -> bool { self.starts_word() or self.is_digit() }
+
+fn continues_address(self: u8) -> bool { self.continues_word() or self == '/' }
+
+fn byte_or_zero(self: &string, at: i64) -> u8 { if at < self.len() { self.byte_at(at) } else { 0 } }
+
+fn end_while(self: &string, from: i64, continues: fn(u8) -> bool) -> i64 {
+  let mut at = from;
+  while at < self.len() and continues(self.byte_at(at)) { at = at + 1; }
+  at
+}
+test end_while_stops_at_the_first_byte_that_does_not_fit { "ab1 c".end_while(1, |c| c.continues_word()) == 3 and "ab".end_while(0, |c| c.continues_word()) == 2 }
+
+fn digits_end(self: &string, from: i64, is_one: fn(u8) -> bool) -> i64 {
+  let mut at = from;
+  while is_one(self.byte_or_zero(at)) or (self.byte_or_zero(at) == '_' and is_one(self.byte_or_zero(at + 1))) { at = at + 1; }
+  at
+}
+test digits_end_takes_an_underscore_only_before_a_digit { "1_000_".digits_end(0, |c| c.is_digit()) == 5 and "ff_g".digits_end(0, |c| c.is_hex_digit()) == 2 }
+
+fn fraction_end(self: &string, from: i64) -> i64 {
+  if self.byte_or_zero(from) == '.' and self.byte_or_zero(from + 1).is_digit() { self.digits_end(from + 1, |c| c.is_digit()) } else { from }
+}
+
+fn exponent_end(self: &string, from: i64) -> i64 {
+  let sign = self.byte_or_zero(from + 1);
+  let digits = if sign == '-' or sign == '+' { from + 2 } else { from + 1 };
+  if self.byte_or_zero(from) == 'e' and self.byte_or_zero(digits).is_digit() { self.digits_end(digits, |c| c.is_digit()) } else { from }
+}
+
+const hexadecimal_opening: string = "0x"
+
+fn number_at(self: &string, at: i64, after_dot: bool) -> Token {
+  if self.starts_at(&hexadecimal_opening, at) {
+    Token(kind: Whole(base: Hexadecimal()), length: self.digits_end(at + hexadecimal_opening.len(), |c| c.is_hex_digit()) - at)
+  } else {
+    let whole = self.digits_end(at, |c| c.is_digit());
+    let end = if after_dot { whole } else { self.exponent_end(self.fraction_end(whole)) };
+    Token(kind: if end == whole { Whole(base: Decimal()) } else { Fraction() }, length: end - at)
+  }
+}
+test number_at_reads_each_way_to_write_a_number {
+  "1_000 ".number_at(0, false) == Token(kind: Whole(base: Decimal()), length: 5) and "0xff_0g".number_at(0, false) == Token(kind: Whole(base: Hexadecimal()), length: 6)
+    and "1.5e-3".number_at(0, false) == Token(kind: Fraction(), length: 6) and "2e".number_at(0, false) == Token(kind: Whole(base: Decimal()), length: 1)
+    and "1.show".number_at(0, false).length == 1 and "0x".number_at(0, false).length == 2
+}
+test number_at_reads_a_place_in_a_tuple_after_a_dot { "0.1".number_at(0, true) == Token(kind: Whole(base: Decimal()), length: 1) }
+
+record Closing { end: i64, found: bool }
+
+fn closing_quote(self: &string, from: i64, quote: u8) -> Closing {
+  let mut at = from;
+  while at < self.len() and self.byte_at(at) != quote and self.byte_at(at) != '\n' {
+    at = if self.byte_at(at) == '\\' and at + 1 < self.len() and self.byte_at(at + 1) != '\n' { at + 2 } else { at + 1 };
+  }
+  if self.byte_or_zero(at) == quote { Closing(end: at + 1, found: true) } else { Closing(end: at, found: false) }
+}
+
+fn text_at(self: &string, at: i64) -> Token {
+  let closing = self.closing_quote(at + 1, '"');
+  Token(kind: Text(ends: closing.found), length: closing.end - at)
+}
+test text_at_passes_over_escaped_quotes_and_stops_at_the_line {
+  "\"a\\\"b\" c".text_at(0) == Token(kind: Text(ends: true), length: 6) and "\"a\nb\"".text_at(0) == Token(kind: Text(ends: false), length: 2)
+    and "\"\\\\\"".text_at(0) == Token(kind: Text(ends: true), length: 4) and "\"a\\".text_at(0) == Token(kind: Text(ends: false), length: 3)
+}
+
+fn quoted_at(self: &string, at: i64) -> Token {
+  let end = self.end_while(at + 1, |c| c.continues_word());
+  if self.byte_or_zero(at + 1).starts_word() and self.byte_or_zero(end) != '\'' { Token(kind: Lifetime(), length: end - at) }
+  else {
+    let closing = self.closing_quote(at + 1, '\'');
+    Token(kind: Character(ends: closing.found), length: closing.end - at)
+  }
+}
+test quoted_at_tells_a_lifetime_from_a_character {
+  "'a T".quoted_at(0) == Token(kind: Lifetime(), length: 2) and "'from".quoted_at(0) == Token(kind: Lifetime(), length: 5)
+    and "'a'".quoted_at(0) == Token(kind: Character(ends: true), length: 3) and "'\\''".quoted_at(0) == Token(kind: Character(ends: true), length: 4)
+    and "'(\n".quoted_at(0) == Token(kind: Character(ends: false), length: 2)
+}
+
+fn is_pair(first: u8, second: u8) -> bool {
+  (second == '>' and (first == '-' or first == '=' or first == '>'))
+    or (second == '=' and (first == '=' or first == '!' or first == '<' or first == '>'))
+    or (first == second and (first == '+' or first == '<' or first == '.' or first == '|' or first == '&'))
+    or (first == '#' and second == '[')
+}
+
+fn is_single(self: u8) -> bool {
+  (self >= '(' and self <= '/')
+    or (self >= ':' and self <= '?')
+    or self == '[' or self == ']' or self == '{' or self == '}'
+    or self == '&' or self == '|' or self == '^' or self == '~' or self == '%' or self == '$'
+}
+
+fn symbol_at(self: &string, at: i64) -> Token {
+  let first = self.byte_at(at);
+  if self.starts_at(">>>", at) { Token(kind: Symbol(), length: 3) }
+  else if is_pair(first, self.byte_or_zero(at + 1)) { Token(kind: Symbol(), length: 2) }
+  else if first.is_single() { Token(kind: Symbol(), length: 1) }
+  else { Token(kind: Unknown(), length: self.char_end(at) - at) }
+}
+test symbol_at_takes_the_longest_symbol {
+  ">>>".symbol_at(0).length == 3 and ">>=".symbol_at(0).length == 2 and "->".symbol_at(0).length == 2 and "-x".symbol_at(0).length == 1
+    and "!".symbol_at(0) == Token(kind: Unknown(), length: 1) and "é".symbol_at(0) == Token(kind: Unknown(), length: 2)
+}
+
+fn token_at(self: &string, at: i64, after_dot: bool) -> Token {
+  let first = self.byte_at(at);
+  if first.is_space() { Token(kind: Space(), length: self.end_while(at, |c| c.is_space()) - at) }
+  else if first.starts_word() { Token(kind: Word(), length: self.end_while(at, |c| c.continues_word()) - at) }
+  else if first.is_digit() { self.number_at(at, after_dot) }
+  else if first == '"' { self.text_at(at) }
+  else if first == '\'' { self.quoted_at(at) }
+  else if first == '@' { Token(kind: Address(), length: self.end_while(at + 1, |c| c.continues_address()) - at) }
+  else { self.symbol_at(at) }
+}
+
+pub fn tokenize(text: &string) -> Vec[Token] {
+  let mut tokens: Vec[Token] = empty_vec();
+  let mut at = 0;
+  let mut after_dot = false;
+  while at < text.len() {
+    let token = text.token_at(at, after_dot);
+    if token.kind != Space() { after_dot = token.length == 1 and text.byte_at(at) == '.'; }
+    tokens = tokens.push(token);
+    at = at + token.length;
+  }
+  tokens
+}
+test tokenize_gives_every_byte_to_a_token {
+  let text = "fn f() -> i64 {\n  t.0.1 + 1.5 \"a\\\"\" '\\n' 'a @std/os ! é \"open\n}\n";
+  tokenize(&text).fold(0, |sum, token| sum + token.length) == text.len()
+}
+test tokenize_names_the_kind_of_each_token {
+  tokenize("t.0.1 @a/b").map(|token| token.kind) == [Word(), Symbol(), Whole(base: Decimal()), Symbol(), Whole(base: Decimal()), Space(), Address()].to_vec()
+}

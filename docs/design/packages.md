@@ -1,6 +1,6 @@
 # The packages of the compiler
 
-Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` and `qdx_abi` are designed. The others follow one at a time, from the lowest up.
+Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is designed. The others follow one at a time, from the lowest up.
 
 ## How a package is designed
 
@@ -73,9 +73,9 @@ compiler/lexer/src/
   lexer.qdx           the kinds of tokens, and cutting a text into them
 ```
 
-- **It never stops on an error.** A token says that something is wrong with it, such as a text that does not end, and `parse` reports it with a span.
+- **It never stops on an error.** A token says that something is wrong with it, such as a text that does not end, and `parse` reports it with a span. The words of the language and what an escape stands for are not its work either. `parse` knows those, as in `rustc`.
 - **Every byte belongs to a token,** spaces as well, so the lengths add up to the whole text. A formatter can use the lexer alone for that reason.
-- **Two kinds of tokens.** `parse` turns these into the tokens it works with, which have a span and the value of a number or a text. `rustc` divides it the same way, between `rustc_lexer` and the lexer in `rustc_parse`. Today one lexer cuts the text, makes the positions and stops with a message, so it needs the table of files.
+- **Two kinds of tokens.** `parse` turns these into the tokens it works with, which have a span and the value of a number or a text. `rustc` divides it the same way, between `rustc_lexer` and the lexer in `rustc_parse`. The second part is in `compiler/parse/lexer` and goes into the package of `parse`.
 
 ## `qdx_abi`, with `qdx_target` and `qdx_ty_utils`
 

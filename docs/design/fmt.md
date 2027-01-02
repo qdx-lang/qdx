@@ -11,7 +11,7 @@ At the same time, formatting rules, line-breaking heuristics and CLI options evo
 ## Requirements
 
 1. **Zero configuration, one canonical form.** No config file and no style flags. Every valid qdx file has one canonical formatting, so human and agent edits produce minimal, consistent diffs.
-2. **Minimal compiler bridge.** The compiler piece (`compiler/fmt/`) depends only on `workspace`, `lex`, `parse` and `source`, never on `resolve`, `check`, `ir` or `codegen`. It exposes only the flat token stream from `compiler/lex` (whose token kinds rarely change). Adding new language syntax does not require editing the compiler bridge.
+2. **Minimal compiler bridge.** The compiler piece (`compiler/fmt/`) depends only on `workspace`, `qdx_lexer`, `parse` and `source`, never on `resolve`, `check`, `ir` or `codegen`. It exposes only the flat token stream from `compiler/lex` (whose token kinds rarely change). Adding new language syntax does not require editing the compiler bridge.
 3. **Live-editable `std/fmt` with fast cached runs.** Editing `std/fmt` takes effect on the next `qdx fmt` run without rebuilding `bootstrap/qdx`, while steady-state runs execute in milliseconds with zero compilation.
 4. **Safety and idempotence.**
    - Syntactically invalid files are refused before any file is modified.
@@ -24,7 +24,7 @@ At the same time, formatting rules, line-breaking heuristics and CLI options evo
 
 `compiler/fmt/` is a thin command module (matching `compiler/test/` and `compiler/test/bench/`):
 
-1. **Discovery & validation:** Resolves the target `.qdx` files (or reads `--stdin`), lexes each file with `compiler/lex` and validates syntax with `compiler/parse`.
+1. **Discovery & validation:** Resolves the target `.qdx` files (or reads `--stdin`), lexes each file with `qdx_lexer`, which keeps the spaces, and validates syntax with `compiler/parse`.
 2. **Cached `std/fmt` executable (`build/fmt/`):**
    - Computes a content-addressed BLAKE3 key from the compiler binary hash and the reachable source files of `std/fmt` (reusing the same caching pattern as `compiler/test/cache/`).
    - On a cache hit, runs the cached executable in `build/fmt/` directly, with no compilation.
