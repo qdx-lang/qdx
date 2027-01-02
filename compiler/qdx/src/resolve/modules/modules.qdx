@@ -1,4 +1,10 @@
-pub record ParsedModule { module: string, items: Vec[Item@qdx_ast], elsewhere: Vec[Elsewhere] }
+pub record ParsedModule { module: string, items: Vec[Item@qdx_ast], systems: Vec[Option[Symbol@qdx_span]], dirs: Vec[string], file_paths: Vec[string] }
+
+pub record ParsedFiles { files: SourceMap@qdx_span, program_module: string, modules: Vec[ParsedModule], indices: Map[string, i64] }
+
+pub fn nothing_parsed() -> ParsedFiles { ParsedFiles(files: no_files@qdx_span(), program_module: "", modules: empty_vec(), indices: empty_map()) }
+
+pub record ModuleView { module: i64, items: Vec[i64], elsewhere: Vec[Elsewhere] }
 
 pub record Elsewhere { name: Symbol@qdx_span, os: string }
 
@@ -21,23 +27,50 @@ fn names_with_tests(self: &Fn@qdx_ast) -> Vec[Symbol@qdx_span] {
 
 pub fn takes_self(self: &Fn@qdx_ast) -> bool { not self.sig.params.is_empty() and self.sig.params.at(0).ident.name == sym@qdx_span(Self()) }
 
-pub fn for_os(self: Vec[Item@qdx_ast], module: string, names: &Interner@qdx_span, os: &string) -> ParsedModule {
+pub fn as_module(self: Vec[Item@qdx_ast], module: string) -> ParsedModule {
   let mut items: Vec[Item@qdx_ast] = vec_with_capacity(self.len());
-  let mut elsewhere: Vec[Elsewhere] = empty_vec();
+  let mut systems: Vec[Option[Symbol@qdx_span]] = vec_with_capacity(self.len());
   for item in self.into_iter() {
     match item.kind {
       ItemTargetOs(branches) => {
         for b in branches.into_iter() {
-          let branch_os = names.text_of(b.os.name).clone();
-          if branch_os == os { for inside in b.items.into_iter() { items = items.push(inside); } }
-          else { for inside in &b.items { for name in inside.declared_names() { elsewhere = elsewhere.push(Elsewhere(name: name, os: branch_os.clone())); } } };
+          let os = b.os.name;
+          for inside in b.items.into_iter() { items = items.push(inside); systems = systems.push(Some(value: os)); }
         }
       },
       ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemFn(_) | ItemExtern(_) | ItemRecord(_) | ItemUnion(_) | ItemTrait(_)
-        | ItemClosedTrait(..) | ItemImpl(_) => { items = items.push(item); }
+        | ItemClosedTrait(..) | ItemImpl(_) => { items = items.push(item); systems = systems.push(None()); }
     }
   }
-  ParsedModule(module: module, items: items, elsewhere: elsewhere)
+  ParsedModule(module: module, items: items, systems: systems, dirs: empty_vec(), file_paths: empty_vec())
+}
+
+pub fn view_for(self: &ParsedModule, module: i64, names: &Interner@qdx_span, os: &string) -> ModuleView {
+  let mut items: Vec[i64] = vec_with_capacity(self.items.len());
+  let mut elsewhere: Vec[Elsewhere] = empty_vec();
+  for index in 0..self.items.len() {
+    match self.systems.at(index) {
+      None() => { items = items.push(index); },
+      Some(system) => {
+        let item_os = &names.text_of(system);
+        if item_os == os { items = items.push(index); }
+        else { for name in self.items.at(index).declared_names() { elsewhere = elsewhere.push(Elsewhere(name: name, os: item_os.clone())); } }
+      }
+    }
+  }
+  ModuleView(module: module, items: items, elsewhere: elsewhere)
+}
+test view_for_picks_the_items_of_one_system {
+  let text = "fn both() -> i64 { 1 } target os { linux => { fn here() -> i64 { 2 } }, windows => { fn there() -> i64 { 3 } } }";
+  let mut files = no_files@qdx_span();
+  let start = files.add_file("a.qdx", "app", text.clone());
+  let mut names = fixed_symbols@qdx_span();
+  let tokens = tokenize@compiler/parse/lexer(&files, &mut names, start, &text);
+  files.names = names;
+  let parsed = parse_file@compiler/parse(&files, &tokens, true).items.as_module("app");
+  let linux = parsed.view_for(0, &files.names, "linux");
+  let windows = parsed.view_for(0, &files.names, "windows");
+  linux.items == [0, 1].to_vec() and windows.items == [0, 2].to_vec() and files.names.text_of(linux.elsewhere.at(0).name) == "there"
 }
 
 #[derive(Copy, Clone, Equal)]
@@ -82,11 +115,11 @@ fn is_trait(self: &Item@qdx_ast) -> bool {
   }
 }
 
-pub fn bodies_of(self: &ParsedModule, module: i64) -> Vec[FnId] {
+pub fn bodies_of(self: &ParsedModule, view: &ModuleView) -> Vec[FnId] {
   let mut found: Vec[FnId] = empty_vec();
-  for index in 0..self.items.len() {
+  for index in &view.items {
     let item = &self.items.at(index);
-    let at = ItemId(module: module, item: index);
+    let at = ItemId(module: view.module, item: index);
     for i in 0..item.fn_count() {
       let f = &item.fn_at(i);
       if f.body != None() or not item.is_trait() {
@@ -98,9 +131,9 @@ pub fn bodies_of(self: &ParsedModule, module: i64) -> Vec[FnId] {
   found
 }
 
-pub fn consts_of(self: &ParsedModule, module: i64) -> Vec[ItemId] {
+pub fn consts_of(self: &ParsedModule, view: &ModuleView) -> Vec[ItemId] {
   let mut found: Vec[ItemId] = empty_vec();
-  for index in 0..self.items.len() { if self.items.at(index).named_value() != None() { found = found.push(ItemId(module: module, item: index)); }; }
+  for index in &view.items { if self.items.at(index).named_value() != None() { found = found.push(ItemId(module: view.module, item: index)); }; }
   found
 }
 
@@ -111,11 +144,11 @@ pub fn named_value['a](self: &'a Item@qdx_ast) -> Option[&'a ConstItem@qdx_ast] 
   }
 }
 
-pub fn impls_of(self: &ParsedModule, module: i64) -> Vec[ImplId] {
+pub fn impls_of(self: &ParsedModule, view: &ModuleView) -> Vec[ImplId] {
   let mut found: Vec[ImplId] = empty_vec();
-  for index in 0..self.items.len() {
+  for index in &view.items {
     let item = &self.items.at(index);
-    let at = ItemId(module: module, item: index);
+    let at = ItemId(module: view.module, item: index);
     match &item.kind {
       ItemImpl(_) => { found = found.push(WrittenImpl(at: at)); },
       ItemRecord(_) | ItemUnion(_) => {

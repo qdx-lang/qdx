@@ -1,5 +1,5 @@
 pub record LoadedModules {
-  files: SourceMap@qdx_span, program_module: string, os: string, modules: Vec[ParsedModule@compiler/resolve/modules],
+  parsed: ParsedFiles@compiler/resolve/modules, os: string, views: Vec[ModuleView@compiler/resolve/modules],
   fns: Vec[FnId@compiler/resolve/modules], consts: Vec[ItemId@compiler/resolve/modules], impls: Vec[ImplId@compiler/resolve/modules]
 }
 
@@ -78,6 +78,7 @@ fn take_kept[T](self: Pool[T]) -> Vec[T] {
 
 record LoadState {
   files: SourceMap@qdx_span, program_module: string, os: string, tables: DepTables, loaded: Map[string, bool], modules: Vec[ParsedModule@compiler/resolve/modules],
+  indices: Map[string, i64], views: Vec[ModuleView@compiler/resolve/modules],
   dirs: Vec[string], file_paths: Vec[string], wanted: OrderedMap@std/collections/ordered_map[string, bool],
   fns: Pool[FnEntry], consts: Pool[ItemId@compiler/resolve/modules], impls: Pool[ImplEntry],
   own_fns: Vec[FnId@compiler/resolve/modules], own_consts: Vec[ItemId@compiler/resolve/modules], own_impls: Vec[ImplId@compiler/resolve/modules]
@@ -142,19 +143,19 @@ fn if_wanted(self: List[string], wanted: &OrderedMap@std/collections/ordered_map
 
 record ModuleEntries { fns: Vec[FnEntry], consts: Vec[ItemId@compiler/resolve/modules], impls: Vec[ImplEntry] }
 
-fn entries_of(self: &ParsedModule@compiler/resolve/modules, names: &Interner@qdx_span, index: i64) -> ModuleEntries {
-  ModuleEntries(fns: self.bodies_of(index).into_iter().map(|id| self.fn_entry(names, id)).collect(), consts: self.consts_of(index),
-    impls: self.impls_of(index).into_iter().map(|id| self.impl_entry(names, id)).collect())
+fn entries_of(self: &ParsedModule@compiler/resolve/modules, names: &Interner@qdx_span, view: &ModuleView@compiler/resolve/modules) -> ModuleEntries {
+  ModuleEntries(fns: self.bodies_of(view).into_iter().map(|id| self.fn_entry(names, id)).collect(), consts: self.consts_of(view),
+    impls: self.impls_of(view).into_iter().map(|id| self.impl_entry(names, id)).collect())
 }
 
-fn ready_names(self: &ParsedModule@compiler/resolve/modules, names: &Interner@qdx_span, entries: &ModuleEntries, wanted: &OrderedMap@std/collections/ordered_map[string, bool]) -> List[string] {
+fn ready_names(self: &ParsedModule@compiler/resolve/modules, names: &Interner@qdx_span, view: &ModuleView@compiler/resolve/modules, entries: &ModuleEntries, wanted: &OrderedMap@std/collections/ordered_map[string, bool]) -> List[string] {
   let from_fns = entries.fns.fold([], |all, f| {
     let own = all.if_wanted(wanted, &f.name);
     match &f.trait { Some(trait) => own.if_wanted(wanted, &trait), None() => own }
   });
   let from_consts = entries.consts.fold(from_fns, |all, c| all.if_wanted(wanted, &self.const_name(names, &c)));
   let from_impls = entries.impls.fold(from_consts, |all, i| i.methods.fold(all.if_wanted(wanted, &i.trait), |some, m| some.if_wanted(wanted, &m)));
-  self.items.fold(from_impls, |all, item| match &item.kind {
+  view.items.fold(from_impls, |all, i| match &self.items.at(i).kind {
     ItemTrait(t) => t.items.fold(all.if_wanted(wanted, &names.text_of(t.ident.name)), |some, f| some.if_wanted(wanted, &names.text_of(f.ident.name))),
     ItemClosedTrait(ident, _) => all.if_wanted(wanted, &names.text_of(ident.name)),
     ItemFn(_) | ItemImpl(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemTargetOs(_) => all
@@ -180,13 +181,27 @@ fn is_taken_whole(module: &string, program_module: &string) -> bool {
   module.is_compiled_here@qdx_ty(program_module) or not module.starts_at(&(library_module@qdx_ty ++ "/"), 0)
 }
 
-fn with_module(self: LoadState, loaded: LoadedModule@compiler/workspace) -> LoadState {
+fn with_view(self: LoadState, view: ModuleView@compiler/resolve/modules) -> LoadState {
   let mut state = self;
-  state.loaded = state.loaded.with_entry(loaded.module, true);
-  state.modules = state.modules.push(loaded.parsed);
-  state.dirs = state.dirs.push_all(loaded.dirs);
-  state.file_paths = state.file_paths.push_all(loaded.file_paths);
+  state.loaded = state.loaded.with_entry(state.modules.at(view.module).module.clone(), true);
+  state.dirs = state.dirs.push_all(state.modules.at(view.module).dirs.clone());
+  state.file_paths = state.file_paths.push_all(state.modules.at(view.module).file_paths.clone());
+  state.views = state.views.push(view);
   state
+}
+
+fn with_parsed(self: LoadState, request: &ModRequest) -> LoadState using (roots@compiler/workspace, io) {
+  if self.indices.contains(&request.module) { self }
+  else {
+    let mut state = self;
+    let mut known = state.files;
+    state.files = no_files@qdx_span();
+    let parsed = load_module@compiler/workspace(&mut known, request.at, request.module.clone(), &state.program_module);
+    state.files = known;
+    state.indices = state.indices.with_entry(request.module.clone(), state.modules.len());
+    state.modules = state.modules.push(parsed);
+    state
+  }
 }
 
 fn push_all[T](self: Vec[T], items: Vec[T]) -> Vec[T] {
@@ -197,12 +212,13 @@ fn push_all[T](self: Vec[T], items: Vec[T]) -> Vec[T] {
 
 record ModuleWalk { deps: DepWalk, ready: List[string], entries: ModuleEntries, const_names: Vec[string] }
 
-fn walk_module(self: &LoadedModule@compiler/workspace, names: &Interner@qdx_span, tables: &DepTables, wanted: &OrderedMap@std/collections/ordered_map[string, bool], index: i64, whole: bool, in_program: bool) -> ModuleWalk {
+fn walk_module(self: &ParsedModule@compiler/resolve/modules, names: &Interner@qdx_span, view: &ModuleView@compiler/resolve/modules, tables: &DepTables,
+  wanted: &OrderedMap@std/collections/ordered_map[string, bool], whole: bool) -> ModuleWalk {
   let scope = Scope(tables: tables, names: names, params: empty_vec());
-  let entries = self.parsed.entries_of(names, index);
-  let const_names = entries.consts.map(|c| self.parsed.const_name(names, &c));
-  if whole { ModuleWalk(deps: self.parsed.module_deps(&scope, in_program, false), ready: [], entries: entries, const_names: const_names) }
-  else { ModuleWalk(deps: self.parsed.module_type_deps(&scope), ready: self.parsed.ready_names(names, &entries, wanted), entries: entries, const_names: const_names) }
+  let entries = self.entries_of(names, view);
+  let const_names = entries.consts.map(|c| self.const_name(names, &c));
+  if whole { ModuleWalk(deps: self.module_deps(view, &scope, false, false), ready: [], entries: entries, const_names: const_names) }
+  else { ModuleWalk(deps: self.module_type_deps(view, &scope), ready: self.ready_names(names, view, &entries, wanted), entries: entries, const_names: const_names) }
 }
 
 fn reach(self: LoadState, queues: Queues) -> LoadState using (roots@compiler/workspace, io) {
@@ -210,14 +226,12 @@ fn reach(self: LoadState, queues: Queues) -> LoadState using (roots@compiler/wor
     Cons(head, tail) =>
       if self.loaded.contains(&head.module) { self.reach(Queues(modules: tail, names: queues.names)) }
       else {
-        let mut waiting = self;
-        let mut known = waiting.files;
-        waiting.files = no_files@qdx_span();
-        let loaded = load_module@compiler/workspace(&mut known, head.at, head.module.clone(), &waiting.program_module, &waiting.os);
-        waiting.files = known;
+        let waiting = self.with_parsed(&head);
+        let index = waiting.indices.value_of(&head.module).copied().unwrap();
         let whole = is_taken_whole(&head.module, &waiting.program_module);
-        let walk = loaded.walk_module(&waiting.files.names, &waiting.tables, &waiting.wanted, waiting.modules.len(), whole, false);
-        let with_source = waiting.with_module(loaded);
+        let view = waiting.modules.at(index).view_for(index, &waiting.files.names, &waiting.os);
+        let walk = waiting.modules.at(index).walk_module(&waiting.files.names, &view, &waiting.tables, &waiting.wanted, whole);
+        let with_source = waiting.with_view(view);
         let state = if whole { with_source.with_own_entries(walk.entries) } else { with_source.with_entries_pooled(walk.entries, walk.const_names) };
         let (next, later) = state.with_deps(walk.deps, Queues(modules: tail, names: walk.ready ++ queues.names));
         next.reach(later)
@@ -242,18 +256,20 @@ fn with_own_entries(self: LoadState, entries: ModuleEntries) -> LoadState {
 
 pub record LoadedAll { source: LoadedProgram@compiler/workspace, loaded: LoadedModules }
 
-pub fn load_modules(program_path: string, root: &string, os: string) -> LoadedAll using (roots@compiler/workspace, io) {
-  let loaded = load_root_module@compiler/workspace(program_path, os.clone());
-  let module = loaded.root.module.clone();
+pub fn load_modules(earlier: ParsedFiles@compiler/resolve/modules, program_path: string, root: &string, os: string) -> LoadedAll using (roots@compiler/workspace, io) {
+  let parsed = if earlier.modules.is_empty() { parse_root_module@compiler/workspace(program_path) } else { earlier };
+  let module = parsed.program_module.clone();
   let tables = dep_tables();
   let root_module: List[ModRequest] = if root.has_address@qdx_ty() { [ModRequest(module: root.address_part@qdx_ty(), at: no_span@qdx_span())] }
     else { [] };
-  let scope = Scope(tables: &tables, names: &loaded.files.names, params: empty_vec());
-  let deps = loaded.root.parsed.module_deps(&scope, true, root != "main");
-  let entries = loaded.root.parsed.entries_of(&loaded.files.names, 0);
-  let start = LoadState(files: loaded.files, program_module: module.clone(), os: os.clone(), tables: dep_tables(), loaded: empty_map(), modules: empty_vec(),
-    dirs: empty_vec(), file_paths: empty_vec(), wanted: empty_ordered_map@std/collections/ordered_map(), fns: empty_pool(), consts: empty_pool(), impls: empty_pool(),
-    own_fns: empty_vec(), own_consts: empty_vec(), own_impls: empty_vec()).with_module(loaded.root).with_own_entries(entries);
+  let scope = Scope(tables: &tables, names: &parsed.files.names, params: empty_vec());
+  let view = parsed.modules.at(0).view_for(0, &parsed.files.names, &os);
+  let deps = parsed.modules.at(0).module_deps(&view, &scope, true, root != "main");
+  let entries = parsed.modules.at(0).entries_of(&parsed.files.names, &view);
+  let start = LoadState(files: parsed.files, program_module: module.clone(), os: os.clone(), tables: dep_tables(), loaded: empty_map(), modules: parsed.modules,
+    indices: parsed.indices, views: empty_vec(), dirs: empty_vec(), file_paths: empty_vec(), wanted: empty_ordered_map@std/collections/ordered_map(),
+    fns: empty_pool(), consts: empty_pool(), impls: empty_pool(),
+    own_fns: empty_vec(), own_consts: empty_vec(), own_impls: empty_vec()).with_view(view).with_own_entries(entries);
   let (first, names) = start.enqueue([root.bare_name@qdx_ty()] ++ deps.names, []);
   let all = first.reach(Queues(modules: root_module ++ deps.reqs.reverse(), names: names));
   let mut fns = all.own_fns;
@@ -261,8 +277,8 @@ pub fn load_modules(program_path: string, root: &string, os: string) -> LoadedAl
   let mut impls = all.own_impls;
   for i in all.impls.take_kept().into_iter() { impls = impls.push(i.id); }
   LoadedAll(source: LoadedProgram@compiler/workspace(module: module.clone(), dirs: all.dirs, file_paths: all.file_paths),
-    loaded: LoadedModules(files: all.files, program_module: module, os: os, modules: all.modules, fns: fns, consts: all.own_consts.push_all(all.consts.take_kept()),
-      impls: impls))
+    loaded: LoadedModules(parsed: ParsedFiles@compiler/resolve/modules(files: all.files, program_module: module, modules: all.modules, indices: all.indices), os: os,
+      views: all.views, fns: fns, consts: all.own_consts.push_all(all.consts.take_kept()), impls: impls))
 }
 
 pub fn modules_of_texts(paths: &[string], texts: &[string], program_module: string) -> LoadedModules {
@@ -277,15 +293,21 @@ pub fn modules_of_texts(paths: &[string], texts: &[string], program_module: stri
   let known = files;
   let modules = tokens.map(|t| {
     let module = known.module_at(&t.at(0).span);
-    parse_file@compiler/parse(&known, &t, module.is_compiled_here@qdx_ty(&program_module)).items.for_os@compiler/resolve/modules(module, &known.names, &linux_os@qdx_target)
+    parse_file@compiler/parse(&known, &t, module.is_compiled_here@qdx_ty(&program_module)).items.as_module@compiler/resolve/modules(module)
   });
-  let mut all = LoadedModules(files: known, program_module: program_module, os: linux_os@qdx_target, modules: modules, fns: empty_vec(), consts: empty_vec(), impls: empty_vec());
-  for index in 0..all.modules.len() {
-    all.fns = all.fns.push_all(all.modules.at(index).bodies_of(index));
-    all.consts = all.consts.push_all(all.modules.at(index).consts_of(index));
-    all.impls = all.impls.push_all(all.modules.at(index).impls_of(index));
+  let mut views: Vec[ModuleView@compiler/resolve/modules] = empty_vec();
+  let mut fns: Vec[FnId@compiler/resolve/modules] = empty_vec();
+  let mut consts: Vec[ItemId@compiler/resolve/modules] = empty_vec();
+  let mut impls: Vec[ImplId@compiler/resolve/modules] = empty_vec();
+  for index in 0..modules.len() {
+    let view = modules.at(index).view_for(index, &known.names, &linux_os@qdx_target);
+    fns = fns.push_all(modules.at(index).bodies_of(&view));
+    consts = consts.push_all(modules.at(index).consts_of(&view));
+    impls = impls.push_all(modules.at(index).impls_of(&view));
+    views = views.push(view);
   }
-  all
+  LoadedModules(parsed: ParsedFiles@compiler/resolve/modules(files: known, program_module: program_module, modules: modules, indices: empty_map()),
+    os: linux_os@qdx_target, views: views, fns: fns, consts: consts, impls: impls)
 }
 test modules_of_texts_lists_every_body_and_its_tests {
   let all = modules_of_texts(&["app/a.qdx", "lib/b.qdx"].to_vec(),

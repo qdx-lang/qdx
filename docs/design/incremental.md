@@ -1,6 +1,6 @@
 # Checking each declaration once (`I1`)
 
-Status: proposed 6 December 2026, moved forward 27 December 2026 for the sake of small programs, where parsing and checking are most of the build. Parsing once comes first, and keeping results waits for `O1` and `C2`, which change what checking a declaration records.
+Status: proposed 6 December 2026, moved forward 27 December 2026 for the sake of small programs, where parsing and checking are most of the build. Parsing once is built, and keeping results waits for `O1` and `C2`, which change what checking a declaration records.
 
 ## What changed in December
 
@@ -77,9 +77,11 @@ The passes that look at the whole program stay as they are and run on the result
 1. **Within one build.** Checking for each other OS reuses every result whose key matches one from the target's check, so only what depends on a branch is checked again. The table lives in memory and goes when the build ends. By the profile above it can save at most the 412 ms of inference and derived functions, and less where generic copies and `impl` sets make keys coarse.
 2. **Across builds.** Kept on disk with the compiler's hash in each key, the same table checks again only what changed since the last build. This needs a store, a format and a rule for removing old entries, so it waits until a rebuild is slow enough to need it.
 
-## Parsing once comes first
+## Parsing once
 
-Parsing and resolving for the other OS costs 267 ms, and a source hash cannot save it, since the hash is taken from what parsing produces. The parser can instead keep every branch with its OS, and each OS's program can then be selected from one parse. Resolving depends on the OS, since a name declared only in some branches is refused elsewhere, so it may still run once per OS, and how much of the 267 ms that leaves needs measuring. This needs no hash and can be built at any time.
+Built on 2 January 2027. Each file is parsed once with every branch, and each OS gets a list of the declarations it uses (`ModuleView` in `compiler/resolve/modules`). Names are still looked up once for each OS, since a name declared only in some branches is refused elsewhere.
+
+The step for the other OS went from 70 to 49 ms for a program that prints one line. For the compiler itself it is about 0.2 s of 18, at the same peak of memory. What is left of that step is looking names up and checking, which the source hash is for.
 
 ## What it costs
 
@@ -87,9 +89,8 @@ Parsing and resolving for the other OS costs 267 ms, and a source hash cannot sa
 
 ## Order of work
 
-1. Parsing once, measured against the 267 ms.
-2. The source hash and the table in memory, used by the check for each other OS.
-3. The table on disk, if a rebuild needs it.
+1. The source hash and the table in memory, used by the check for each other OS.
+2. The table on disk, if a rebuild needs it.
 
 ## Sources
 
