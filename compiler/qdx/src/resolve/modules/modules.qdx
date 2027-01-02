@@ -1,0 +1,173 @@
+pub record ParsedModule { module: string, items: Vec[Item@qdx_ast], elsewhere: Vec[Elsewhere] }
+
+pub record Elsewhere { name: Symbol@qdx_span, os: string }
+
+pub fn declared_names(self: &Item@qdx_ast) -> Vec[Symbol@qdx_span] {
+  match &self.kind {
+    ItemFn(f) => f.names_with_tests(),
+    ItemConst(c) | ItemStatic(c) => [c.ident.name].to_vec(),
+    ItemRecord(r) => [r.ident.name].to_vec(),
+    ItemUnion(u) => [u.ident.name].to_vec(),
+    ItemTrait(t) => [t.ident.name].to_vec(),
+    ItemClosedTrait(ident, _) | ItemAmbient(ident, _, _) => [ident.name].to_vec(),
+    ItemExtern(block) => block.items.map(|f| f.declared.ident.name),
+    ItemImpl(_) | ItemTargetOs(_) => empty_vec()
+  }
+}
+
+fn names_with_tests(self: &Fn@qdx_ast) -> Vec[Symbol@qdx_span] {
+  if self.takes_self() { self.tests.map(|t| t.ident.name) } else { [self.ident.name].to_vec() ++ self.tests.map(|t| t.ident.name) }
+}
+
+pub fn takes_self(self: &Fn@qdx_ast) -> bool { not self.sig.params.is_empty() and self.sig.params.at(0).ident.name == sym@qdx_span(Self()) }
+
+pub fn for_os(self: Vec[Item@qdx_ast], module: string, names: &Interner@qdx_span, os: &string) -> ParsedModule {
+  let mut items: Vec[Item@qdx_ast] = vec_with_capacity(self.len());
+  let mut elsewhere: Vec[Elsewhere] = empty_vec();
+  for item in self.into_iter() {
+    match item.kind {
+      ItemTargetOs(branches) => {
+        for b in branches.into_iter() {
+          let branch_os = names.text_of(b.os.name).clone();
+          if branch_os == os { for inside in b.items.into_iter() { items = items.push(inside); } }
+          else { for inside in &b.items { for name in inside.declared_names() { elsewhere = elsewhere.push(Elsewhere(name: name, os: branch_os.clone())); } } };
+        }
+      },
+      ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemFn(_) | ItemExtern(_) | ItemRecord(_) | ItemUnion(_) | ItemTrait(_)
+        | ItemClosedTrait(..) | ItemImpl(_) => { items = items.push(item); }
+    }
+  }
+  ParsedModule(module: module, items: items, elsewhere: elsewhere)
+}
+
+pub record ItemId { module: i64, item: i64 }
+
+#[derive(Equal)]
+pub union FnRole { OwnBody(index: i64), TestBody(index: i64, test: i64) }
+
+pub record FnId { at: ItemId, role: FnRole }
+
+pub union ImplId { WrittenImpl(at: ItemId), DerivedImpl(at: ItemId, attr: i64, derived: i64) }
+
+pub fn item_at['a](self: &'a [ParsedModule], id: &ItemId) -> &'a Item@qdx_ast { &self.at(id.module).items.at(id.item) }
+
+pub fn fn_at['a](self: &'a Item@qdx_ast, index: i64) -> &'a Fn@qdx_ast {
+  match self.kind {
+    ItemFn(f) => &f,
+    ItemImpl(i) => &i.items.at(index),
+    ItemTrait(t) => &t.items.at(index),
+    ItemExtern(block) => &block.items.at(index).declared,
+    ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..) | ItemTargetOs(_) => panic("this item has no functions")
+  }
+}
+
+pub fn fn_count(self: &Item@qdx_ast) -> i64 {
+  match &self.kind {
+    ItemFn(_) => 1,
+    ItemImpl(i) => i.items.len(),
+    ItemTrait(t) => t.items.len(),
+    ItemExtern(block) => block.items.len(),
+    ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..) | ItemTargetOs(_) => 0
+  }
+}
+
+fn is_trait(self: &Item@qdx_ast) -> bool {
+  match self.kind {
+    ItemTrait(_) => true,
+    ItemFn(_) | ItemImpl(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..)
+      | ItemTargetOs(_) => false
+  }
+}
+
+pub fn bodies_of(self: &ParsedModule, module: i64) -> Vec[FnId] {
+  let mut found: Vec[FnId] = empty_vec();
+  for index in 0..self.items.len() {
+    let item = &self.items.at(index);
+    let at = ItemId(module: module, item: index);
+    for i in 0..item.fn_count() {
+      let f = &item.fn_at(i);
+      if f.body != None() or not item.is_trait() {
+        found = found.push(FnId(at: at, role: OwnBody(index: i)));
+        for t in 0..f.tests.len() { found = found.push(FnId(at: at, role: TestBody(index: i, test: t))); }
+      };
+    }
+  }
+  found
+}
+
+pub fn consts_of(self: &ParsedModule, module: i64) -> Vec[ItemId] {
+  let mut found: Vec[ItemId] = empty_vec();
+  for index in 0..self.items.len() { if self.items.at(index).named_value() != None() { found = found.push(ItemId(module: module, item: index)); }; }
+  found
+}
+
+pub fn named_value['a](self: &'a Item@qdx_ast) -> Option[&'a ConstItem@qdx_ast] {
+  match &self.kind {
+    ItemConst(c) | ItemStatic(c) => Some(value: &c),
+    ItemFn(_) | ItemImpl(_) | ItemTrait(_) | ItemExtern(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..) | ItemTargetOs(_) => None()
+  }
+}
+
+pub fn impls_of(self: &ParsedModule, module: i64) -> Vec[ImplId] {
+  let mut found: Vec[ImplId] = empty_vec();
+  for index in 0..self.items.len() {
+    let item = &self.items.at(index);
+    let at = ItemId(module: module, item: index);
+    match &item.kind {
+      ItemImpl(_) => { found = found.push(WrittenImpl(at: at)); },
+      ItemRecord(_) | ItemUnion(_) => {
+        for a in 0..item.attrs.len() { for d in 0..item.attrs.at(a).derived().len() { found = found.push(DerivedImpl(at: at, attr: a, derived: d)); } }
+      },
+      ItemFn(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemClosedTrait(..) | ItemTargetOs(_) => ()
+    }
+  }
+  found
+}
+
+pub fn derived(self: &Attribute@qdx_ast) -> Vec[Path@qdx_ast] {
+  match &self.kind { AttrDerive(traits) => traits.clone(), AttrWord(_) | AttrValue(..) => empty_vec() }
+}
+
+pub fn generics_of(self: &Item@qdx_ast) -> Generics@qdx_ast {
+  match &self.kind {
+    ItemRecord(r) => r.generics.clone(),
+    ItemUnion(u) => u.generics.clone(),
+    ItemImpl(i) => i.generics.clone(),
+    ItemTrait(t) => t.generics.clone(),
+    ItemFn(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemClosedTrait(..) | ItemTargetOs(_) => no_generics@qdx_ast()
+  }
+}
+
+pub fn declared_ident(self: &Item@qdx_ast) -> Option[Ident@qdx_span] {
+  match &self.kind {
+    ItemRecord(r) => Some(value: r.ident.clone()),
+    ItemUnion(u) => Some(value: u.ident.clone()),
+    ItemTrait(t) => Some(value: t.ident.clone()),
+    ItemClosedTrait(ident, _) | ItemAmbient(ident, _, _) => Some(value: ident.clone()),
+    ItemConst(c) | ItemStatic(c) => Some(value: c.ident.clone()),
+    ItemFn(f) => Some(value: f.ident.clone()),
+    ItemImpl(_) | ItemExtern(_) | ItemTargetOs(_) => None()
+  }
+}
+
+pub fn item_of(self: &ImplId) -> ItemId { match self { WrittenImpl(at) | DerivedImpl(at, _, _) => at } }
+
+pub fn bound_idents(self: &Pat@qdx_ast) -> Vec[Ident@qdx_span] {
+  match self.kind {
+    PatIdent(ident) => [ident.clone()].to_vec(),
+    PatRest(binding) => match binding { Some(ident) => [ident.clone()].to_vec(), None() => empty_vec() },
+    PatParen(inside) => inside.bound_idents(),
+    PatCase(_, items) | PatTuple(items) | PatSlice(items) => items.fold(empty_vec(), |all, p| all ++ p.bound_idents()),
+    PatOr(choices) => choices.at(0).bound_idents(),
+    PatWild() | PatOthers() => empty_vec()
+  }
+}
+
+pub fn is_list(self: &Expr@qdx_ast) -> bool {
+  match self.kind {
+    ExprList(_) => true,
+    ExprParen(_) | ExprPath(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_) | ExprIf(..)
+      | ExprWhile(..) | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..)
+      | ExprField(..) | ExprTupField(..) | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprTry(_) | ExprCode(_) | ExprPut(_) => false
+  }
+}

@@ -1,20 +1,6 @@
-record NamedHoles { text: Vec[string], values: Vec[Expr@compiler/source], later: Vec[Expr@compiler/source], found: bool }
+record NamedHoles { text: Vec[string], values: Vec[Expr@qdx_hir], later: Vec[Expr@qdx_hir], found: bool }
 
-fn template_places(self: &[Func@compiler/source]) -> Map[string, i64] {
-  self.fold(empty_map(), |places, f| match f.params.template_place(0) {
-    None() => places,
-    Some(index) => places.with_entry(f.name.clone(), index)
-  })
-}
-
-fn template_place(self: &[Param@compiler/source], index: i64) -> Option[i64] {
-  match self {
-    [] => None(),
-    [head, ..tail] => if head.passing == ByTemplate@compiler/source() { Some(value: index) } else { tail.template_place(index + 1) }
-  }
-}
-
-fn written_text(self: &Expr@compiler/source) -> Option[bytes] {
+fn written_text(self: &Expr@qdx_hir) -> Option[bytes] {
   match self.kind {
     EBytes(text) => Some(value: text.clone()),
     EBinary(op, left, right) => match op {
@@ -48,43 +34,43 @@ fn next_brace(text: &string, at: i64) -> i64 {
   if at == text.len() or text.byte_at(at) == '{' or text.byte_at(at) == '}' { at } else { next_brace(text, at + 1) }
 }
 
-fn name_holes(self: NamedHoles, text: &string, start: i64, at: i64, place: &Span@qdx_span) -> NamedHoles {
+fn name_holes(self: NamedHoles, text: &string, start: i64, at: i64, place: &Span@qdx_span, read: fn(&Span@qdx_span, string) -> Expr@qdx_hir) -> NamedHoles {
   let brace = next_brace(text, at);
   if brace == text.len() { let mut updated = self; updated.text = updated.text.push(text.slice(start, brace)); updated }
-  else if is_brace_pair(text, brace) { self.name_holes(text, start, brace + 2, place) }
-  else if text.byte_at(brace) == '}' { self.name_holes(text, start, brace + 1, place) }
+  else if is_brace_pair(text, brace) { self.name_holes(text, start, brace + 2, place, read) }
+  else if text.byte_at(brace) == '}' { self.name_holes(text, start, brace + 1, place, read) }
   else {
     let end = name_end(text, brace + 1, brace + 1);
     let closes = end < text.len() and (text.byte_at(end) == '}' or text.byte_at(end) == ':');
     let options_end = next_brace(text, end);
     let after = if options_end < text.len() { options_end + 1 } else { options_end };
     if closes and end > brace + 1 {
-      let value = Expr@compiler/source(at: place, kind: box(EVar(name: text.slice(brace + 1, end))));
+      let value = read(place, text.slice(brace + 1, end));
       ({ let mut updated = self; updated.text = updated.text.push(text.slice(start, brace + 1)); updated.values = updated.values.push(value); updated.found = true; updated })
-        .name_holes(text, end, after, place)
+        .name_holes(text, end, after, place, read)
     }
     else if closes {
-      if self.later.is_empty() { self.name_holes(text, start, after, place) }
+      if self.later.is_empty() { self.name_holes(text, start, after, place, read) }
       else {
         ({ let mut updated = self; updated.values = updated.values.push(updated.later.at(0).clone()); updated.later = updated.later.slice(1, updated.later.len()); updated })
-          .name_holes(text, start, after, place)
+          .name_holes(text, start, after, place, read)
       }
     }
-    else { self.name_holes(text, start, brace + 1, place) }
+    else { self.name_holes(text, start, brace + 1, place, read) }
   }
 }
 
-fn args_with_names(self: Vec[Expr@compiler/source], index: i64) -> Vec[Expr@compiler/source] {
+fn args_with_names(self: Vec[Expr@qdx_hir], index: i64, read: fn(&Span@qdx_span, string) -> Expr@qdx_hir) -> Vec[Expr@qdx_hir] {
   if index >= self.len() { self }
   else {
     let template_at = self.at(index).at;
     match self.at(index).written_text().unwrap_or("").to_string() {
       Err(_) => self,
       Ok(text) => {
-        let got = NamedHoles(text: empty_vec(), values: empty_vec(), later: self.slice(index + 1, self.len()), found: false).name_holes(&text, 0, 0, &template_at);
+        let got = NamedHoles(text: empty_vec(), values: empty_vec(), later: self.slice(index + 1, self.len()), found: false).name_holes(&text, 0, 0, &template_at, read);
         if not got.found { self }
         else {
-          self.slice(0, index).push(Expr@compiler/source(at: template_at, kind: box(EBytes(text: got.text.join("").to_bytes())))) ++ got.values ++ got.later
+          self.slice(0, index).push(Expr@qdx_hir(at: template_at, kind: box(EBytes(text: got.text.join("").to_bytes())))) ++ got.values ++ got.later
         }
       }
     }
@@ -92,9 +78,9 @@ fn args_with_names(self: Vec[Expr@compiler/source], index: i64) -> Vec[Expr@comp
 }
 test args_with_names_gives_a_named_hole_its_variable_in_order {
   let at = span_of@qdx_span(1, 1);
-  let text: fn(string) -> Expr@compiler/source = |t| Expr@compiler/source(at: at, kind: box(EBytes(text: t.to_bytes())));
-  let name: fn(string) -> Expr@compiler/source = |n| Expr@compiler/source(at: at, kind: box(EVar(name: n)));
-  [text("{} {who:>5} {:?} {{no}} {n}"), name("a"), name("b")].to_vec().args_with_names(0)
+  let text: fn(string) -> Expr@qdx_hir = |t| Expr@qdx_hir(at: at, kind: box(EBytes(text: t.to_bytes())));
+  let name: fn(string) -> Expr@qdx_hir = |n| Expr@qdx_hir(at: at, kind: box(EVar(name: n)));
+  [text("{} {who:>5} {:?} {{no}} {n}"), name("a"), name("b")].to_vec().args_with_names(0, |_, n| name(n))
     == [text("{} {:>5} {:?} {{no}} {}"), name("a"), name("who"), name("b"), name("n")].to_vec()
-    and [text("{} {1}"), name("a")].to_vec().args_with_names(0) == [text("{} {1}"), name("a")].to_vec()
+    and [text("{} {1}"), name("a")].to_vec().args_with_names(0, |_, n| name(n)) == [text("{} {1}"), name("a")].to_vec()
 }

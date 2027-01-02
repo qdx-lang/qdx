@@ -1,264 +1,450 @@
 record Subject { name: string, owner: Option[Span@qdx_span] }
 
-fn lower_notes(self: &Lowering, attrs: &[Attribute@qdx_ast]) -> Vec[NoteDecl@compiler/source] {
+fn note_constant(self: &Lowering, at: &Span@qdx_span, ident: &Ident@qdx_span) -> string {
+  note_mark@qdx_ty ++ self.text(ident) ++ "#" ++ position_text@compiler/report(self.files, at)
+}
+
+fn written_note(self: &Lowering, at: &Span@qdx_span, lit: &Lit@qdx_ast) -> Option[NoteKind@qdx_ty] {
+  match lit.kind {
+    LitStr() => Some(value: NkText@qdx_ty(value: check_text@compiler/report(self.files, at, lit.text.read_text@qdx_ast()))),
+    LitBool() => Some(value: NkBool@qdx_ty(value: lit.text == "true")),
+    LitInteger() | LitFloat() | LitChar() => None()
+  }
+}
+
+fn literal_of(self: &Expr@qdx_ast) -> Option[Lit@qdx_ast] {
+  match self.without_parens().kind {
+    ExprLit(lit) => Some(value: lit.clone()),
+    ExprParen(_) | ExprPath(_) | ExprList(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprIf(..)
+      | ExprWhile(..) | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..)
+      | ExprField(..) | ExprTupField(..) | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprTry(_) | ExprCode(_) | ExprPut(_) => None()
+  }
+}
+
+fn note_kind(self: &Lowering, at: &Span@qdx_span, ident: &Ident@qdx_span, value: &Expr@qdx_ast) -> NoteKind@qdx_ty {
+  let written = match value.literal_of() { Some(lit) => self.written_note(at, &lit), None() => None() };
+  match written { Some(kind) => kind, None() => NkConstant(name: self.note_constant(at, ident)) }
+}
+
+fn lower_notes(self: &Lowering, attrs: &[Attribute@qdx_ast]) -> Vec[NoteDecl@qdx_ty] {
   attrs.fold(empty_vec(), |found, a| match &a.kind {
-    AttrWord(ident) => found.push(NoteDecl@compiler/source(at: a.span, name: self.text(&ident), kind: NkFlag@compiler/source())),
-    AttrValue(ident, value) => found.push(NoteDecl@compiler/source(at: a.span, name: self.text(&ident), kind: NkExpr@compiler/source(value: self.lower_expr(&value)))),
+    AttrWord(ident) => found.push(NoteDecl@qdx_ty(at: a.span, name: self.text(&ident), kind: NkFlag@qdx_ty())),
+    AttrValue(ident, value) => found.push(NoteDecl@qdx_ty(at: a.span, name: self.text(&ident), kind: self.note_kind(&a.span, &ident, &value))),
     AttrDerive(_) => found
   })
 }
 
-fn lower_params(self: &Lowering, params: &[Param@qdx_ast]) -> Vec[Param@compiler/source] {
+fn constants_in(self: &Lowering, attrs: &[Attribute@qdx_ast], before: Vec[ConstDecl@qdx_hir]) -> Vec[ConstDecl@qdx_hir] {
+  attrs.fold(before, |found, a| match &a.kind {
+    AttrValue(ident, value) => match self.note_kind(&a.span, &ident, &value) {
+      NkConstant(name) => found.push(ConstDecl@qdx_hir(at: a.span, name: name, type: None(), value: self.lower_expr(&[], &value), is_static: false, is_kept: false)),
+      NkFlag() | NkText(_) | NkInt(_) | NkBool(_) => found
+    },
+    AttrWord(_) | AttrDerive(_) => found
+  })
+}
+
+fn constants_of_notes(self: &Lowering, item: &Item@qdx_ast, step: i64) -> Vec[ConstDecl@qdx_hir] {
+  match &item.kind {
+    ItemFn(_) => if step == 0 { self.constants_in(&item.attrs, empty_vec()) } else { empty_vec() },
+    ItemRecord(r) => if step != 1 { empty_vec() }
+      else { self.constants_in(&item.attrs, r.fields.fold(empty_vec(), |found, f| self.constants_in(&f.attrs, found))) },
+    ItemUnion(u) => if step != 2 { empty_vec() } else {
+      self.constants_in(&item.attrs, u.cases.fold(empty_vec(), |found, c| self.constants_in(&c.attrs, c.fields.fold(found, |some, f| self.constants_in(&f.attrs, some)))))
+    },
+    ItemImpl(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemClosedTrait(..) | ItemTargetOs(_) => empty_vec()
+  }
+}
+
+fn lower_params(self: &Lowering, params: &[Param@qdx_ast]) -> Vec[Param@qdx_ty] {
   params.map(|p| {
-    let made = Param@compiler/source(at: p.span, name: self.text(&p.ident), type: self.lower_type(&p.type), passing: match p.kind {
-      KindValue() => if p.is_mut { ByMut@compiler/source() } else { ByValue@compiler/source() },
-      KindConst() => ByConst@compiler/source(),
-      KindTemplate() => ByTemplate@compiler/source(),
-      KindRest() => ByRest@compiler/source()
+    let made = Param@qdx_ty(at: p.span, name: self.text(&p.ident), type: self.lower_type(&p.span, &p.type), passing: match p.kind {
+      KindValue() => if p.is_mut { ByMut@qdx_ty() } else { ByValue@qdx_ty() },
+      KindConst() => ByConst@qdx_ty(),
+      KindTemplate() => ByTemplate@qdx_ty(),
+      KindRest() => ByRest@qdx_ty()
     }, notes: empty_vec());
     made.check_passing(self.files);
     made
   })
 }
 
-fn lower_fields(self: &Lowering, fields: &[FieldDef@qdx_ast]) -> Vec[Param@compiler/source] {
-  fields.map(|f| Param@compiler/source(at: f.span, name: self.text(&f.ident), type: self.lower_type(&f.type), passing: ByValue@compiler/source(),
-    notes: self.lower_notes(&f.attrs)))
+fn lower_fields(self: &Lowering, fields: &[FieldDef@qdx_ast]) -> Vec[Param@qdx_ty] {
+  let outside = self.in_module(&self.module);
+  fields.map(|f| Param@qdx_ty(at: f.span, name: self.text(&f.ident), type: self.lower_type(&f.span, &f.type), passing: ByValue@qdx_ty(),
+    notes: outside.lower_notes(&f.attrs)))
 }
 
 record Signature { given: GivenParams, inside: Lowering, lending: Lending, using: Vec[string] }
 
 fn lower_signature(self: &Lowering, f: &Fn@qdx_ast) -> Signature {
-  let given = self.lower_generics(&f.generics);
+  let given = self.lower_generics(&f.span, &f.generics);
   let inside = self.with_params(&given.values);
   let naming = inside.with_params(&given.lifetimes);
   let params = naming.lower_params(&f.sig.params);
-  if not params.takes_self@compiler/source() { params.check_templates(self.files); };
-  let ret = match &f.sig.result { Some(type) => naming.lower_type(&type), None() => TTuple@compiler/source(items: empty_vec()) };
+  if not params.takes_self@qdx_ty() { params.check_templates(self.files); };
+  let ret = match &f.sig.result { Some(type) => naming.lower_type(&f.span, &type), None() => TTuple@qdx_ty(items: empty_vec()) };
   let lending = given.lifetimes.lending(self.files, &f.span, &params, ret);
-  Signature(given: given, inside: inside, lending: lending, using: f.sig.using.map(|p| p.full_name(&self.files.names)))
+  Signature(given: given, inside: inside, lending: lending, using: f.sig.using.map(|p| self.names.resolve_name(&self.module, &f.span, p.full_name(&self.files.names))))
 }
 
-fn lower_fn(self: &Lowering, f: &Fn@qdx_ast, public: bool) -> Func@compiler/source {
+fn lower_body(self: &Signature, files: &SourceMap@qdx_span, block: &Block@qdx_ast) -> Block@qdx_hir {
+  self.inside.lower_block(&[].bind_names@qdx_hir(&self.lending.params.param_names@qdx_ty()), block).with_leaves_checked(files)
+}
+
+fn lower_fn(self: &Lowering, f: &Fn@qdx_ast) -> Func@qdx_hir {
   let sig = self.lower_signature(f);
-  let body = match &f.body { Some(block) => sig.inside.lower_block(&block), None() => panic("only a trait or an extern has a function without a body") };
-  Func@compiler/source(at: f.span, name: self.identity(&self.text(&f.ident), public).label_by_self@compiler/source(&sig.lending.params),
+  let body = match &f.body { Some(block) => sig.lower_body(self.files, &block), None() => panic("only a trait or an extern has a function without a body") };
+  Func@qdx_hir(at: f.span, name: self.identity(&self.text(&f.ident)).label_by_self@qdx_ty(&sig.lending.params),
     type_params: sig.given.values, explicit_count: sig.given.explicit_count, constraints: sig.given.constraints.without_lifetimes_in(),
     params: sig.lending.params, ret: sig.lending.ret, lent: sig.lending.lent, ambients: sig.using, body: body, test: None(), impl_of: None(),
     is_const: f.sig.is_const)
 }
 
-fn lower_tests(self: &Lowering, tests: &[TestDef@qdx_ast], subject: &Subject) -> Vec[Func@compiler/source] {
-  tests.map(|t| Func@compiler/source(at: t.span, name: self.identity(&self.text(&t.ident), false), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(),
-    params: empty_vec(), ret: TBool@compiler/source(), lent: empty_vec(), ambients: empty_vec(), body: self.lower_block(&t.body),
-    test: Some(value: TestOf@compiler/source(subject: subject.name.clone(), owner: subject.owner, stops: t.stops.clone(), claim: t.claim.whole.clone(),
-      parts: t.claim.parts.clone())), impl_of: None(), is_const: false))
+fn lower_test(self: &Lowering, t: &TestDef@qdx_ast, subject: &Subject) -> Func@qdx_hir {
+  Func@qdx_hir(at: t.span, name: self.identity(&self.text(&t.ident)), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(),
+    params: empty_vec(), ret: TBool@qdx_ty(), lent: empty_vec(), ambients: empty_vec(), body: self.lower_block(&[], &t.body).with_leaves_checked(self.files),
+    test: Some(value: TestOf@qdx_hir(subject: subject.name.clone(), owner: subject.owner, stops: t.stops.clone(), claim: t.claim.whole.clone(),
+      parts: t.claim.parts.clone())), impl_of: None(), is_const: false)
 }
 
-fn add_fn(self: &Lowering, item: &Item@qdx_ast, f: &Fn@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
-  let made = self.lower_fn(f, item.is_public);
-  let name = made.name.clone();
-  let tests = self.lower_tests(&f.tests, &Subject(name: name.clone(), owner: None()));
-  done.with_func(made).with_funcs(tests).mark_public(name, item.is_public).with_main_notes(self.lower_notes(&item.attrs))
+fn tested_name(self: &Lowering, f: &Fn@qdx_ast) -> string {
+  let given = self.lower_generics(&f.span, &f.generics);
+  let params = self.with_params(&given.values).with_params(&given.lifetimes).lower_params(&f.sig.params);
+  self.identity(&self.text(&f.ident)).label_by_self@qdx_ty(&params.map(|p| { let mut plain = p.clone(); plain.type = plain.type.without_lifetimes(); plain }))
 }
 
-fn lower_view(self: &Lowering, is_opaque: bool, view: &Option[ViewClause@qdx_ast]) -> Hiding@compiler/source {
-  Hiding@compiler/source(opaque: is_opaque, view: match view {
+fn lower_view(self: &Lowering, is_opaque: bool, view: &Option[ViewClause@qdx_ast]) -> Hiding@qdx_ty {
+  Hiding@qdx_ty(opaque: is_opaque, view: match view {
     None() => None(),
-    Some(v) => Some(value: ViewClause@compiler/source(at: v.span, function: self.identity(&self.text(&v.function), false), ordered: v.is_ordered,
-      order_trait: ordered_name@compiler/source))
+    Some(v) => Some(value: ViewClause@qdx_ty(at: v.span, function: self.identity(&self.text(&v.function)), ordered: v.is_ordered,
+      order_trait: ordered_name@qdx_ty))
   })
 }
 
-fn add_derives(self: &Lowering, attrs: &[Attribute@qdx_ast], name: &string, params: &Vec[string], done: Program@compiler/source) -> Program@compiler/source {
-  attrs.fold(done, |all, a| match &a.kind {
-    AttrDerive(traits) => traits.fold(all, |some, t| some.with_impl(self.derived_impl(&t, name, params))),
-    AttrWord(_) | AttrValue(..) => all
-  })
+fn derived_impl(self: &Lowering, item: &Item@qdx_ast, derived: &Path@qdx_ast) -> ImplDecl@qdx_ty {
+  let at = derived.span;
+  let values = self.lower_generics(&at, &item.generics_of@compiler/resolve/modules()).values;
+  let trait = self.find_trait(derived);
+  let own = self.names.types.find_type(&self.module, &at, self.text(&item.declared_ident@compiler/resolve/modules().unwrap())).unwrap();
+  let args = values.map(|p| TParam@qdx_ty(name: p.clone()));
+  let for_type = if own.kind == KUnion@compiler/resolve() { TUnion@qdx_ty(name: own.identity, args: args) } else { TRecord@qdx_ty(name: own.identity, args: args) };
+  let types = values.filter(|p| not p.is_trait_param@qdx_ty());
+  ImplDecl@qdx_ty(at: at, trait: trait.identity.clone(), trait_args: self.names.types.fill_args(&at, &trait.identity, &empty_vec(), for_type.clone()), type_params: values,
+    constraints: types.map(|p| TypeConstraint@qdx_ty(param: p.clone(), trait: trait.identity.clone(),
+      args: self.names.types.fill_args(&at, &trait.identity, &empty_vec(), TParam@qdx_ty(name: p.clone())))),
+    for_type: for_type, funcs: empty_vec())
 }
 
-fn derived_impl(self: &Lowering, derived: &Path@qdx_ast, name: &string, params: &Vec[string]) -> ImplDecl@compiler/source {
-  let trait = pack_site@compiler/source(&derived.span, &derived.full_name(&self.files.names));
-  let types = params.filter(|p| not p.is_trait_param@compiler/source());
-  ImplDecl@compiler/source(at: derived.span, trait: trait.clone(), trait_args: empty_vec(), type_params: params.clone(),
-    constraints: types.map(|p| TypeConstraint@compiler/source(param: p.clone(), trait: trait.clone(), args: empty_vec())),
-    for_type: TRecord@compiler/source(name: pack_site@compiler/source(&derived.span, name), args: params.map(|p| TParam@compiler/source(name: p.clone()))),
-    funcs: empty_vec())
-}
-
-fn add_record(self: &Lowering, item: &Item@qdx_ast, r: &RecordDef@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
-  let given = self.lower_generics(&r.generics);
-  let written = self.text(&r.ident);
+fn lower_record(self: &Lowering, item: &Item@qdx_ast, r: &RecordDef@qdx_ast) -> RecordDecl@qdx_ty {
+  let given = self.lower_generics(&item.span, &r.generics);
   let fields = self.with_params(&given.values).with_params(&given.lifetimes).lower_fields(&r.fields);
   let used = fields.fold(empty_vec(), |all, f| f.type.lifetimes_in(all));
   for lifetime in &given.lifetimes {
     if not used.contains(&lifetime) {
-      fail@compiler/report(self.files, &item.span, &("the lifetime " ++ lifetime ++ " is not used in any field of '" ++ written ++ "', so leave it out"))
+      fail@compiler/report(self.files, &item.span, &("the lifetime " ++ lifetime ++ " is not used in any field of '" ++ self.text(&r.ident) ++ "', so leave it out"))
     };
   }
-  let name = self.identity(&written, item.is_public);
   let plain = fields.map(|f| { let mut field = f.clone(); field.type = field.type.without_lifetimes(); field });
-  let made = RecordDecl@compiler/source(at: item.span, name: name.clone(), params: given.values.clone(), fields: plain, hidden: self.lower_view(r.is_opaque, &r.view),
-    notes: self.lower_notes(&item.attrs));
-  self.add_derives(&item.attrs, &name.bare_name@compiler/source(), &given.values, done.with_record(made).mark_public(name, item.is_public))
+  RecordDecl@qdx_ty(at: item.span, name: self.identity(&self.text(&r.ident)), params: given.values, fields: plain, hidden: self.lower_view(r.is_opaque, &r.view),
+    notes: self.lower_notes(&item.attrs))
 }
 
-fn add_union(self: &Lowering, item: &Item@qdx_ast, u: &UnionDef@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
-  let given = self.lower_generics(&u.generics);
+fn lower_union(self: &Lowering, item: &Item@qdx_ast, u: &UnionDef@qdx_ast) -> UnionDecl@qdx_ty {
+  let given = self.lower_generics(&item.span, &u.generics);
   let inside = self.with_params(&given.values);
-  let name = self.identity(&self.text(&u.ident), item.is_public);
-  let cases = u.cases.map(|c| CaseDecl@compiler/source(at: c.span, name: self.identity(&self.text(&c.ident), item.is_public), fields: inside.lower_fields(&c.fields),
-    notes: inside.lower_notes(&c.attrs)));
-  let made = UnionDecl@compiler/source(at: item.span, name: name.clone(), params: given.values.clone(), cases: cases, hidden: self.lower_view(u.is_opaque, &u.view),
-    notes: self.lower_notes(&item.attrs));
-  self.add_derives(&item.attrs, &name.bare_name@compiler/source(), &given.values, done.with_union(made).mark_public(name, item.is_public))
+  let cases = u.cases.map(|c| CaseDecl@qdx_ty(at: c.span, name: self.identity(&self.text(&c.ident)), fields: inside.lower_fields(&c.fields),
+    notes: self.lower_notes(&c.attrs)));
+  UnionDecl@qdx_ty(at: item.span, name: self.identity(&self.text(&u.ident)), params: given.values, cases: cases, hidden: self.lower_view(u.is_opaque, &u.view),
+    notes: self.lower_notes(&item.attrs))
 }
 
-fn add_impl(self: &Lowering, item: &Item@qdx_ast, i: &ImplDef@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
-  let given = self.lower_generics(&i.generics);
+record ImplHead { given: GivenParams, trait: TypeFound@compiler/resolve, for_type: Ty@qdx_ty, trait_args: Vec[Ty@qdx_ty], constraints: Vec[TypeConstraint@qdx_ty], inner: Lowering }
+
+fn lower_impl_head(self: &Lowering, item: &Item@qdx_ast, i: &ImplDef@qdx_ast) -> ImplHead {
+  let at = item.span;
+  let given = self.lower_generics(&at, &i.generics);
   let inner = self.with_params(&given.values).with_params(&given.lifetimes);
-  let trait = pack_site@compiler/source(&i.of_trait.span, &i.of_trait.full_name(&self.files.names));
-  let trait_args = inner.lower_args(&i.of_trait.args);
-  let for_type = inner.lower_type(&i.self_type);
-  let used = trait_args.fold(for_type.lifetimes_in(empty_vec()), |all, t| t.lifetimes_in(all));
+  let trait = self.find_trait(&i.of_trait);
+  let for_type = inner.lower_type(&at, &i.self_type);
+  let written = inner.lower_args(&at, &i.of_trait.args);
+  let used = written.fold(for_type.lifetimes_in(empty_vec()), |all, t| t.lifetimes_in(all));
   for lifetime in &given.lifetimes {
-    if not used.contains(&lifetime) { fail@compiler/report(self.files, &item.span, &("the lifetime " ++ lifetime ++ " is not used in this impl, so leave it out")) };
+    if not used.contains(&lifetime) { fail@compiler/report(self.files, &at, &("the lifetime " ++ lifetime ++ " is not used in this impl, so leave it out")) };
   }
+  let plain = for_type.without_lifetimes();
+  let args = self.names.types.fill_args(&at, &trait.identity, &written.map(|t| t.clone().without_lifetimes()), plain.clone());
   let constraints = given.constraints.without_lifetimes_in();
-  let plain_type = for_type.without_lifetimes();
-  let in_type = plain_type.clone().params_in_order();
-  let impl_params = if in_type.len() == given.values.len() { in_type } else { given.values.clone() };
-  let mut all = done;
-  let mut parts: Vec[ImplFunc@compiler/source] = empty_vec();
-  for f in &i.items {
-    let written = self.text(&f.ident);
-    let own = inner.lower_fn(&f, false);
-    let name = written ++ "#" ++ position_text@compiler/report(self.files, &own.at);
-    let mut made = own;
-    made.name = name.clone();
-    made.type_params = impl_params ++ made.type_params;
-    made.constraints = constraints ++ made.constraints;
-    made.impl_of = Some(value: trait.clone());
-    all = all.with_func(made).with_funcs(self.lower_tests(&f.tests, &Subject(name: written.clone(), owner: Some(value: item.span))));
-    parts = parts.push(ImplFunc@compiler/source(written: written, name: name, is_default: false, on_demand: false));
-  }
-  all.with_impl(ImplDecl@compiler/source(at: item.span, trait: trait, trait_args: trait_args.map(|t| t.clone().without_lifetimes()), type_params: given.values,
-    constraints: constraints, for_type: plain_type, funcs: parts))
+  ImplHead(given: given, trait: trait, for_type: plain, trait_args: args, constraints: constraints, inner: inner)
 }
 
-fn lower_trait_params(self: &Lowering, params: &[GenericParam@qdx_ast]) -> Vec[TraitParam@compiler/source] {
-  let mut made: Vec[TraitParam@compiler/source] = empty_vec();
+fn impl_fn_name(self: &Lowering, head: &ImplHead, written: string) -> string {
+  let params = match self.names.types.trait_params.value_of(&head.trait.identity) { Some(found) => found.clone(), None() => empty_vec() };
+  head.trait.module.identity_in@qdx_ty(self.program_module, written).impl_label@qdx_ty(head.for_type.clone())
+    .with_inputs@qdx_ty(&params.input_args@qdx_ty(&head.trait_args))
+}
+
+fn lower_impl(self: &Lowering, item: &Item@qdx_ast, i: &ImplDef@qdx_ast) -> ImplDecl@qdx_ty {
+  let head = self.lower_impl_head(item, i);
+  let funcs = i.items.map(|f| {
+    let written = self.text(&f.ident);
+    ImplFunc@qdx_ty(written: written.clone(), name: self.impl_fn_name(&head, written), is_default: false, on_demand: false)
+  });
+  ImplDecl@qdx_ty(at: item.span, trait: head.trait.identity, trait_args: head.trait_args, type_params: head.given.values, constraints: head.constraints,
+    for_type: head.for_type, funcs: funcs)
+}
+
+fn lower_impl_fn(self: &Lowering, item: &Item@qdx_ast, i: &ImplDef@qdx_ast, f: &Fn@qdx_ast) -> Func@qdx_hir {
+  let head = self.lower_impl_head(item, i);
+  let in_type = head.for_type.clone().params_in_order();
+  let impl_params = if in_type.len() == head.given.values.len() { in_type } else { head.given.values.clone() };
+  let mut made = head.inner.lower_fn(f);
+  made.name = self.impl_fn_name(&head, self.text(&f.ident));
+  made.type_params = impl_params ++ made.type_params;
+  made.constraints = head.constraints ++ made.constraints;
+  made.impl_of = Some(value: head.trait.identity);
+  made
+}
+
+fn lower_trait_params(self: &Lowering, at: &Span@qdx_span, params: &[GenericParam@qdx_ast]) -> Vec[TraitParam@qdx_ty] {
+  let mut made: Vec[TraitParam@qdx_ty] = empty_vec();
   for p in params {
-    let earlier = self.with_params(&[self_param@compiler/source].to_vec()).with_params(&made.trait_param_names@compiler/source());
+    let earlier = self.with_params(&[self_param@qdx_ty].to_vec()).with_params(&made.trait_param_names@qdx_ty());
     let default = match &p.kind {
-      ParamType(given) | ParamTrait(given) => match &given { Some(arg) => Some(value: earlier.lower_arg(&arg)), None() => None() },
+      ParamType(given) | ParamTrait(given) => match &given { Some(arg) => Some(value: earlier.lower_arg(at, &arg)), None() => None() },
       ParamLifetime() => None()
     };
-    made = made.push(TraitParam@compiler/source(name: self.param_name(&p), output: p.is_output, default: default));
+    made = made.push(TraitParam@qdx_ty(name: self.param_name(&p), output: p.is_output, default: default));
   }
   made
 }
 
-fn as_whole(self: Param@compiler/source) -> Param@compiler/source {
-  if self.passing == ByRest@compiler/source() { let mut whole = self; whole.passing = ByValue@compiler/source(); whole } else { self }
-}
-
-fn default_func(self: &TraitFunc@compiler/source, trait: &TypeConstraint@compiler/source, params: &Vec[string], body: Block@compiler/source) -> Func@compiler/source {
-  Func@compiler/source(at: self.at, name: self.default_function(), type_params: [self_param@compiler/source].to_vec() ++ params.clone() ++ self.type_params.clone(),
-    explicit_count: 0, constraints: [trait.clone()].to_vec() ++ self.constraints.clone(), params: self.params.map(|p| p.clone().as_whole()), ret: self.ret.clone(),
-    lent: self.lent.clone(), ambients: self.ambients.clone(), body: body, test: None(), impl_of: None(), is_const: self.is_const)
-}
-
-fn add_trait(self: &Lowering, item: &Item@qdx_ast, t: &TraitDef@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
-  let params = self.lower_trait_params(&t.generics.params);
-  let names = params.trait_param_names@compiler/source();
-  let inside = self.with_params(&names);
-  let written = self.text(&t.ident);
-  let own = TypeConstraint@compiler/source(param: self_param@compiler/source, trait: pack_site@compiler/source(&item.span, &written),
-    args: names.map(|n| TParam@compiler/source(name: n.clone())));
-  let mut funcs: Vec[TraitFunc@compiler/source] = empty_vec();
-  let mut defaults: Vec[Func@compiler/source] = empty_vec();
-  let asked = inside.lower_bounds(&t.bounds);
-  for f in &t.items {
-    let sig = inside.with_params(&[self_param@compiler/source].to_vec()).lower_signature(&f);
-    let name = self.identity(&self.text(&f.ident), item.is_public);
-    let made = TraitFunc@compiler/source(at: f.span, name: name.clone(), type_params: sig.given.values, explicit_count: sig.given.explicit_count,
-      constraints: sig.given.constraints, params: sig.lending.params, ret: sig.lending.ret, lent: sig.lending.lent, ambients: sig.using,
-      has_default: f.body != None(), is_const: f.sig.is_const);
-    match &f.body {
-      None() => (),
-      Some(block) => {
-        defaults = defaults.push(made.default_func(&own, &names, sig.inside.lower_block(&block)))
-          ++ self.lower_tests(&f.tests, &Subject(name: name, owner: Some(value: item.span)));
-      }
-    };
-    funcs = funcs.push(made);
-  }
-  let name = self.identity(&written, item.is_public);
-  done.mark_trait_funcs(&funcs, item.is_public).with_trait(TraitDecl@compiler/source(at: item.span, name: name.clone(), params: params, asked: asked, funcs: funcs,
-    members: empty_vec())).mark_public(name, item.is_public).with_funcs(defaults)
-}
-
-fn add_const(self: &Lowering, item: &Item@qdx_ast, c: &ConstItem@qdx_ast, is_static: bool, done: Program@compiler/source) -> Program@compiler/source {
-  let name = self.identity(&self.text(&c.ident), item.is_public);
-  done.with_const(ConstDecl@compiler/source(at: item.span, name: name.clone(), type: Some(value: self.lower_type(&c.type)), value: self.lower_expr(&c.value),
-    is_static: is_static, is_kept: is_static and not item.attrs.is_empty())).mark_public(name, item.is_public)
-}
-
-fn add_extern(self: &Lowering, block: &ExternBlock@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
-  block.items.fold(done, |all, item| {
-    let f = &item.declared;
-    let at = f.span;
-    let written = self.text(&f.ident);
-    let sig = self.lower_signature(&f);
-    let params = sig.lending.params;
-    let ret = sig.lending.ret;
-    let callee = match &block.source {
-      ExternPrimitives() => written.primitive_identity@compiler/source(),
-      ExternLibrary(library) => {
-        check_library_types(self.files, &at, &written, &library, &params, &ret);
-        written.library_identity@compiler/source(&library)
-      }
-    };
-    let call = expr_at(&at, ECall@compiler/source(name: callee, type_args: empty_vec(), args: params.map(|p| named(&at, p.name.clone())), dotted: false,
-      lookup: ByAddress@compiler/source()));
-    let name = self.identity(&written, item.is_public);
-    let types = params.param_types@compiler/source();
-    let made = Func@compiler/source(at: at, name: name.clone(), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(), params: params, ret: ret.clone(),
-      lent: empty_vec(), ambients: sig.using, body: call.as_result(), test: None(), impl_of: None(), is_const: false);
-    let with_func = all.with_extern(made).mark_public(name, item.is_public);
-    match &block.source {
-      ExternPrimitives() => with_func,
-      ExternLibrary(library) => with_func.with_library_func(LibraryFunc@compiler/source(at: at, library: library.clone(), name: written, params: types, ret: ret))
-    }
+fn trait_param_table(self: &Lowering, modules: &[ParsedModule@compiler/resolve/modules]) -> Map[string, Vec[TraitParam@qdx_ty]] {
+  modules.fold(empty_map(), |table, m| {
+    let inside = self.in_module(&m.module);
+    m.items.fold(table, |all, item| match &item.kind {
+      ItemTrait(t) => all.with_entry(inside.identity(&self.text(&t.ident)), inside.lower_trait_params(&item.span, &t.generics.params)),
+      ItemClosedTrait(ident, _) => all.with_entry(inside.identity(&self.text(&ident)), empty_vec()),
+      ItemFn(_) | ItemImpl(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemTargetOs(_) => all
+    })
   })
 }
 
-fn add_item(self: &Lowering, item: &Item@qdx_ast, done: Program@compiler/source) -> Program@compiler/source {
-  match &item.kind {
-    ItemFn(f) => self.add_fn(item, &f, done),
-    ItemRecord(r) => self.add_record(item, &r, done),
-    ItemUnion(u) => self.add_union(item, &u, done),
-    ItemTrait(t) => self.add_trait(item, &t, done),
-    ItemImpl(i) => self.add_impl(item, &i, done),
-    ItemConst(c) => self.add_const(item, &c, false, done),
-    ItemStatic(c) => self.add_const(item, &c, true, done),
-    ItemExtern(block) => self.add_extern(&block, done),
-    ItemClosedTrait(ident, members) => {
-      let name = self.identity(&self.text(&ident), item.is_public);
-      done.with_trait(TraitDecl@compiler/source(at: item.span, name: name.clone(), params: empty_vec(), asked: empty_vec(), funcs: empty_vec(),
-        members: members.map(|t| self.lower_type(&t)))).mark_public(name, item.is_public)
-    },
-    ItemAmbient(ident, is_mut, type) => {
-      let name = self.identity(&self.text(&ident), item.is_public);
-      done.with_ambient(AmbientDecl@compiler/source(at: item.span, name: name.clone(), type: self.lower_type(&type), is_mut: is_mut)).mark_public(name, item.is_public)
-    },
-    ItemTargetOs(branches) => branches.fold(done, |all, b| {
-      let os = &self.files.names.text_of(b.os.name);
-      if os == self.os { self.add_items(&b.items, all) }
-      else { all.with_elsewhere(&self.add_items(&b.items, empty_program()).list_declarations(), &os) }
+fn as_whole(self: Param@qdx_ty) -> Param@qdx_ty {
+  if self.passing == ByRest@qdx_ty() { let mut whole = self; whole.passing = ByValue@qdx_ty(); whole } else { self }
+}
+
+fn lower_trait_fn(self: &Lowering, f: &Fn@qdx_ast) -> TraitFunc@qdx_ty {
+  let sig = self.lower_signature(f);
+  TraitFunc@qdx_ty(at: f.span, name: self.identity(&self.text(&f.ident)), type_params: sig.given.values, explicit_count: sig.given.explicit_count,
+    constraints: sig.given.constraints, params: sig.lending.params, ret: sig.lending.ret, lent: sig.lending.lent, ambients: sig.using,
+    has_default: f.body != None(), is_const: f.sig.is_const)
+}
+
+fn in_trait(self: &Lowering, t: &TraitDef@qdx_ast) -> Lowering {
+  self.with_params(&[self_param@qdx_ty].to_vec()).with_params(&t.generics.params.map(|p| self.param_name(&p)))
+}
+
+fn lower_default(self: &Lowering, t: &TraitDef@qdx_ast, f: &Fn@qdx_ast) -> Func@qdx_hir {
+  let inside = self.in_trait(t);
+  let names = t.generics.params.map(|p| self.param_name(&p));
+  let declared = inside.lower_trait_fn(f);
+  let body = match &f.body { Some(block) => inside.lower_signature(f).lower_body(self.files, &block), None() => panic("a default has a body") };
+  let own = TypeConstraint@qdx_ty(param: self_param@qdx_ty, trait: self.identity(&self.text(&t.ident)), args: names.map(|n| TParam@qdx_ty(name: n.clone())));
+  Func@qdx_hir(at: declared.at, name: declared.default_function(), type_params: [self_param@qdx_ty].to_vec() ++ names ++ declared.type_params.clone(),
+    explicit_count: 0, constraints: [own].to_vec() ++ declared.constraints, params: declared.params.map(|p| p.clone().as_whole()), ret: declared.ret,
+    lent: declared.lent, ambients: declared.ambients, body: body, test: None(), impl_of: None(), is_const: declared.is_const)
+}
+
+fn lower_trait_item(self: &Lowering, item: &Item@qdx_ast, t: &TraitDef@qdx_ast) -> TraitDecl@qdx_ty {
+  let inside = self.in_trait(t);
+  TraitDecl@qdx_ty(at: item.span, name: self.identity(&self.text(&t.ident)), params: self.lower_trait_params(&item.span, &t.generics.params),
+    asked: self.with_params(&t.generics.params.map(|p| self.param_name(&p))).lower_bounds(&item.span, &t.bounds, &self_param@qdx_ty),
+    funcs: t.items.map(|f| inside.lower_trait_fn(&f)), members: empty_vec())
+}
+
+fn lower_const(self: &Lowering, item: &Item@qdx_ast, c: &ConstItem@qdx_ast, is_static: bool) -> ConstDecl@qdx_hir {
+  ConstDecl@qdx_hir(at: item.span, name: self.identity(&self.text(&c.ident)), type: Some(value: self.lower_type(&item.span, &c.type)), value: self.lower_expr(&[], &c.value),
+    is_static: is_static, is_kept: is_static and not item.attrs.is_empty())
+}
+
+fn lower_extern_fn(self: &Lowering, block: &ExternBlock@qdx_ast, f: &Fn@qdx_ast) -> Func@qdx_hir {
+  let at = f.span;
+  let written = self.text(&f.ident);
+  let sig = self.lower_signature(f);
+  let params = sig.lending.params;
+  let ret = sig.lending.ret;
+  let callee = match &block.source {
+    ExternPrimitives() => written.primitive_identity@qdx_ty(),
+    ExternLibrary(library) => {
+      check_library_types(self.files, &at, &written, &library, &params, &ret);
+      written.library_identity@qdx_ty(&library)
+    }
+  };
+  let call = expr_at(&at, ECall@qdx_hir(name: self.names.resolve_name(&self.module, &at, callee), type_args: empty_vec(),
+    args: params.map(|p| named(&at, p.name.clone())), dotted: false, lookup: ByAddress@qdx_hir()));
+  Func@qdx_hir(at: at, name: self.identity(&written), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(), params: params, ret: ret,
+    lent: empty_vec(), ambients: sig.using, body: call.as_result(), test: None(), impl_of: None(), is_const: false)
+}
+
+fn library_funcs_of(self: &Lowering, block: &ExternBlock@qdx_ast) -> Vec[LibraryFunc@qdx_ty] {
+  match &block.source {
+    ExternPrimitives() => empty_vec(),
+    ExternLibrary(library) => block.items.map(|item| {
+      let sig = self.lower_signature(&item.declared);
+      LibraryFunc@qdx_ty(at: item.declared.span, library: library.clone(), name: self.text(&item.declared.ident),
+        params: sig.lending.params.param_types@qdx_ty(), ret: sig.lending.ret)
     })
   }
 }
 
-fn add_items(self: &Lowering, items: &[Item@qdx_ast], done: Program@compiler/source) -> Program@compiler/source { items.fold(done, |all, item| self.add_item(&item, all)) }
+fn subject_of(self: &Lowering, item: &Item@qdx_ast, f: &Fn@qdx_ast) -> Subject {
+  match &item.kind {
+    ItemFn(_) => Subject(name: self.tested_name(f), owner: None()),
+    ItemTrait(_) => Subject(name: self.identity(&self.text(&f.ident)), owner: Some(value: item.span)),
+    ItemImpl(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..) | ItemTargetOs(_) =>
+      Subject(name: self.text(&f.ident), owner: Some(value: item.span))
+  }
+}
+
+fn lower_role(self: &Lowering, item: &Item@qdx_ast, role: &FnRole@compiler/resolve/modules) -> Func@qdx_hir {
+  match role {
+    TestBody(index, test) => {
+      let f = &item.fn_at@compiler/resolve/modules(index);
+      self.lower_test(&f.tests.at(test), &self.subject_of(item, &f))
+    },
+    OwnBody(index) => {
+      let f = &item.fn_at@compiler/resolve/modules(index);
+      match &item.kind {
+        ItemImpl(i) => self.lower_impl_fn(item, &i, &f),
+        ItemTrait(t) => self.lower_default(&t, &f),
+        ItemExtern(block) => self.lower_extern_fn(&block, &f),
+        ItemFn(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..) | ItemTargetOs(_) => self.lower_fn(&f)
+      }
+    }
+  }
+}
+
+fn is_public_body(item: &Item@qdx_ast, role: &FnRole@compiler/resolve/modules) -> bool {
+  match role {
+    TestBody(..) => false,
+    OwnBody(index) => match &item.kind {
+      ItemFn(_) => item.is_public,
+      ItemExtern(block) => block.items.at(index).is_public,
+      ItemImpl(_) | ItemTrait(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..) | ItemTargetOs(_) => false
+    }
+  }
+}
+
+fn lower_impl_id(self: &Lowering, item: &Item@qdx_ast, id: &ImplId@compiler/resolve/modules) -> ImplDecl@qdx_ty {
+  match id {
+    DerivedImpl(_, attr, derived) => self.derived_impl(item, &item.attrs.at(attr).derived@compiler/resolve/modules().at(derived)),
+    WrittenImpl(_) => match &item.kind {
+      ItemImpl(i) => self.lower_impl(item, &i),
+      ItemFn(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..)
+        | ItemTargetOs(_) => panic("only an impl is one")
+    }
+  }
+}
+
+fn is_static(self: &Item@qdx_ast) -> bool {
+  match self.kind {
+    ItemStatic(_) => true,
+    ItemConst(_) | ItemFn(_) | ItemImpl(_) | ItemTrait(_) | ItemExtern(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..)
+      | ItemTargetOs(_) => false
+  }
+}
+
+const note_steps: i64 = 3
+
+fn lower_program(self: &Lowering, all: &LoadedModules@compiler/resolve) -> Program@qdx_hir {
+  let mut records: Vec[RecordDecl@qdx_ty] = empty_vec();
+  let mut unions: Vec[UnionDecl@qdx_ty] = empty_vec();
+  let mut traits: Vec[TraitDecl@qdx_ty] = empty_vec();
+  let mut ambients: Vec[AmbientDecl@qdx_ty] = empty_vec();
+  let mut main_notes: Vec[NoteDecl@qdx_ty] = empty_vec();
+  let mut externs: Vec[string] = empty_vec();
+  let mut library_funcs: Vec[LibraryFunc@qdx_ty] = empty_vec();
+  let mut public: Vec[string] = empty_vec();
+  for m in &all.modules {
+    let inside = self.in_module(&m.module);
+    for item in &m.items {
+      match &item.kind {
+        ItemRecord(r) => {
+          let made = inside.lower_record(&item, &r);
+          if item.is_public { public = public.push(made.name.clone()); };
+          records = records.push(made);
+        },
+        ItemUnion(u) => {
+          let made = inside.lower_union(&item, &u);
+          if item.is_public { public = public.push(made.name.clone()); };
+          unions = unions.push(made);
+        },
+        ItemTrait(t) => {
+          let made = inside.lower_trait_item(&item, &t);
+          if item.is_public {
+            public = public.push(made.name.clone());
+            for f in &made.funcs { public = public.push(f.name.clone()); }
+          };
+          traits = traits.push(made);
+        },
+        ItemClosedTrait(ident, members) => {
+          let name = inside.identity(&inside.text(&ident));
+          if item.is_public { public = public.push(name.clone()); };
+          traits = traits.push(TraitDecl@qdx_ty(at: item.span, name: name, params: empty_vec(), asked: empty_vec(), funcs: empty_vec(),
+            members: members.map(|t| inside.lower_type(&item.span, &t))));
+        },
+        ItemAmbient(ident, is_mut, type) => {
+          let name = inside.identity(&inside.text(&ident));
+          if item.is_public { public = public.push(name.clone()); };
+          ambients = ambients.push(AmbientDecl@qdx_ty(at: item.span, name: name, type: inside.lower_type(&item.span, &type), is_mut: is_mut));
+        },
+        ItemExtern(block) => {
+          for f in &block.items { externs = externs.push(inside.identity(&inside.text(&f.declared.ident))); }
+          for f in inside.library_funcs_of(&block).into_iter() { library_funcs = library_funcs.push(f); }
+        },
+        ItemFn(_) => { for n in inside.lower_notes(&item.attrs).into_iter() { main_notes = main_notes.push(n); } },
+        ItemImpl(_) | ItemStatic(_) | ItemConst(_) | ItemTargetOs(_) => ()
+      };
+    }
+  }
+  let mut funcs: Vec[Func@qdx_hir] = vec_with_capacity(all.fns.len());
+  for id in &all.fns {
+    let item = &all.modules.item_at@compiler/resolve/modules(&id.at);
+    let made = self.in_module(&all.modules.at(id.at.module).module).lower_role(&item, &id.role);
+    if is_public_body(&item, &id.role) { public = public.push(made.name.clone()); };
+    funcs = funcs.push(made);
+  }
+  let mut consts: Vec[ConstDecl@qdx_hir] = empty_vec();
+  for id in &all.consts {
+    let item = &all.modules.item_at@compiler/resolve/modules(&id);
+    let made = self.in_module(&all.modules.at(id.module).module).lower_const(&item, &item.named_value@compiler/resolve/modules().unwrap(), item.is_static());
+    if item.is_public { public = public.push(made.name.clone()); };
+    consts = consts.push(made);
+  }
+  for step in 0..note_steps {
+    for m in &all.modules {
+      let inside = self.in_module(&m.module);
+      for item in &m.items { for c in inside.constants_of_notes(&item, step).into_iter() { consts = consts.push(c); } }
+    }
+  }
+  let impls = all.impls.map(|id| self.in_module(&all.modules.at(id.item_of().module).module).lower_impl_id(&all.modules.item_at@compiler/resolve/modules(&id.item_of()), &id));
+  let labels = funcs.map(|f| f.name.clone());
+  let view: fn(Hiding@qdx_ty, Ty@qdx_ty) -> Hiding@qdx_ty = |hidden, own| if hidden.view == None() { hidden } else { self.names.resolve_view(&labels, hidden, own) };
+  Program@qdx_hir(files: no_files@qdx_span(), records: records.into_iter().map(|r| {
+      let mut viewed = r;
+      viewed.hidden = view(viewed.hidden, TRecord@qdx_ty(name: viewed.name.clone(), args: empty_vec()));
+      viewed
+    }).collect(), unions: unions.into_iter().map(|u| {
+      let mut viewed = u;
+      viewed.hidden = view(viewed.hidden, TUnion@qdx_ty(name: viewed.name.clone(), args: empty_vec()));
+      viewed
+    }).collect(), funcs: funcs, consts: consts, ambients: ambients, traits: traits, impls: impls, public: public_table(public), main_notes: main_notes,
+    elsewhere: self.names.elsewhere.clone(), externs: externs, library_funcs: library_funcs)
+}
+
+fn public_table(names: Vec[string]) -> Map[string, bool] {
+  let mut public: Map[string, bool] = empty_map();
+  for name in names.into_iter() { public = public.with_entry(name, true); }
+  public
+}

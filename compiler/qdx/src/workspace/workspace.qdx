@@ -21,22 +21,15 @@ pub fn bundle_root_beside_compiler() -> string using (io) {
   let path = compiler_path();
   let exe_dir = path.directory_part@std/os();
   let parent = path.slice(0, path.after_last_slash@std/os(path.len()) - 1).directory_part@std/os();
-  if is_directory@std/os(&(exe_dir ++ library_module@compiler/source)) { exe_dir }
-  else if is_directory@std/os(&(parent ++ library_module@compiler/source)) { parent }
-  else if is_directory@std/os(&library_module@compiler/source) { "" }
+  if is_directory@std/os(&(exe_dir ++ library_module@qdx_ty)) { exe_dir }
+  else if is_directory@std/os(&(parent ++ library_module@qdx_ty)) { parent }
+  else if is_directory@std/os(&library_module@qdx_ty) { "" }
   else { parent }
 }
 
 fn root_of(self: &string) -> string { self.slice(0, self.index_of("/", 0).unwrap_or(self.len())) }
 
 fn source_names(self: &Vec[string]) -> Vec[string] { self.filter(|name| name.ends_with(&source_ending)) }
-
-record ModuleLoaded {
-  table: SourceMap@qdx_span,
-  files: Vec[Vec[Token@qdx_ast]],
-  dirs: Vec[string],
-  file_paths: Vec[string]
-}
 
 pub fn written_file(path: &string, content: &bytes, mode: i64) -> i64 using (io) {
   match write_file@std/os(&path, &content, mode) {
@@ -66,22 +59,22 @@ pub fn source_text(path: &string) -> string using (io) {
   }
 }
 
-fn module_files(table: SourceMap@qdx_span, module: &string, read_from: &string, names: &Vec[string]) -> ModuleLoaded {
-  let paths = names.map(|name| read_from ++ "/" ++ name);
+fn module_tokens(table: &mut SourceMap@qdx_span, module: &string, read_from: &string, names: &Vec[string]) -> Vec[Vec[Token@qdx_ast]] {
+  let mut symbols = table.names.clone();
+  table.names = no_symbols@qdx_span();
   let mut files: Vec[Vec[Token@qdx_ast]] = empty_vec();
-  let mut known = table;
-  for i in 0..names.len() {
-    let text = source_text(&paths.at(i));
-    let start = known.add_file(module.shown_directory() ++ "/" ++ names.at(i), module.clone(), text.clone());
-    files = files.push(tokenize@compiler/parse/lexer(&mut known, start, &text));
+  for name in names {
+    let text = source_text(&(read_from ++ "/" ++ name));
+    let start = table.add_file(module.shown_directory() ++ "/" ++ name, module.clone(), text.clone());
+    files = files.push(tokenize@compiler/parse/lexer(&table, &mut symbols, start, &text));
   }
-  ModuleLoaded(table: known, files: files, dirs: empty_vec(), file_paths: paths)
+  table.names = symbols;
+  files
 }
 
-fn module_tokens(table: SourceMap@qdx_span, module: &string, read_from: string) -> ModuleLoaded {
-  let loaded = module_files(table, module, &read_from, &file_names@std/os(&read_from).unwrap().source_names());
-  { let mut updated = loaded; updated.dirs = [read_from].to_vec(); updated }
-}
+fn names_in(directory: &string) -> Vec[string] using (io) { file_names@std/os(&directory).unwrap().source_names() }
+
+fn paths_in(directory: &string, names: &Vec[string]) -> Vec[string] { names.map(|name| directory ++ "/" ++ name) }
 
 record AddressUse { path: string, at: Span@qdx_span }
 
@@ -107,16 +100,20 @@ fn program_source_of(path: string) -> ProgramSource {
   if path.ends_with(&source_ending) {
     let text = source_text(&path);
     let mut table = no_files@qdx_span();
-    let start = table.add_file(path.clone(), path.module_of@compiler/source(), text.clone());
-    let tokens = tokenize@compiler/parse/lexer(&mut table, start, &text);
-    ProgramSource(table: table, module: path.module_of@compiler/source(),
+    let start = table.add_file(path.clone(), path.module_of@qdx_ty(), text.clone());
+    let mut symbols = fixed_symbols@qdx_span();
+    let tokens = tokenize@compiler/parse/lexer(&table, &mut symbols, start, &text);
+    table.names = symbols;
+    ProgramSource(table: table, module: path.module_of@qdx_ty(),
       files: [tokens].to_vec(),
       dirs: empty_vec(),
       file_paths: [path].to_vec())
   } else if is_directory@std/os(&path) {
     let place = roots.packages.place_in(&path).unwrap_or(ProgramPlace(module: path.clone(), directory: path));
-    let loaded = module_tokens(no_files@qdx_span(), &place.module, place.directory);
-    ProgramSource(table: loaded.table, module: place.module, files: loaded.files, dirs: loaded.dirs, file_paths: loaded.file_paths)
+    let names = names_in(&place.directory);
+    let mut table = no_files@qdx_span();
+    let files = module_tokens(&mut table, &place.module, &place.directory, &names);
+    ProgramSource(table: table, module: place.module, files: files, dirs: [place.directory.clone()].to_vec(), file_paths: paths_in(&place.directory, &names))
   } else {
     fail_program@compiler/report("'" ++ path ++ "' is neither a directory nor a "
       ++ source_ending ++ " file")
@@ -124,46 +121,36 @@ fn program_source_of(path: string) -> ProgramSource {
 }
 
 fn ensure_library_beside() -> i64 {
-  if not is_directory@std/os(&library_module@compiler/source.directory_of()) {
-    fail_program@compiler/report("cannot find the '" ++ library_module@compiler/source ++ "' directory beside the compiler")
+  if not is_directory@std/os(&library_module@qdx_ty.directory_of()) {
+    fail_program@compiler/report("cannot find the '" ++ library_module@qdx_ty ++ "' directory beside the compiler")
   };
   0
 }
 
-pub record LoadedModule {
-  files: SourceMap@qdx_span,
-  module: string,
-  program: Program@compiler/source,
-  dirs: Vec[string],
-  file_paths: Vec[string]
+pub record LoadedModule { module: string, parsed: ParsedModule@compiler/resolve/modules, dirs: Vec[string], file_paths: Vec[string] }
+
+pub record LoadedRoot { files: SourceMap@qdx_span, root: LoadedModule }
+
+fn parse_module(self: &[Vec[Token@qdx_ast]], files: &SourceMap@qdx_span, module: &string, program_module: &string, os: &string) -> ParsedModule@compiler/resolve/modules {
+  let reads_tests = module.is_compiled_here@qdx_ty(program_module);
+  let mut items: Vec[Item@qdx_ast] = empty_vec();
+  for tokens in self { items = items ++ parse_file@compiler/parse(files, &tokens, reads_tests).items; }
+  items.for_os@compiler/resolve/modules(module.clone(), &files.names, os)
 }
 
-pub fn load_root_module(path: string, os: string) -> LoadedModule using (roots, io) {
+pub fn load_root_module(path: string, os: string) -> LoadedRoot using (roots, io) {
   let source = program_source_of(path);
   ensure_library_beside();
-  let program_module = source.module.clone();
-  let program = source.files.lower_module@compiler/ast_lowering(&source.table, &program_module, &os);
-  LoadedModule(
-    files: source.table,
-    module: source.module,
-    program: program,
-    dirs: source.dirs,
-    file_paths: source.file_paths)
+  let parsed = source.files.parse_module(&source.table, &source.module, &source.module, &os);
+  LoadedRoot(files: source.table, root: LoadedModule(module: source.module, parsed: parsed, dirs: source.dirs, file_paths: source.file_paths))
 }
 
-pub fn load_module(files: SourceMap@qdx_span, at: Span@qdx_span, module: string, program_module: string, os: string)
-  -> LoadedModule using (roots, io) {
-  region {
-    let directory = AddressUse(path: module.clone(), at: at).check_directory(&files);
-    let one = module_tokens(files, &module, directory);
-    let program = one.files.lower_module@compiler/ast_lowering(&one.table, &program_module, &os);
-    LoadedModule(
-      files: one.table,
-      module: module,
-      program: program,
-      dirs: one.dirs,
-      file_paths: one.file_paths)
-  }
+pub fn load_module(files: &mut SourceMap@qdx_span, at: Span@qdx_span, module: string, program_module: &string, os: &string) -> LoadedModule using (roots, io) {
+  let directory = AddressUse(path: module.clone(), at: at).check_directory(&files);
+  let names = names_in(&directory);
+  let tokens = module_tokens(&mut files, &module, &directory, &names);
+  let parsed = region { tokens.parse_module(&files, &module, program_module, os) };
+  LoadedModule(module: module, parsed: parsed, dirs: [directory.clone()].to_vec(), file_paths: paths_in(&directory, &names))
 }
 
 pub record LoadedProgram {

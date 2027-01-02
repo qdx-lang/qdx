@@ -1,0 +1,176 @@
+fn identity_of(self: &ParsedModule@compiler/resolve/modules, program_module: &string, name: string) -> string { self.module.identity_in@qdx_ty(program_module, name) }
+
+fn with_type(self: Map[string, TypeEntry], identity: string, kind: TypeKind, public: bool, module: &string) -> Map[string, TypeEntry] {
+  self.with_first_entry(identity, TypeEntry(kind: kind, public: public, module: module.clone()))
+}
+
+fn type_kind(self: &Item@qdx_ast) -> Option[TypeKind] {
+  match self.kind {
+    ItemRecord(_) => Some(value: KRecord()),
+    ItemUnion(_) => Some(value: KUnion()),
+    ItemTrait(_) | ItemClosedTrait(..) => Some(value: KTrait()),
+    ItemFn(_) | ItemImpl(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemTargetOs(_) => None()
+  }
+}
+
+fn types_of_kind(self: &[ParsedModule@compiler/resolve/modules], names: &Interner@qdx_span, program_module: &string, kind: TypeKind,
+  known: Map[string, TypeEntry]) -> Map[string, TypeEntry] {
+  self.fold(known, |all, m| m.items.fold(all, |some, item|
+    if item.type_kind() != Some(value: kind) { some }
+    else { some.with_type(m.identity_of(program_module, names.text_of(item.declared_ident@compiler/resolve/modules().unwrap().name).clone()), kind, item.is_public, &m.module) }))
+}
+
+pub fn type_resolver['a](modules: &[ParsedModule@compiler/resolve/modules], files: &'a SourceMap@qdx_span, program_module: string) -> TypeResolver['a] {
+  let records = modules.types_of_kind(&files.names, &program_module, KRecord(), empty_map());
+  let unions = modules.types_of_kind(&files.names, &program_module, KUnion(), records);
+  TypeResolver(files: files, kinds: modules.types_of_kind(&files.names, &program_module, KTrait(), unions), program_module: program_module,
+    prelude: prelude_table@compiler/prelude(), trait_params: empty_map())
+}
+
+pub fn with_trait_params['a](self: TypeResolver['a], params: Map[string, Vec[TraitParam@qdx_ty]]) -> TypeResolver['a] {
+  let mut updated = self; updated.trait_params = params; updated
+}
+
+record Placed { identity: string, place: Place, is_family: bool }
+
+fn placed(self: &ParsedModule@compiler/resolve/modules, program_module: &string, name: &string, public: bool, function: bool) -> Placed {
+  Placed(identity: self.identity_of(program_module, name.clone()), place: Place(module: self.module.clone(), public: public, function: function), is_family: false)
+}
+
+fn is_labelled_by_self(self: &Fn@qdx_ast) -> bool {
+  if not self.takes_self@compiler/resolve/modules() { false }
+  else {
+    let is_param: fn(&Ty@qdx_ast) -> bool = |t| match &t.kind {
+      TyPath(path) => path.address == None() and self.generics.params.any(|p| p.ident.name == path.ident.name),
+      TyRef(..) | TySlice(_) | TyFn(..) | TyTup(_) | TyParen(_) | TyImplicitSelf() => false
+    };
+    match &self.sig.params.at(0).type.kind {
+      TyRef(_, item) => not is_param(&item),
+      TyPath(_) | TySlice(_) | TyFn(..) | TyTup(_) | TyParen(_) | TyImplicitSelf() => not is_param(&self.sig.params.at(0).type)
+    }
+  }
+}
+
+fn index_of_template(self: &Fn@qdx_ast, from: i64) -> Option[i64] {
+  if from == self.sig.params.len() { None() }
+  else if self.sig.params.at(from).kind == KindTemplate@qdx_ast() { Some(value: from) }
+  else { self.index_of_template(from + 1) }
+}
+
+fn fn_place(self: &ParsedModule@compiler/resolve/modules, program_module: &string, item: &Item@qdx_ast, id: &FnId@compiler/resolve/modules, names: &Interner@qdx_span) -> Option[Placed] {
+  match id.role {
+    TestBody(index, test) => Some(value: self.placed(program_module, &names.text_of(item.fn_at@compiler/resolve/modules(index).tests.at(test).ident.name), false, true)),
+    OwnBody(index) => match &item.kind {
+      ItemFn(f) => {
+        let mut made = self.placed(program_module, &names.text_of(f.ident.name), item.is_public, true);
+        made.is_family = f.is_labelled_by_self();
+        Some(value: made)
+      },
+      ItemExtern(block) => Some(value: self.placed(program_module, &names.text_of(block.items.at(index).declared.ident.name), block.items.at(index).is_public, true)),
+      ItemImpl(_) | ItemTrait(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..)
+        | ItemTargetOs(_) => None()
+    }
+  }
+}
+
+fn item_places(self: &ParsedModule@compiler/resolve/modules, program_module: &string, item: &Item@qdx_ast, names: &Interner@qdx_span, step: i64) -> Vec[Placed] {
+  let one: fn(Symbol@qdx_span, bool, bool) -> Placed = |name, public, function| self.placed(program_module, &names.text_of(name), public, function);
+  match &item.kind {
+    ItemAmbient(ident, _, _) => if step == 0 { [one(ident.name, item.is_public, false)].to_vec() } else { empty_vec() },
+    ItemRecord(r) => if step == 1 { [one(r.ident.name, item.is_public, false)].to_vec() } else { empty_vec() },
+    ItemUnion(u) => if step != 2 { empty_vec() }
+      else { [one(u.ident.name, item.is_public, false)].to_vec() ++ u.cases.map(|c| one(c.ident.name, item.is_public and not u.is_opaque, false)) },
+    ItemTrait(t) => if step != 3 { empty_vec() }
+      else { [one(t.ident.name, item.is_public, false)].to_vec() ++ t.items.map(|f| one(f.ident.name, item.is_public, true)) },
+    ItemClosedTrait(ident, _) => if step == 3 { [one(ident.name, item.is_public, false)].to_vec() } else { empty_vec() },
+    ItemFn(_) | ItemImpl(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemTargetOs(_) => empty_vec()
+  }
+}
+
+const item_steps: i64 = 4
+
+fn all_places(all: &LoadedModules, names: &Interner@qdx_span) -> Vec[Placed] {
+  let program_module = &all.program_module;
+  let mut found: Vec[Placed] = empty_vec();
+  for id in &all.fns {
+    match all.modules.at(id.at.module).fn_place(&program_module, &all.modules.item_at@compiler/resolve/modules(&id.at), &id, names) {
+      Some(one) => { found = found.push(one); },
+      None() => ()
+    };
+  }
+  for id in &all.consts {
+    let item = &all.modules.item_at@compiler/resolve/modules(&id);
+    found = found.push(all.modules.at(id.module).placed(&program_module, &names.text_of(item.declared_ident@compiler/resolve/modules().unwrap().name), item.is_public, false));
+  }
+  for step in 0..item_steps {
+    for m in &all.modules { for item in &m.items { for one in m.item_places(&program_module, &item, names, step).into_iter() { found = found.push(one); } } }
+  }
+  found
+}
+
+fn place_table(found: Vec[Placed]) -> Map[string, Place] {
+  let mut places: Map[string, Place] = empty_map();
+  for one in found.into_iter() {
+    let mut place = one.place;
+    if one.is_family {
+      let was_public = match places.value_of(&one.identity) { None() => false, Some(earlier) => earlier.public };
+      place.public = place.public or was_public;
+    };
+    places = places.with_entry(one.identity, place);
+  }
+  places
+}
+
+fn template_table(all: &LoadedModules, names: &Interner@qdx_span) -> Map[string, i64] {
+  let mut templates: Map[string, i64] = empty_map();
+  for id in &all.fns {
+    let item = &all.modules.item_at@compiler/resolve/modules(&id.at);
+    if id.role == OwnBody@compiler/resolve/modules(index: 0) {
+      match &item.kind {
+        ItemFn(f) => match f.index_of_template(0) {
+          Some(at) => { templates = templates.with_entry(all.modules.at(id.at.module).identity_of(&all.program_module, names.text_of(f.ident.name).clone()), at); },
+          None() => ()
+        },
+        ItemImpl(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..)
+          | ItemTargetOs(_) => ()
+      }
+    };
+  }
+  templates
+}
+
+fn case_name_table(all: &LoadedModules, names: &Interner@qdx_span) -> Map[string, bool] {
+  let mut found: Map[string, bool] = empty_map();
+  for m in &all.modules {
+    for item in &m.items { for name in item.case_names().into_iter() { found = found.with_entry(names.text_of(name).clone(), true); } }
+  }
+  found
+}
+
+fn case_names(self: &Item@qdx_ast) -> Vec[Symbol@qdx_span] {
+  match &self.kind {
+    ItemUnion(u) => u.cases.map(|c| c.ident.name),
+    ItemFn(_) | ItemImpl(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemClosedTrait(..)
+      | ItemTargetOs(_) => empty_vec()
+  }
+}
+
+fn elsewhere_table(all: &LoadedModules, names: &Interner@qdx_span) -> Map[string, Vec[string]] {
+  let mut known: Map[string, Vec[string]] = empty_map();
+  for m in &all.modules {
+    for e in &m.elsewhere {
+      let identity = m.identity_of(&all.program_module, names.text_of(e.name).clone());
+      let before = match known.value_of(&identity) { None() => empty_vec(), Some(oses) => oses.clone() };
+      known = known.with_entry(identity, before.push(e.os.clone()));
+    }
+  }
+  known
+}
+
+pub fn resolver_of['a](all: &LoadedModules, types: TypeResolver['a]) -> Resolver['a] {
+  let names = &types.files.names;
+  Resolver(places: place_table(all_places(all, &names)), builtins: builtin_signatures@compiler/check/builtins().builtin_names(empty_map())
+      .with_builtin_types(&["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f16", "bf16", "f32", "f64"].to_vec()),
+    program_module: all.program_module.clone(), case_names: case_name_table(all, &names), elsewhere: elsewhere_table(all, &names),
+    templates: template_table(all, &names), types: types)
+}

@@ -1,45 +1,59 @@
-record Lowering['a] { files: &'a SourceMap@qdx_span, params: Vec[string], module: string, program_module: &'a string, os: &'a string }
+record Lowering['a] { files: &'a SourceMap@qdx_span, names: &'a Resolver@compiler/resolve, params: Vec[string], module: string, program_module: &'a string }
 
 fn with_params['a](self: &Lowering['a], names: &Vec[string]) -> Lowering['a] {
-  Lowering(files: self.files, params: self.params.clone() ++ names.clone(), module: self.module.clone(), program_module: self.program_module, os: self.os)
+  Lowering(files: self.files, names: self.names, params: self.params.clone() ++ names.clone(), module: self.module.clone(), program_module: self.program_module)
+}
+
+fn in_module['a](self: &Lowering['a], module: &string) -> Lowering['a] {
+  Lowering(files: self.files, names: self.names, params: empty_vec(), module: module.clone(), program_module: self.program_module)
 }
 
 fn text(self: &Lowering, ident: &Ident@qdx_span) -> string { self.files.names.text_of(ident.name).clone() }
 
-fn identity(self: &Lowering, name: &string, public: bool) -> string {
-  self.module.find_identity@compiler/source(self.program_module, name.clone(), public)
+fn identity(self: &Lowering, name: &string) -> string { self.module.identity_in@qdx_ty(self.program_module, name.clone()) }
+
+pub record ResolvedProgram { source: LoadedProgram@compiler/workspace, named: Named }
+
+pub record Named { program: Program@qdx_hir, layers: Layers@compiler/resolve }
+
+pub fn load_and_resolve_at(program_path: string, root: string, os: string) -> ResolvedProgram using (roots@compiler/workspace, io) {
+  let all = region { load_modules@compiler/resolve(program_path, &root, os) };
+  ResolvedProgram(source: all.source, named: all.loaded.lower_modules())
 }
 
-pub fn lower_module(self: &[Vec[Token@qdx_ast]], files: &SourceMap@qdx_span, program_module: &string, os: &string) -> Program@compiler/source {
-  self.fold(empty_program(), |done, tokens| {
-    let module = files.module_at(&tokens.at(0).span);
-    let parsed = parse_file@compiler/parse(files, &tokens, module.is_compiled_here@compiler/source(program_module));
-    Lowering(files: files, params: empty_vec(), module: module, program_module: program_module, os: os).add_items(&parsed.items, done)
-  })
-}
-test lower_module_keeps_the_declarations_of_the_os_it_is_for {
-  let src = "target os { linux => { pub record R { x: i64 } fn f() -> i64 { 1 } }, windows => { fn g() -> i64 { 2 } } }";
-  let mut files = no_files@qdx_span();
-  let start = files.add_file("a.qdx", ".", src.clone());
-  let tokens = [tokenize@compiler/parse/lexer(&mut files, start, &src)].to_vec();
-  let linux = (&tokens).lower_module(&files, ".", &linux_os@qdx_target);
-  let windows = (&tokens).lower_module(&files, ".", &windows_os@qdx_target);
-  linux.funcs.map(|f| f.name.clone()) == ["f"].to_vec() and linux.records.len() == 1 and linux.public.contains("R")
-    and windows.funcs.map(|f| f.name.clone()) == ["g"].to_vec() and windows.records.len() == 0
-}
-
-pub fn lower_texts(paths: &[string], texts: &[string], program_module: string) -> Program@compiler/source {
-  let mut files = no_files@qdx_span();
-  let mut tokens: Vec[Vec[Token@qdx_ast]] = empty_vec();
-  for i in 0..paths.len() {
-    let start = files.add_file(paths.at(i).clone(), paths.at(i).module_of@compiler/source(), texts.at(i).clone());
-    tokens = tokens.push(tokenize@compiler/parse/lexer(&mut files, start, &texts.at(i)));
-  }
-  let mut program = tokens.lower_module(&files, &program_module, &linux_os@qdx_target);
+pub fn lower_modules(self: LoadedModules@compiler/resolve) -> Named {
+  let mut all = self;
+  let files = all.files;
+  all.files = no_files@qdx_span();
+  let untyped = resolver_of@compiler/resolve(&all, type_resolver@compiler/resolve(&all.modules, &files, all.program_module.clone()));
+  let defaults = Lowering(files: &files, names: &untyped, params: empty_vec(), module: "", program_module: &all.program_module).trait_param_table(&all.modules);
+  let types = type_resolver@compiler/resolve(&all.modules, &files, all.program_module.clone()).with_trait_params(defaults);
+  let names = resolver_of@compiler/resolve(&all, types);
+  let lowered = Lowering(files: &files, names: &names, params: empty_vec(), module: "", program_module: &all.program_module).lower_program(&all);
+  region {
+    names.check_public_funcs(&lowered, &lowered.funcs);
+    names.check_public_records(&lowered, &lowered.records);
+    names.check_public_unions(&lowered, &lowered.unions);
+    names.check_public_ambients(&lowered, &lowered.ambients);
+    names.check_public_consts(&lowered, &lowered.consts);
+    names.check_public_traits(&lowered, &lowered.traits)
+  };
+  let layers = region { names.check_no_cycles(&lowered) };
+  let mut program = lowered;
   program.files = files;
-  program
+  Named(program: program, layers: layers)
+}
+
+pub fn lower_texts(paths: &[string], texts: &[string], program_module: string) -> Named {
+  modules_of_texts@compiler/resolve(paths, texts, program_module).lower_modules()
 }
 test lower_texts_keeps_which_file_each_declaration_is_in {
-  let prog = lower_texts(&["app/a.qdx", "lib/b.qdx"].to_vec(), &["fn f() -> i64 { 1 }", "fn g() -> i64 { 2 }"].to_vec(), "app");
+  let prog = lower_texts(&["app/a.qdx", "lib/b.qdx"].to_vec(), &["fn f() -> i64 { 1 }", "fn g() -> i64 { 2 }"].to_vec(), "app").program;
   prog.funcs.map(|f| prog.files.module_at(&f.at)) == ["app", "lib"].to_vec()
+}
+test lower_texts_makes_a_constant_of_each_note_that_is_worked_out {
+  let made = lower_texts(&["a.qdx"].to_vec(), &["#[flag, help = \"text\", size = 1 + 2]\nrecord Box { x: i64 }\nfn main() -> i64 { 0 }\n"].to_vec(), ".").program;
+  let kinds = made.records.fold(empty_vec(), |seen, r| seen ++ r.notes.map(|n| n.kind.clone()));
+  kinds == [NkFlag@qdx_ty(), NkText@qdx_ty(value: "text"), NkConstant@qdx_ty(name: "#note size#a.qdx:1:24")].to_vec()
+    and made.consts.map(|c| c.name.clone()) == ["#note size#a.qdx:1:24"].to_vec()
 }

@@ -1,61 +1,6 @@
-pub record Constants { types: Map[string, Ty@compiler/source], statics: Map[string, string], funcs: Vec[Func@compiler/source] }
+pub record Constants { types: Map[string, Ty@qdx_ty], statics: Map[string, string], funcs: Vec[Func@qdx_hir] }
 
-fn literal_note(self: &NoteDecl@compiler/source, files: &SourceMap@qdx_span, value: &Expr@compiler/source) -> NoteKind@compiler/source {
-  match &value.kind {
-    EBytes(text) => NkText(value: check_text@compiler/report(files, &self.at, text.clone())),
-    EBool(holds) => NkBool(value: holds),
-    EInt(..) | EFloat(..) | EChar(..) | EVar(_) | EFnRef(..) | ENeg(_) | EComplement(_) | ENot(_) | EBinary(..) | EIf(..) | ECall(..)
-      | ECallExpr(..) | EClosure(..) | EMake(..) | EUpdate(..) | EField(..) | EMatch(..) | EBlock(_) | ERegion(_) | EList(..)
-      | ETuple(_) | ETupleIndex(..) | ETry(..) | EWith(..) | EAssign(..) | EMut(_) | ECode(_) | EPut(_) | EWhile(..) | EFor(..) | ELeave(_) =>
-      NkConstant(name: self.note_constant@compiler/check/context(files))
-  }
-}
-
-fn name_notes(self: NoteDecl@compiler/source, files: &SourceMap@qdx_span) -> NoteDecl@compiler/source {
-  let mut named = self;
-  let next_kind = match &named.kind {
-    NkExpr(value) => Some(value: named.literal_note(files, &value)),
-    NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => None()
-  };
-  match next_kind {
-    Some(kind) => { named.kind = kind; named },
-    None() => named
-  }
-}
-
-fn note_constants(self: &NoteDecl@compiler/source, files: &SourceMap@qdx_span, found: Vec[ConstDecl@compiler/source]) -> Vec[ConstDecl@compiler/source] {
-  match &self.kind {
-    NkExpr(value) => match self.literal_note(files, &value) {
-      NkConstant(name) => found.push(ConstDecl@compiler/source(at: self.at, name: name, type: None(), value: value.clone(), is_static: false, is_kept: false)),
-      NkFlag() | NkExpr(_) | NkText(_) | NkInt(_) | NkBool(_) => found
-    },
-    NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => found
-  }
-}
-
-pub fn notes_as_constants(self: Program@compiler/source) -> Program@compiler/source {
-  let from_main = self.main_notes.fold(empty_vec(), |found, n| n.note_constants(&self.files, found));
-  let from_records = self.records.fold_parts[NoteDecl@compiler/source](from_main, |found, n| n.note_constants(&self.files, found));
-  let extra = self.unions.fold_parts[NoteDecl@compiler/source](from_records, |found, n| n.note_constants(&self.files, found));
-  let mut named = self;
-  let files = named.files;
-  named.files = no_files@qdx_span();
-  named.records = named.records.map_parts[NoteDecl@compiler/source](|n| n.name_notes(&files));
-  named.unions = named.unions.map_parts[NoteDecl@compiler/source](|n| n.name_notes(&files));
-  named.main_notes = named.main_notes.map_parts[NoteDecl@compiler/source](|n| n.name_notes(&files));
-  named.consts = named.consts ++ extra;
-  named.files = files;
-  named
-}
-test notes_as_constants_makes_a_constant_of_each_note_that_is_worked_out {
-  let src = "#[flag, help = \"text\", size = 1 + 2]\nrecord Box { x: i64 }\nfn main() -> i64 { 0 }\n";
-  let parsed = lower_texts@compiler/ast_lowering(&["a.qdx"].to_vec(), &[src].to_vec(), ".").notes_as_constants();
-  let kinds = parsed.records.fold(empty_vec(), |seen, r| seen ++ r.notes.map(|n| n.kind.clone()));
-  let made: Vec[NoteKind@compiler/source] = [NkFlag@compiler/source(), NkText@compiler/source(value: "text"), NkConstant(name: "#note size#a.qdx:1:24")].to_vec();
-  kinds == made and parsed.consts.map(|c| c.name.clone()) == ["#note size#a.qdx:1:24"].to_vec()
-}
-
-fn inside_note['a](self: Context@compiler/check/context['a], c: &ConstDecl@compiler/source) -> Context@compiler/check/context['a] {
+fn inside_note['a](self: Context@compiler/check/context['a], c: &ConstDecl@qdx_hir) -> Context@compiler/check/context['a] {
   let mut stage = program_stage@compiler/check/context();
   stage.in_compiler = not c.value.has_own_put@compiler/check/func();
   let mut inside = self;
@@ -65,7 +10,7 @@ fn inside_note['a](self: Context@compiler/check/context['a], c: &ConstDecl@compi
   inside
 }
 
-fn find_note_type(self: &Context@compiler/check/context, c: &ConstDecl@compiler/source) -> Ty@compiler/source {
+fn find_note_type(self: &Context@compiler/check/context, c: &ConstDecl@qdx_hir) -> Ty@qdx_ty {
   let solver = self.new_solver();
   let typed = self.clone().inside_note(c).type_expr@compiler/check/func/infer(empty_ordered_map@std/collections/ordered_map(), c.value.clone(), None(),
     solver);
@@ -74,34 +19,34 @@ fn find_note_type(self: &Context@compiler/check/context, c: &ConstDecl@compiler/
   solved.concrete_ty(&self.tables.files, typed.type)
 }
 
-pub fn written_types(self: &[ConstDecl@compiler/source]) -> Map[string, Ty@compiler/source] {
+pub fn written_types(self: &[ConstDecl@qdx_hir]) -> Map[string, Ty@qdx_ty] {
   self.fold(empty_map(), |types, c| match &c.type {
     Some(written) => types.with_first_entry(c.name.clone(), written.clone()),
     None() => types
   })
 }
 
-fn note_case(self: &ConstDecl@compiler/source, files: &SourceMap@qdx_span, type: &Ty@compiler/source) -> string {
-  if type == &TString@compiler/source() { note_text_name@compiler/source }
-  else if type == &t_i64@compiler/source() { note_int_name@compiler/source }
-  else if type == &TBool@compiler/source() { note_bool_name@compiler/source }
+fn note_case(self: &ConstDecl@qdx_hir, files: &SourceMap@qdx_span, type: &Ty@qdx_ty) -> string {
+  if type == &TString@qdx_ty() { note_text_name@qdx_ty }
+  else if type == &t_i64@qdx_ty() { note_int_name@qdx_ty }
+  else if type == &TBool@qdx_ty() { note_bool_name@qdx_ty }
   else {
     fail@compiler/report(files, &self.at, &(self.name.shown_constant@compiler/check/context(&empty_map()) ++ " has the type '" ++ type.type_name()
       ++ "', but a note holds a string, an i64 or a bool"))
   }
 }
 
-record TypedValue { type: Ty@compiler/source, value: Expr@compiler/source }
+record TypedValue { type: Ty@qdx_ty, value: Expr@qdx_hir }
 
-fn as_note_value(self: &Context@compiler/check/context, c: &ConstDecl@compiler/source, type: Ty@compiler/source) -> TypedValue {
+fn as_note_value(self: &Context@compiler/check/context, c: &ConstDecl@qdx_hir, type: Ty@qdx_ty) -> TypedValue {
   let made = self.resolve_core_name(&self.tables.files.module_at(&c.at), c.note_case(&self.tables.files, &type));
   match self.find_declaration(&made) {
     Some(declared) => match declared {
       DCase(owner, _, _) => {
         let at = c.value.at;
-        let init = Init@compiler/source(name: "value", value: c.value.clone());
-        let value = Expr@compiler/source(at: at, kind: box(EMake@compiler/source(name: made, type_args: empty_vec(), inits: [init].to_vec())));
-        TypedValue(type: TUnion@compiler/source(name: owner.name.clone(), args: empty_vec()), value: value)
+        let init = Init@qdx_hir(name: "value", value: c.value.clone());
+        let value = Expr@qdx_hir(at: at, kind: box(EMake@qdx_hir(name: made, type_args: empty_vec(), inits: [init].to_vec())));
+        TypedValue(type: TUnion@qdx_ty(name: owner.name.clone(), args: empty_vec()), value: value)
       },
       DBuiltinType() | DBuiltinFunction(_) | DRecord(_) | DUnion(_) | DConstant() | DAmbient(_) | DFunction(_) | DTest() | DTrait(_)
         | DFamily(..) => TypedValue(type: type, value: c.value.clone())
@@ -110,7 +55,7 @@ fn as_note_value(self: &Context@compiler/check/context, c: &ConstDecl@compiler/s
   }
 }
 
-fn typed_value(self: &Context@compiler/check/context, c: &ConstDecl@compiler/source, on_main: &[string]) -> TypedValue {
+fn typed_value(self: &Context@compiler/check/context, c: &ConstDecl@qdx_hir, on_main: &[string]) -> TypedValue {
   match &c.type {
     Some(written) => TypedValue(type: written.clone(), value: c.value.clone()),
     None() => {
@@ -120,23 +65,23 @@ fn typed_value(self: &Context@compiler/check/context, c: &ConstDecl@compiler/sou
   }
 }
 
-fn as_function(self: &ConstDecl@compiler/source, held: TypedValue) -> Func@compiler/source {
+fn as_function(self: &ConstDecl@qdx_hir, held: TypedValue) -> Func@qdx_hir {
   Func(at: self.at, name: self.name.clone(), type_params: empty_vec(), explicit_count: 0, constraints: empty_vec(), params: empty_vec(), ret: held.type, lent: empty_vec(), ambients: empty_vec(),
-    body: Block@compiler/source(stmts: empty_vec(), result: held.value), test: None(), impl_of: None(), is_const: true)
+    body: Block@qdx_hir(stmts: empty_vec(), result: held.value), test: None(), impl_of: None(), is_const: true)
 }
 
-fn as_place(self: &ConstDecl@compiler/source, type: Ty@compiler/source) -> Func@compiler/source {
+fn as_place(self: &ConstDecl@qdx_hir, type: Ty@qdx_ty) -> Func@qdx_hir {
   let at = self.value.at;
   let place_name = self.static_function();
-  let read = Expr@compiler/source(at: at, kind: box(EVar@compiler/source(name: self.name.clone())));
-  let whole = TypedValue(type: TTuple@compiler/source(items: [type].to_vec()), value: Expr@compiler/source(at: at, kind: box(ETuple@compiler/source(items: [read].to_vec()))));
+  let read = Expr@qdx_hir(at: at, kind: box(EVar@qdx_hir(name: self.name.clone())));
+  let whole = TypedValue(type: TTuple@qdx_ty(items: [type].to_vec()), value: Expr@qdx_hir(at: at, kind: box(ETuple@qdx_hir(items: [read].to_vec()))));
   let mut place = self.as_function(whole);
   place.name = place_name;
   place.is_const = false;
   place
 }
 
-pub fn static_functions(self: &[ConstDecl@compiler/source]) -> Map[string, string] {
+pub fn static_functions(self: &[ConstDecl@qdx_hir]) -> Map[string, string] {
   let mut found = empty_map();
   for c in self {
     if c.is_static { found = found.with_entry(c.name.clone(), c.static_function()); }
@@ -144,16 +89,16 @@ pub fn static_functions(self: &[ConstDecl@compiler/source]) -> Map[string, strin
   found
 }
 
-pub fn kept_functions(self: &[ConstDecl@compiler/source]) -> Vec[string] { self.filter(|c| c.is_kept).map(|c| c.static_function()) }
+pub fn kept_functions(self: &[ConstDecl@qdx_hir]) -> Vec[string] { self.filter(|c| c.is_kept).map(|c| c.static_function()) }
 
-pub fn constants_named(self: &[NoteDecl@compiler/source]) -> Vec[string] {
+pub fn constants_named(self: &[NoteDecl@qdx_ty]) -> Vec[string] {
   self.fold(empty_vec(), |names, n| match &n.kind {
     NkConstant(name) => names.push(name.clone()),
-    NkFlag() | NkExpr(_) | NkText(_) | NkInt(_) | NkBool(_) => names
+    NkFlag() | NkText(_) | NkInt(_) | NkBool(_) => names
   })
 }
 
-pub fn constants_of(self: &Context@compiler/check/context, prog: &Program@compiler/source) -> Constants {
+pub fn constants_of(self: &Context@compiler/check/context, prog: &Program@qdx_hir) -> Constants {
   let mut found = prog.consts.written_types();
   let on_main = prog.main_notes.constants_named();
   let mut funcs = empty_vec();
@@ -167,7 +112,7 @@ pub fn constants_of(self: &Context@compiler/check/context, prog: &Program@compil
   Constants(types: found, statics: prog.consts.static_functions(), funcs: funcs.reverse())
 }
 
-pub fn check_const_types(self: &Context@compiler/check/context, consts: &[ConstDecl@compiler/source], errors: Vec[string]) -> Vec[string] {
+pub fn check_const_types(self: &Context@compiler/check/context, consts: &[ConstDecl@qdx_hir], errors: Vec[string]) -> Vec[string] {
   consts.fold(errors, |found, c| match &c.type {
     Some(written) => self.check_type_written(&c.at, written.clone(), found),
     None() => found

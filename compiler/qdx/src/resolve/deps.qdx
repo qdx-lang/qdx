@@ -1,0 +1,479 @@
+#[derive(Equal, Show, Report)]
+record ModRequest { module: string, at: Span@qdx_span }
+
+record DepTables { prelude: Map[string, string], free_triggers: Map[string, Vec[string]], method_triggers: Map[string, Vec[string]] }
+
+fn dep_tables() -> DepTables {
+  DepTables(prelude: prelude_table@compiler/prelude(), free_triggers: prelude_free_triggers@compiler/prelude(), method_triggers: prelude_method_triggers@compiler/prelude())
+}
+
+record DepWalk { reqs: List[ModRequest], names: List[string] }
+
+fn no_deps() -> DepWalk { DepWalk(reqs: [], names: []) }
+
+record Scope['a] { tables: &'a DepTables, names: &'a Interner@qdx_span, params: Vec[Symbol@qdx_span] }
+
+fn with_generics['a](self: &Scope['a], generics: &Generics@qdx_ast) -> Scope['a] {
+  Scope(tables: self.tables, names: self.names, params: self.params.clone() ++ generics.params.map(|p| p.ident.name))
+}
+
+fn with_own_type['a](self: &Scope['a]) -> Scope['a] {
+  Scope(tables: self.tables, names: self.names, params: self.params.clone().push(sym@qdx_span(Self())))
+}
+
+fn is_param(self: &Scope, path: &Path@qdx_ast) -> bool { path.address == None() and self.params.contains(&path.ident.name) }
+
+fn with_mod(self: DepWalk, module: string, at: &Span@qdx_span) -> DepWalk {
+  if module.len() == 0 or module.is_privileged_address@qdx_ty() { self }
+  else { let mut updated = self; updated.reqs = Cons(head: ModRequest(module: module, at: at), tail: updated.reqs); updated }
+}
+
+fn with_mods(self: DepWalk, modules: &[string], at: &Span@qdx_span) -> DepWalk { modules.fold(self, |done, m| done.with_mod(m.clone(), at)) }
+
+fn with_name(self: DepWalk, name: string) -> DepWalk {
+  if name.len() == 0 { self } else { let mut updated = self; updated.names = Cons(head: name, tail: updated.names); updated }
+}
+
+fn with_names(self: DepWalk, names: &[string]) -> DepWalk { names.fold(self, |done, n| done.with_name(n.clone())) }
+
+fn with_operators(self: DepWalk, at: &Span@qdx_span) -> DepWalk {
+  self.with_mod(operators_module@qdx_hir, at).with_names(&operator_names@qdx_hir())
+}
+
+const quad_name: string = "f128"
+
+const number_module: string = "std/math/generic/number"
+
+fn quad_conversions() -> Vec[string] { ["f128_of", "f128_to"].to_vec() }
+
+fn with_address(self: DepWalk, s: &Scope, path: &Path@qdx_ast, triggers: Option[Vec[string]]) -> DepWalk {
+  match &path.address {
+    Some(address) => self.with_mod(s.names.text_of(address.name).clone(), &path.span.skip(s.names.text_of(path.ident.name).len())),
+    None() => match triggers { None() => self, Some(modules) => self.with_mods(&modules, &path.span) }
+  }
+}
+
+fn with_free_path(self: DepWalk, s: &Scope, path: &Path@qdx_ast) -> DepWalk {
+  let name = s.names.text_of(path.ident.name).clone();
+  let quads = if name == quad_name { self.with_mod(number_module, &path.span).with_names(&quad_conversions()) } else { self };
+  quads.with_name(name.clone()).with_address(s, path, s.tables.free_triggers.value_of(&name).map(|m| m.clone()))
+}
+
+fn with_method_path(self: DepWalk, s: &Scope, path: &Path@qdx_ast) -> DepWalk {
+  let name = s.names.text_of(path.ident.name).clone();
+  self.with_name(name.clone()).with_address(s, path, s.tables.method_triggers.value_of(&name).map(|m| m.clone()))
+}
+
+fn with_type_path(self: DepWalk, s: &Scope, path: &Path@qdx_ast) -> DepWalk {
+  let name = s.names.text_of(path.ident.name).clone();
+  self.with_name(name.clone()).with_address(s, path, s.tables.prelude.value_of(&name).map(|m| [m.clone()].to_vec()))
+}
+
+fn with_known(self: DepWalk, name: string, module: string, at: &Span@qdx_span) -> DepWalk {
+  let length = name.len();
+  self.with_name(name).with_mod(module, &at.skip(length))
+}
+
+fn with_bounds(self: DepWalk, s: &Scope, bounds: &[GenericBound@qdx_ast]) -> DepWalk {
+  bounds.fold(self, |done, b| match b {
+    BoundFn(type) => done.with_type(s, &type),
+    BoundTrait(path) => if s.is_param(&path) { done } else { done.with_type_path(s, &path).with_args(s, &path.args) }
+  })
+}
+
+fn with_param_bounds(self: DepWalk, s: &Scope, generics: &Generics@qdx_ast) -> DepWalk {
+  generics.params.fold(self, |done, p| done.with_bounds(s, &p.bounds))
+}
+
+fn with_args(self: DepWalk, s: &Scope, args: &Option[Vec[GenericArg@qdx_ast]]) -> DepWalk {
+  match args { None() => self, Some(given) => given.fold(self, |done, a| done.with_arg(s, &a)) }
+}
+
+fn with_arg(self: DepWalk, s: &Scope, arg: &GenericArg@qdx_ast) -> DepWalk {
+  match arg {
+    ArgType(type) => self.with_type(s, &type),
+    ArgBounds(bounds) => self.with_bounds(s, &bounds),
+    ArgLifetime(_) | ArgConst(_) => self
+  }
+}
+
+const vec_name: string = "Vec"
+
+fn with_type(self: DepWalk, s: &Scope, type: &Ty@qdx_ast) -> DepWalk {
+  let at = &type.span;
+  match type.kind {
+    TyParen(inside) => self.with_type(s, &inside),
+    TyImplicitSelf() => self,
+    TyTup(items) => items.fold(self.with_mod(tuple_module@qdx_ty, at), |done, t| done.with_type(s, &t)),
+    TyFn(generics, params, result) => {
+      let inside = s.with_generics(&generics);
+      params.fold(self.with_param_bounds(&inside, &generics), |done, p| done.with_type(&inside, &p.type)).with_type(&inside, &result)
+    },
+    TySlice(item) => self.with_known(slice_name@qdx_ty, slice_module@qdx_ty, at).with_type(s, &item).with_name(slice_of_name@qdx_ty),
+    TyRef(_, item) => match item.kind {
+      TySlice(inside) => self.with_known(slice_name@qdx_ty, slice_module@qdx_ty, at).with_type(s, &inside).with_name(slice_of_name@qdx_ty),
+      TyRef(..) | TyFn(..) | TyTup(_) | TyPath(_) | TyParen(_) | TyImplicitSelf() =>
+        self.with_known(borrow_name@qdx_ty, borrow_module@qdx_ty, at).with_type(s, &item)
+    },
+    TyPath(path) => if s.is_param(&path) { self } else { self.with_path_type(s, at, &path) }
+  }
+}
+
+fn with_path_type(self: DepWalk, s: &Scope, at: &Span@qdx_span, path: &Path@qdx_ast) -> DepWalk {
+  let name = path.full_name(s.names);
+  if name == vec_name { self.with_mod("std/collections/vec", at).with_args(s, &path.args) }
+  else {
+    match name.primitive_type() {
+      None() => self.with_type_path(s, path).with_args(s, &path.args),
+      Some(type) => match type {
+        TSimd(_) => self.with_mod("std/arch/simd", at),
+        TFloat(kind) => {
+          let with_floats = self.with_mod(number_module, at).with_mod("std/fmt/float", at);
+          if kind == FkF128@qdx_ty() { with_floats.with_names(&quad_conversions()) } else { with_floats }
+        },
+        TBytes() => self.with_mod("std/bytes", at).with_mod("std/text/string", at),
+        TString() => self.with_mod("std/text/string", at),
+        TChar() => self.with_mod("std/text/char", at),
+        TPointer() => self.with_mod("std/ptr", at),
+        TInt(_) | TBool() | TNever() | TParam(_) | TRecord(..) | TUnion(..) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) | TTraits(_) => self
+      }
+    }
+  }
+}
+
+pub fn primitive_type(self: &string) -> Option[Ty@qdx_ty] {
+  if self == "bool" { Some(value: TBool()) }
+  else if self == "bytes" { Some(value: TBytes()) }
+  else if self == "string" { Some(value: TString()) }
+  else if self == "char" { Some(value: TChar()) }
+  else if self == "never" { Some(value: TNever()) }
+  else if self == "pointer" { Some(value: TPointer()) }
+  else {
+    match self.find_int_kind@qdx_ty() {
+      Some(kind) => Some(value: TInt(kind: kind)),
+      None() => match self.find_simd_kind@qdx_ty() {
+        Some(elem) => Some(value: TSimd(elem: elem)),
+        None() => self.find_float_kind@qdx_ty().map(|kind| TFloat@qdx_ty(kind: kind))
+      }
+    }
+  }
+}
+test primitive_type_knows_the_types_of_the_language { "u8".primitive_type() != None() and "f64".primitive_type() != None() and "Point".primitive_type() == None() }
+
+fn with_attrs(self: DepWalk, s: &Scope, attrs: &[Attribute@qdx_ast]) -> DepWalk {
+  attrs.fold(self, |done, a| match &a.kind {
+    AttrValue(_, value) => done.with_expr(s, &[], &value),
+    AttrWord(_) | AttrDerive(_) => done
+  })
+}
+
+fn with_params(self: DepWalk, s: &Scope, params: &[Param@qdx_ast]) -> DepWalk {
+  params.fold(self, |done, p| {
+    let typed = done.with_type(s, &p.type);
+    match p.kind {
+      KindTemplate() => typed.with_mod("std/fmt", &p.span).with_names(&["fill", "to_text", "append"].to_vec()),
+      KindRest() => typed.with_mod(tuple_module@qdx_ty, &p.span),
+      KindValue() | KindConst() => typed
+    }
+  })
+}
+
+fn with_fields(self: DepWalk, s: &Scope, fields: &[FieldDef@qdx_ast]) -> DepWalk {
+  fields.fold(self, |done, f| done.with_type(s, &f.type).with_attrs(s, &f.attrs))
+}
+
+fn with_view(self: DepWalk, s: &Scope, view: &Option[ViewClause@qdx_ast]) -> DepWalk {
+  match view {
+    None() => self,
+    Some(v) => {
+      let named = self.with_name(ordered_name@qdx_ty);
+      (match s.tables.prelude.value_of(&ordered_name@qdx_ty) { Some(m) => named.with_mod(m.clone(), &v.span), None() => named })
+        .with_name(s.names.text_of(v.function.name).clone()).with_names(&["equals", "order"].to_vec())
+    }
+  }
+}
+
+fn bind(bound: List[Symbol@qdx_span], names: &[Ident@qdx_span]) -> List[Symbol@qdx_span] { names.fold(bound, |all, i| Cons(head: i.name, tail: all)) }
+
+fn with_exprs(self: DepWalk, s: &Scope, bound: &List[Symbol@qdx_span], exprs: &[Expr@qdx_ast]) -> DepWalk {
+  exprs.fold(self, |done, e| done.with_expr(s, bound, &e))
+}
+
+fn is_bound(path: &Path@qdx_ast, bound: &List[Symbol@qdx_span]) -> bool { path.address == None() and bound.contains(&path.ident.name) }
+
+fn with_used_path(self: DepWalk, s: &Scope, bound: &List[Symbol@qdx_span], path: &Path@qdx_ast) -> DepWalk {
+  if is_bound(path, bound) { self } else { self.with_free_path(s, path) }
+}
+
+fn with_expr(self: DepWalk, s: &Scope, bound: &List[Symbol@qdx_span], e: &Expr@qdx_ast) -> DepWalk {
+  let at = &e.span;
+  match e.kind {
+    ExprParen(inside) => self.with_expr(s, bound, &inside),
+    ExprPath(path) => self.with_used_path(s, bound, &path).with_args(s, &path.args),
+    ExprLit(lit) => match lit.kind {
+      LitFloat() => self.with_mod(number_module, at).with_mod("std/fmt/float", at),
+      LitStr() => self.with_mod("std/bytes", at).with_mod("std/text/string", at),
+      LitChar() => self.with_mod("std/text/char", at),
+      LitInteger() | LitBool() => self
+    },
+    ExprCall(callee, args) => match callee.kind {
+      ExprPath(path) => self.with_used_path(s, bound, &path).with_args(s, &path.args).with_exprs(s, bound, &args),
+      ExprParen(_) | ExprList(_) | ExprCall(..) | ExprMethodCall(..) | ExprTup(_) | ExprBinary(..) | ExprUnary(..) | ExprLit(_) | ExprIf(..)
+        | ExprWhile(..) | ExprForLoop(..) | ExprMatch(..) | ExprClosure(..) | ExprBlock(_) | ExprRegion(_) | ExprWith(..) | ExprAssign(..)
+        | ExprField(..) | ExprTupField(..) | ExprAddrOf(..) | ExprBreak() | ExprContinue() | ExprStruct(..) | ExprTry(_) | ExprCode(_) | ExprPut(_) =>
+        self.with_expr(s, bound, &callee).with_exprs(s, bound, &args)
+    },
+    ExprMethodCall(receiver, path, args) =>
+      self.with_method_path(s, &path).with_args(s, &path.args).with_expr(s, bound, &receiver).with_exprs(s, bound, &args),
+    ExprStruct(path, fields) => fields.fold(self.with_free_path(s, &path).with_args(s, &path.args), |done, f| done.with_expr(s, bound, &f.value)),
+    ExprList(items) => self.with_mod("std/collections/list", at).with_exprs(s, bound, &items),
+    ExprTup(items) => self.with_mod(tuple_module@qdx_ty, at).with_exprs(s, bound, &items),
+    ExprTry(operand) => self.with_mod("std/option", at).with_mod("std/result", at).with_expr(s, bound, &operand),
+    ExprClosure(generics, params, body) => {
+      let inside = s.with_generics(&generics);
+      self.with_mod("std/function", at).with_param_bounds(&inside, &generics).with_expr(&inside, &bind(bound.clone(), &params), &body)
+    },
+    ExprBinary(op, left, right) => self.with_binary(at, &op).with_expr(s, bound, &left).with_expr(s, bound, &right),
+    ExprUnary(op, operand) => match op {
+      UnNot() => self.with_expr(s, bound, &operand),
+      UnNeg() | UnComplement() => self.with_operators(at).with_expr(s, bound, &operand)
+    },
+    ExprAddrOf(is_mut, operand) =>
+      if is_mut { self.with_expr(s, bound, &operand) }
+      else {
+        let maker = if operand.without_parens().is_list@compiler/resolve/modules() { slice_of_list_name@qdx_ty } else { slice_of_name@qdx_ty };
+        self.with_known(maker, slice_module@qdx_ty, at).with_mod(borrow_module@qdx_ty, at).with_expr(s, bound, &operand)
+      },
+    ExprAssign(target, value) => self.with_expr(s, bound, &target).with_expr(s, bound, &value),
+    ExprField(target, _) | ExprTupField(target, _) => self.with_expr(s, bound, &target),
+    ExprIf(condition, then_block, otherwise) => {
+      let before = self.with_expr(s, bound, &condition).with_block(s, bound, &then_block);
+      match otherwise {
+        None() => before.with_mod(tuple_module@qdx_ty, at),
+        Some(found) => before.with_expr(s, bound, &found)
+      }
+    },
+    ExprWhile(condition, body) => self.with_expr(s, bound, &condition).with_block(s, bound, &body).with_mod(tuple_module@qdx_ty, at),
+    ExprForLoop(pat, items, end, body) => {
+      let first = self.with_mod("std/collections/list", at).with_mod("std/collections/vec", at).with_expr(s, bound, &items);
+      let all = match end { None() => first, Some(last) => first.with_expr(s, bound, &last) };
+      all.with_walk(s, at).with_block(s, &bind(bound.clone(), &pat.bound_idents@compiler/resolve/modules()), &body)
+    },
+    ExprMatch(value, arms) => arms.fold(self.with_expr(s, bound, &value), |done, a| {
+      let names = if a.pats.is_empty() { empty_vec() } else { a.pats.at(0).bound_idents@compiler/resolve/modules() };
+      done.with_expr(s, &bind(bound.clone(), &names), &a.body)
+    }),
+    ExprBlock(body) | ExprRegion(body) => self.with_block(s, bound, &body),
+    ExprWith(bindings, body) => bindings.fold(self, |done, b| done.with_free_path(s, &b.path).with_expr(s, bound, &b.value)).with_block(s, bound, &body),
+    ExprCode(body) => self.with_mod("std/reflect/core", at).with_block(s, bound, &body),
+    ExprPut(value) => self.with_mod("std/reflect/core", at).with_expr(s, bound, &value),
+    ExprBreak() | ExprContinue() => self
+  }
+}
+
+fn with_walk(self: DepWalk, s: &Scope, at: &Span@qdx_span) -> DepWalk {
+  ["len", "at"].to_vec().fold(self, |done, name| {
+    let named = done.with_name(name.clone());
+    match s.tables.method_triggers.value_of(&name) { None() => named, Some(modules) => named.with_mods(&modules, at) }
+  })
+}
+
+fn with_binary(self: DepWalk, at: &Span@qdx_span, op: &BinOp@qdx_ast) -> DepWalk {
+  match op {
+    BinAnd() | BinOr() => self,
+    BinAppend() => self.with_mod("std/collections/list", at).with_mod("std/bytes", at).with_mod("std/text/string", at).with_name("append"),
+    BinAdd() | BinSub() | BinMul() | BinDiv() | BinRem() | BinBitXor() | BinBitAnd() | BinBitOr() | BinShl() | BinShr() | BinShrZero()
+      | BinEq() | BinLt() | BinLe() | BinNe() | BinGe() | BinGt() => self.with_operators(at)
+  }
+}
+
+fn with_block(self: DepWalk, s: &Scope, bound: &List[Symbol@qdx_span], block: &Block@qdx_ast) -> DepWalk {
+  let mut names = bound.clone();
+  let mut found = self;
+  let mut has_result = false;
+  for index in 0..block.stmts.len() {
+    match &block.stmts.at(index).kind {
+      StmtLet(local) => {
+        let typed = match &local.type { None() => found, Some(type) => found.with_type(s, &type) };
+        found = typed.with_expr(s, &names, &local.value);
+        names = bind(names, &local.pat.bound_idents@compiler/resolve/modules());
+      },
+      StmtSemi(value) => { found = found.with_expr(s, &names, &value); },
+      StmtExpr(value) => { found = found.with_expr(s, &names, &value); has_result = index + 1 == block.stmts.len(); }
+    }
+  }
+  if has_result { found } else { found.with_mod(tuple_module@qdx_ty, &block.close) }
+}
+
+fn with_using(self: DepWalk, s: &Scope, sig: &FnSig@qdx_ast, at: &Span@qdx_span) -> DepWalk { sig.using.fold(self, |done, p| done.with_type_path_at(s, &p, at)) }
+
+fn with_type_path_at(self: DepWalk, s: &Scope, path: &Path@qdx_ast, at: &Span@qdx_span) -> DepWalk {
+  let mut placed = path.clone();
+  placed.span = at;
+  self.with_type_path(s, &placed)
+}
+
+fn with_signature(self: DepWalk, s: &Scope, f: &Fn@qdx_ast) -> DepWalk {
+  let params = self.with_params(s, &f.sig.params);
+  (match &f.sig.result { Some(type) => params.with_type(s, &type), None() => params.with_mod(tuple_module@qdx_ty, &f.span) }).with_using(s, &f.sig, &f.span)
+}
+
+const main_name: string = "main"
+
+const result_name: string = "Result"
+
+fn gives_result(self: &Fn@qdx_ast, names: &Interner@qdx_span) -> bool {
+  match &self.sig.result {
+    None() => false,
+    Some(type) => match type.kind {
+      TyPath(path) => names.text_of(path.ident.name) == result_name,
+      TyRef(..) | TySlice(_) | TyFn(..) | TyTup(_) | TyParen(_) | TyImplicitSelf() => false
+    }
+  }
+}
+
+fn with_fn(self: DepWalk, s: &Scope, f: &Fn@qdx_ast, in_program: bool) -> DepWalk {
+  let is_main = in_program and s.names.text_of(f.ident.name) == main_name;
+  let with_sys = if is_main or not f.sig.using.is_empty() { self.with_mod("std/os/sys", &f.span) } else { self };
+  let before = if is_main and f.gives_result(s.names) { with_sys.with_mod("std/fmt", &f.span).with_names(&["show", "Show", "print_error"].to_vec()) }
+    else { with_sys };
+  let signature = before.with_param_bounds(s, &f.generics).with_signature(s, f);
+  match &f.body { None() => signature, Some(body) => signature.with_block(s, &bind([], &f.sig.params.map(|p| p.ident.clone())), &body) }
+}
+
+fn with_test(self: DepWalk, s: &Scope, t: &TestDef@qdx_ast, include_tests: bool) -> DepWalk {
+  let reported = if not include_tests { self } else {
+    self.with_mod("std/test/report", &t.span)
+      .with_names(&["ReportFile", "Outcome", "Passed", "Failed", "claim_differs", "claim_untrue", "no_stop",
+        "Report", "is_simple", "is_flat", "outline", "shallow", "report_text", "first_difference", "Same", "Differs"].to_vec())
+  };
+  reported.with_block(s, &[], &t.body)
+}
+
+fn deps_of_fn(self: &Item@qdx_ast, s: &Scope, role: &FnRole@compiler/resolve/modules, in_program: bool, include_tests: bool) -> DepWalk {
+  match role {
+    TestBody(index, test) => no_deps().with_test(s, &self.fn_at@compiler/resolve/modules(index).tests.at(test), include_tests),
+    OwnBody(index) => {
+      let f = &self.fn_at@compiler/resolve/modules(index);
+      match &self.kind {
+        ItemImpl(i) => {
+          let inside = s.with_generics(&i.generics);
+          no_deps().with_sys_first(f).with_param_bounds(&inside, &i.generics).with_rest_of_fn(&inside.with_generics(&f.generics), f)
+        },
+        ItemTrait(t) => {
+          let inside = s.with_generics(&t.generics).with_own_type().with_generics(&f.generics);
+          let own = Path@qdx_ast(span: self.span, ident: t.ident.clone(), address: None(), args: None());
+          no_deps().with_sys_first(f).with_type_path(&inside, &own).with_rest_of_fn(&inside, f)
+        },
+        ItemExtern(_) => no_deps().with_sys_first(f).with_signature(&s.with_generics(&f.generics), f).with_name(s.names.text_of(f.ident.name).clone()),
+        ItemFn(_) => no_deps().with_fn(&s.with_generics(&f.generics), f, in_program),
+        ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..) | ItemTargetOs(_) => no_deps()
+      }
+    }
+  }
+}
+
+fn with_sys_first(self: DepWalk, f: &Fn@qdx_ast) -> DepWalk { if f.sig.using.is_empty() { self } else { self.with_mod("std/os/sys", &f.span) } }
+
+fn with_rest_of_fn(self: DepWalk, s: &Scope, f: &Fn@qdx_ast) -> DepWalk {
+  let signature = self.with_param_bounds(s, &f.generics).with_signature(s, f);
+  match &f.body { None() => signature, Some(body) => signature.with_block(s, &bind([], &f.sig.params.map(|p| p.ident.clone())), &body) }
+}
+
+fn deps_of_const(self: &Item@qdx_ast, s: &Scope) -> DepWalk {
+  match self.named_value@compiler/resolve/modules() { None() => no_deps(), Some(c) => no_deps().with_type(s, &c.type).with_expr(s, &[], &c.value) }
+}
+
+fn with_item_of_const(self: DepWalk, item: &Item@qdx_ast, s: &Scope) -> DepWalk {
+  match item.named_value@compiler/resolve/modules() { None() => self, Some(c) => self.with_type(s, &c.type).with_expr(s, &[], &c.value) }
+}
+
+fn with_impl(self: DepWalk, item: &Item@qdx_ast, s: &Scope, id: &ImplId@compiler/resolve/modules) -> DepWalk {
+  match id {
+    WrittenImpl(_) => match &item.kind {
+      ItemImpl(i) => {
+        let inside = s.with_generics(&i.generics);
+        self.with_type_path(s, &i.of_trait).with_args(&inside, &i.of_trait.args).with_param_bounds(&inside, &i.generics).with_type(&inside, &i.self_type)
+      },
+      ItemFn(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemUnion(_) | ItemClosedTrait(..)
+        | ItemTargetOs(_) => self
+    },
+    DerivedImpl(_, attr, derived) => {
+      let trait = item.attrs.at(attr).derived@compiler/resolve/modules().at(derived).clone();
+      let types = item.generics_of@compiler/resolve/modules().params.filter(|p| p.is_type());
+      let bounded = types.fold(self.with_type_path(s, &trait), |done, _| done.with_type_path(s, &trait));
+      bounded.with_type_path(s, &Path@qdx_ast(span: trait.span, ident: item.declared_ident@compiler/resolve/modules().unwrap(), address: None(), args: None()))
+    }
+  }
+}
+
+fn is_type(self: &GenericParam@qdx_ast) -> bool { match self.kind { ParamType(_) => true, ParamLifetime() | ParamTrait(_) => false } }
+
+fn with_types_of(self: DepWalk, item: &Item@qdx_ast, s: &Scope) -> DepWalk {
+  match &item.kind {
+    ItemRecord(r) => self.with_fields(&s.with_generics(&r.generics), &r.fields).with_view(s, &r.view).with_attrs(s, &item.attrs),
+    ItemUnion(u) => {
+      let inside = s.with_generics(&u.generics);
+      u.cases.fold(self, |done, c| done.with_fields(&inside, &c.fields).with_attrs(s, &c.attrs)).with_view(s, &u.view).with_attrs(s, &item.attrs)
+    },
+    ItemAmbient(_, _, type) => self.with_type(s, &type),
+    ItemClosedTrait(_, members) => members.fold(self, |done, t| done.with_type(s, &t)),
+    ItemTrait(t) => {
+      let inside = s.with_generics(&t.generics).with_own_type();
+      let asked = self.with_bounds(&inside, &t.bounds);
+      let defaults = t.generics.params.fold(asked, |done, p| match &p.kind {
+        ParamType(default) | ParamTrait(default) => match &default { Some(arg) => done.with_arg(&inside, &arg), None() => done },
+        ParamLifetime() => done
+      });
+      t.items.fold(defaults, |done, f| {
+        let own = inside.with_generics(&f.generics);
+        let typed = done.with_param_bounds(&own, &f.generics).with_signature(&own, &f);
+        if f.sig.using.is_empty() { typed } else { typed.with_mod("std/os/sys", &f.span) }
+      })
+    },
+    ItemFn(_) | ItemImpl(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemTargetOs(_) => self
+  }
+}
+
+fn is_record(self: &Item@qdx_ast) -> bool { match self.kind { ItemRecord(_) => true, ItemFn(_) | ItemImpl(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemUnion(_) | ItemClosedTrait(..) | ItemTargetOs(_) => false } }
+
+fn is_union(self: &Item@qdx_ast) -> bool { match self.kind { ItemUnion(_) => true, ItemFn(_) | ItemImpl(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemAmbient(..) | ItemRecord(_) | ItemClosedTrait(..) | ItemTargetOs(_) => false } }
+
+fn is_ambient(self: &Item@qdx_ast) -> bool { match self.kind { ItemAmbient(..) => true, ItemFn(_) | ItemImpl(_) | ItemTrait(_) | ItemExtern(_) | ItemStatic(_) | ItemConst(_) | ItemUnion(_) | ItemRecord(_) | ItemClosedTrait(..) | ItemTargetOs(_) => false } }
+
+fn has_externs(self: &Item@qdx_ast) -> bool { match self.kind { ItemExtern(block) => not block.items.is_empty(), ItemFn(_) | ItemImpl(_) | ItemTrait(_) | ItemAmbient(..) | ItemStatic(_) | ItemConst(_) | ItemUnion(_) | ItemRecord(_) | ItemClosedTrait(..) | ItemTargetOs(_) => false } }
+
+fn is_main(self: &Item@qdx_ast, names: &Interner@qdx_span) -> bool {
+  match self.kind { ItemFn(f) => names.text_of(f.ident.name) == main_name, ItemExtern(_) | ItemImpl(_) | ItemTrait(_) | ItemAmbient(..) | ItemStatic(_) | ItemConst(_) | ItemUnion(_) | ItemRecord(_) | ItemClosedTrait(..) | ItemTargetOs(_) => false }
+}
+
+fn declares_trait(self: &Item@qdx_ast) -> bool { match self.kind { ItemTrait(_) | ItemClosedTrait(..) => true, ItemFn(_) | ItemExtern(_) | ItemImpl(_) | ItemAmbient(..) | ItemStatic(_) | ItemConst(_) | ItemUnion(_) | ItemRecord(_) | ItemTargetOs(_) => false } }
+
+fn module_type_deps(self: &ParsedModule@compiler/resolve/modules, s: &Scope) -> DepWalk {
+  let start = if self.items.any(|i| i.has_externs()) { no_deps().with_mod("std/os/sys", &no_span@qdx_span()) } else { no_deps() };
+  let records = self.items.fold(start, |done, i| if i.is_record() { done.with_types_of(&i, s) } else { done });
+  let unions = self.items.fold(records, |done, i| if i.is_union() { done.with_types_of(&i, s) } else { done });
+  let ambients = self.items.fold(unions, |done, i| if i.is_ambient() { done.with_types_of(&i, s) } else { done });
+  let traits = self.items.fold(ambients, |done, i| if i.declares_trait() { done.with_types_of(&i, s) } else { done });
+  self.items.fold(traits, |done, i| if i.is_main(s.names) { done.with_attrs(s, &i.attrs) } else { done })
+}
+
+fn then(self: DepWalk, later: DepWalk) -> DepWalk { DepWalk(reqs: later.reqs ++ self.reqs, names: later.names ++ self.names) }
+
+fn module_deps(self: &ParsedModule@compiler/resolve/modules, s: &Scope, in_program: bool, include_tests: bool) -> DepWalk {
+  let types = self.module_type_deps(s);
+  let impls = self.impls_of(0).fold(types, |done, id| done.with_impl(&self.items.at(id.item_of().item), s, &id));
+  let fns = self.bodies_of(0).fold(impls, |done, id| done.then(self.items.at(id.at.item).deps_of_fn(s, &id.role, in_program, include_tests)));
+  self.items.fold(fns, |done, i| done.with_item_of_const(&i, s))
+}
+test module_deps_ignores_a_local_variable_and_a_call_of_an_own_function {
+  let src = "fn at(i: i64) -> i64 { i }\nfn f() -> i64 { let same = 1; at(same) }\n";
+  let mut files = no_files@qdx_span();
+  let start = files.add_file("app/a.qdx", "app", src.clone());
+  let mut names = fixed_symbols@qdx_span();
+  let tokens = tokenize@compiler/parse/lexer(&files, &mut names, start, &src);
+  files.names = names;
+  let parsed = parse_file@compiler/parse(&files, &tokens, true).items.for_os@compiler/resolve/modules("app", &files.names, &linux_os@qdx_target);
+  parsed.module_deps(&Scope(tables: &dep_tables(), names: &files.names, params: empty_vec()), true, false).reqs == []
+}
+
