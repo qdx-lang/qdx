@@ -73,7 +73,7 @@ bootstrap/qdx run fuzz/compiler -- --seed 7 --tries 1000
 - **Two answers that agree can both be wrong,** since the evaluator shares the parser and the checker with the built program.
 - **A failure becomes a `.case` file** once it is shrunk.
 - **`fuzz/windows`** runs each program on Linux and on Windows and compares them, so it needs WSL.
-- **`compiler/x86/fuzz`** writes random instructions with `qdx_x86` and has `objdump` read them back, so it needs `objdump`. A new instruction gets a line in its table.
+- **`compiler/x86/fuzz`** writes random instructions with `qdx_x86` and has `objdump` read them back, so it needs `objdump`. A new instruction gets a line in its table, and its tests check that every target's processors have it.
 
 ## The tests
 
