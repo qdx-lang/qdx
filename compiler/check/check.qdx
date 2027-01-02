@@ -1,6 +1,6 @@
 fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string, string],
   requested_root: string, program_module: &string, layers: Layers@compiler/resolve,
-  read_file: fn(&Files@compiler/source, Pos@compiler/source, string) -> EmbeddedFile@compiler/check/context, wanted_test: &string, os: &string, is_built: bool)
+  read_file: fn(&Files@compiler/source, Pos@compiler/source, string) -> EmbeddedFile@compiler/check/context, wanted_test: &string, os: &string, purpose: Purpose)
   -> Program@compiler/check/checked {
   let prog = region { self.notes_as_constants@compiler/check/declare/consts().expand_tuple_impls@compiler/check/declare/tuples(program_module, &layers.sizes_of_tuples())
     .fill_defaults@compiler/check/declare(program_module).close_impls@compiler/check/declare/closed() };
@@ -72,7 +72,8 @@ fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string
     known: empty_map(), known_reaches: empty_map(), extra: empty_vec());
   let parts = CompilerParts@compiler/check/macros(types: ctx.compiler_types(), passing: prog.passing_table@compiler/check/macros(),
     constants: constants.types, statics: constants.statics, wanted: prog.constants_checked_here(program_module), read_file: read_file);
-  let made = region { last.finish_program(&written, parts, is_built) };
+  let made = region { last.finish_program(&written, parts, purpose) };
+  let uses = if purpose == ForUnused() { region { prog.uses_of_private(program_module, &written, &views_used(&prog)) } } else { no_uses@compiler/check/checked() };
   let used_embeds = match &expanded_tests {
     [] => empty_vec(),
     [_, ..] => made.embeds
@@ -82,7 +83,7 @@ fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string
   Program(files: prog.files.clone(), shapes: placed.shapes, funcs: placed.funcs,
     root: root_name, tests: expanded_tests, embeds: used_embeds,
     package: prog.main_notes.read_main_notes(&prog.files, &made.texts).package_of@compiler/check/package(&prog.files, program_module), icon: prog.program_icon(&made.texts, os),
-    hashes: made.hashes, copies: made.copies)
+    hashes: made.hashes, copies: made.copies, uses: uses)
 }
 
 fn constants_checked_here(self: &Program@compiler/source, program_module: &string) -> Vec[string] {
@@ -112,7 +113,7 @@ test check_resolved_program_keeps_every_function_main_reaches {
   let named = resolve_source(&src);
   let suggestions = named.program.program_suggestions@compiler/resolve();
   let checked = named.program.check_resolved_program(
-    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false);
+    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, ForErrors());
   let names = checked.funcs.into_iter().map(|f| f.name).collect();
   names.contains("main") and names.contains("apply") and names.contains("tagged[Pair]")
 }
@@ -131,7 +132,7 @@ test check_resolved_program_keeps_which_functions_are_const {
   let named = resolve_source(&src);
   let suggestions = named.program.program_suggestions@compiler/resolve();
   let checked = named.program.check_resolved_program(
-    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false);
+    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, ForErrors());
   checked.funcs.filter(|f| f.is_const).map(|f| f.name.clone()) == ["same[i64]", "counted#default[Pair]", "counted[Pair]", "tagged[Pair]"].to_vec()
 }
 
@@ -139,7 +140,7 @@ fn copies_made_for(main_body: &string) -> i64 {
   let named = resolve_source(&("fn same[T](x: T) -> T { x }\nfn main() -> i64 { " ++ main_body ++ " }\n"));
   let suggestions = named.program.program_suggestions@compiler/resolve();
   named.program.check_resolved_program(
-    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, false).copies
+    suggestions, "main", ".", named.layers, no_files, "", &linux_os@compiler/source, ForErrors()).copies
 }
 test copies_made_for_counts_each_copy_of_a_generic_function_once {
   copies_made_for("1") == 0 and copies_made_for("same(1) + same(2)") == 1
@@ -152,29 +153,29 @@ record FinishedProgram {
 }
 
 fn finish_program(self: LastRound@compiler/check/mono, written: &Vec[Generic@compiler/check/context], parts: CompilerParts@compiler/check/macros,
-  is_built: bool) -> FinishedProgram {
+  purpose: Purpose) -> FinishedProgram {
   let copied = region { self.funcs_with_instances(written) };
   let finished = copied.funcs.finish_funcs@compiler/check/macros(copied.shapes, parts, copied.growth);
   if not finished.ran {
-    let hashes = finished.raw_hashes(&finished.growth, &finished.shapes, is_built);
+    let hashes = finished.raw_hashes(&finished.growth, &finished.shapes, purpose);
     as_program(finished.texts, finished.embeds, &finished.growth, finished.shapes, finished.funcs, hashes)
   } else {
     match finished.growth.round_after(&finished.funcs) {
       None() => {
-        let raw = finished.raw_hashes(&finished.growth, &finished.growth.generics.shapes, is_built);
+        let raw = finished.raw_hashes(&finished.growth, &finished.growth.generics.shapes, purpose);
         let matched = finished.growth.match_closures(finished.funcs);
         let hashes = rename_hashes(raw, &matched.renames);
         as_program(finished.texts, finished.embeds, &finished.growth, matched.shapes, matched.funcs, hashes)
       },
-      Some(next) => next.finish_program(written, finished.parts, is_built)
+      Some(next) => next.finish_program(written, finished.parts, purpose)
     }
   }
 }
 
 fn raw_hashes(self: &Finished@compiler/check/macros, growth: &Growth@compiler/check/mono, shapes: &Shapes@compiler/check/checked,
-  is_built: bool) -> OrderedMap@std/collections/ordered_map[string, bytes] {
+  purpose: Purpose) -> OrderedMap@std/collections/ordered_map[string, bytes] {
   region {
-    if not is_built { empty_ordered_map@std/collections/ordered_map() }
+    if purpose != ForBuild() { empty_ordered_map@std/collections/ordered_map() }
     else if self.funcs.ask_which_function@compiler/check/hash() { self.funcs.hash_values@compiler/check/hash(shapes, self.find_written_by(growth)) }
     else { self.funcs.hash_value_names@compiler/check/hash() }
   }
@@ -206,8 +207,8 @@ fn resolve_source(src: &string) -> Named@compiler/resolve {
 
 pub fn check_program(self: Program@compiler/source, suggestions: Map[string, string],
   requested_root: string, program_module: &string, layers: Layers@compiler/resolve, os: &string)
-  -> Program@compiler/check/checked using (bundled_root@compiler/workspace, io) {
-  self.check_program_for_test(suggestions, requested_root, program_module, layers, "", os, false)
+  -> Program@compiler/check/checked using (roots@compiler/workspace, io) {
+  self.check_program_for_test(suggestions, requested_root, program_module, layers, "", os, ForErrors())
 }
 
 fn program_icon(self: &Program@compiler/source, texts: &Map[string, bytes], os: &string) -> Vec[IconImage@compiler/binary/pe] {
@@ -218,29 +219,38 @@ fn program_icon(self: &Program@compiler/source, texts: &Map[string, bytes], os: 
 }
 
 fn check_program_for_test(self: Program@compiler/source, suggestions: Map[string, string],
-  requested_root: string, program_module: &string, layers: Layers@compiler/resolve, wanted_test: &string, os: &string, is_built: bool)
-  -> Program@compiler/check/checked using (bundled_root@compiler/workspace, io) {
+  requested_root: string, program_module: &string, layers: Layers@compiler/resolve, wanted_test: &string, os: &string, purpose: Purpose)
+  -> Program@compiler/check/checked using (roots@compiler/workspace, io) {
   self.check_resolved_program(suggestions, requested_root, program_module, layers,
-    |files, at, path| read_embedded@compiler/check/declare/consts(files, &at, path), wanted_test, os, is_built)
+    |files, at, path| read_embedded@compiler/check/declare/consts(files, &at, path), wanted_test, os, purpose)
 }
 
-pub fn check_and_hash(program_path: string, root: string, os: string) -> CheckedStage@compiler/check/context using (bundled_root@compiler/workspace, io) {
+pub fn check_and_hash(program_path: string, root: string, os: string) -> CheckedStage@compiler/check/context using (roots@compiler/workspace, io) {
   let stage = find_program_at(program_path.clone(), root.clone(), os.clone()).check_stage_of(root.clone(), "");
   check_other_oses(program_path, &os, root);
   stage
 }
 
-pub fn check_other_oses(program_path: string, os: &string, root: string) -> i64 using (bundled_root@compiler/workspace, io) {
+pub fn check_other_oses(program_path: string, os: &string, root: string) -> i64 using (roots@compiler/workspace, io) {
   check_on(program_path, &target_oses@compiler/source().filter(|other| other != os), root)
 }
 
-fn check_on(program_path: string, oses: &[string], root: string) -> i64 using (bundled_root@compiler/workspace, io) {
+pub record Validity { declares_main: bool, uses: PrivateUses@compiler/check/checked }
+
+pub fn check_validity(program_path: string, root: string, os: string, purpose: Purpose) -> Validity using (roots@compiler/workspace, io) {
+  let found = find_program_at(program_path, root.clone(), os);
+  let declares_main = found.named.program.funcs.any(|f| f.name == main_function_name);
+  let uses = region { found.named.check_of(&found.source.module, &found.os, root, "", purpose).uses };
+  Validity(declares_main: declares_main, uses: uses)
+}
+
+fn check_on(program_path: string, oses: &[string], root: string) -> i64 using (roots@compiler/workspace, io) {
   match oses {
     [] => 0,
     [head, ..tail] => {
       region {
         let found = find_program_at(program_path.clone(), root.clone(), head.clone());
-        found.named.check_of(&found.source.module, &found.os, root.clone(), "", false);
+        found.named.check_of(&found.source.module, &found.os, root.clone(), "", ForErrors());
         0
       };
       check_on(program_path, tail, root)
@@ -250,28 +260,28 @@ fn check_on(program_path: string, oses: &[string], root: string) -> i64 using (b
 
 pub record NamedSource { source: LoadedProgram@compiler/workspace, named: Named@compiler/resolve, os: string }
 
-pub fn find_program_at(program_path: string, root: string, os: string) -> NamedSource using (bundled_root@compiler/workspace, io) {
+pub fn find_program_at(program_path: string, root: string, os: string) -> NamedSource using (roots@compiler/workspace, io) {
   let loaded = region { load_and_resolve_at@compiler/resolve(program_path, root, os.clone()) };
   NamedSource(source: loaded.source, named: loaded.named, os: os)
 }
 
-fn check_of(self: Named@compiler/resolve, module: &string, os: &string, root: string, wanted_test: &string, is_built: bool) -> Program@compiler/check/checked {
+fn check_of(self: Named@compiler/resolve, module: &string, os: &string, root: string, wanted_test: &string, purpose: Purpose) -> Program@compiler/check/checked {
   let root_name = if root.has_address@compiler/source() {
     root.address_part@compiler/source().identity_in@compiler/source(module, root.bare_name@compiler/source())
   } else { root };
   let suggestions = self.program.program_suggestions@compiler/resolve();
   self.program.check_program_for_test(suggestions,
-    root_name, module, self.layers, wanted_test, os, is_built)
+    root_name, module, self.layers, wanted_test, os, purpose)
 }
 
 pub fn check_stage_of(self: NamedSource, root: string, wanted_test: &string)
-  -> CheckedStage@compiler/check/context using (bundled_root@compiler/workspace, io) {
-  let checked = region { self.named.check_of(&self.source.module, &self.os, root, wanted_test, true) };
+  -> CheckedStage@compiler/check/context using (roots@compiler/workspace, io) {
+  let checked = region { self.named.check_of(&self.source.module, &self.os, root, wanted_test, ForBuild()) };
   let hashes = region { checked.hash_functions@compiler/check/hash() };
   CheckedStage@compiler/check/context(source: self.source, checked: checked, hashes: hashes)
 }
 
 pub fn check_and_hash_for_test(program_path: string, root: string, wanted_test: &string, os: string)
-  -> CheckedStage@compiler/check/context using (bundled_root@compiler/workspace, io) {
+  -> CheckedStage@compiler/check/context using (roots@compiler/workspace, io) {
   find_program_at(program_path, root.clone(), os).check_stage_of(root, wanted_test)
 }

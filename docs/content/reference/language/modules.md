@@ -43,6 +43,35 @@ arena/                 a program
 
 To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then look it up in `std/prelude/prelude.qdx`, which gives its directory. A bare name after a dot is searched first in the directory of the value's type, before the file's directory or the prelude's modules, using its receiver type (for example `fn size(self: Point`).
 
+### Packages
+
+A package is a directory with a `qdx.json` and its code in `src/`:
+
+```json
+{
+  "name": "game",
+  "version": "1.2.0"
+}
+```
+
+The name is the root of every address in the package. `@game/rules` is the directory `src/rules` of this package, and `@game` is `src` itself, wherever the package is on the disk. `version` may be left out.
+
+Several packages can be built together as a workspace. Its `qdx.json` has `members` and no name:
+
+```json
+{
+  "members": ["compiler/*", "tasks"]
+}
+```
+
+- An entry that ends in `/*` stands for every directory there that has a `qdx.json`.
+- Each member is used by its name from every other, so `@qdx_abi/layout` finds the package called `qdx_abi` in any directory. Two members cannot have one name, and no package can be called `std`.
+- Two packages cannot use each other, neither directly nor through a third.
+- A command can run in any directory of the workspace. Its messages name files from the directory of the workspace.
+- Libraries are read from `target/libs/`, or from the directory that `libs` names.
+
+A directory with no `qdx.json` in it or above it works as described before, with the directory the compiler runs in as its workspace.
+
 ### Opaque types
 
 A record or union declared `pub opaque` can be named, passed on and returned by other directories, but only its own directory can make its cases, read its fields or `match` on it. Other directories use the functions it makes `pub`. This is how a type keeps an invariant on its contents, such as a tree that must stay balanced, since no other code can build one by hand. Its fields may use the directory's private types, since no other directory sees them.

@@ -118,6 +118,18 @@ cycle_c uses 'finish' from cycle_a at cycle_c/c.qdx:3:40
 
 No directory may depend on itself, directly or through others. Each line names one use that makes a step. Move what both sides need into a directory of its own that both use, or move the declarations into one directory.
 
+## packages cannot use each other in a circle
+
+Say a workspace has two packages `a` and `b`. `a/x` calls a function of `b/p`, and `b/p` calls a function of `a/y`. No directory depends on itself here, but the two packages need each other. The program is refused with:
+
+```text
+packages cannot use each other in a circle, and these do
+a uses 'two' from b at a/src/x/x.qdx:1:23
+b uses 'three' from a at b/src/p/p.qdx:1:23
+```
+
+Each line names one use that makes a step. Move what both packages need into a third package that both use, or move the declarations into one package. Uses in tests count as well.
+
 ## expected 'fn', ... after 'pub'
 
 ```qdx

@@ -1,0 +1,153 @@
+pub const manifest_file: string = "qdx.json"
+
+const default_libs: string = "target/libs"
+
+const member_wildcard: string = "/*"
+
+#[derive(FromJson@std/encoding/json/derive)]
+record ManifestText {
+  #[rename = "$schema"] schema: Option[string], name: Option[string], version: Option[string], libs: Option[string], members: Option[Vec[string]]
+}
+
+#[derive(Equal, Show, Report)]
+pub union Manifest {
+  PackageManifest(name: string, version: Option[string], libs: string),
+  WorkspaceManifest(members: Vec[string], libs: string)
+}
+
+pub fn read_manifest(text: string) -> Result[Manifest, string] {
+  match read@std/encoding/json[ManifestText](text.clone()) {
+    Err(error) => Err(error: error.manifest_problem(&text)),
+    Ok(found) => found.check_manifest()
+  }
+}
+test read_manifest_reads_a_package {
+  read_manifest("{\"$schema\": \"qdx.schema.json\", \"name\": \"qdx_abi\", \"version\": \"1.2\"}")
+      == Ok(value: PackageManifest(name: "qdx_abi", version: Some(value: "1.2"), libs: "target/libs"))
+    and read_manifest("{\"name\": \"engine\", \"libs\": \"vendor\"}") == Ok(value: PackageManifest(name: "engine", version: None(), libs: "vendor"))
+}
+test read_manifest_reads_a_workspace {
+  read_manifest("{\"members\": [\"compiler/*\", \"tasks\"]}") == Ok(value: WorkspaceManifest(members: ["compiler/*", "tasks"].to_vec(), libs: "target/libs"))
+}
+test read_manifest_names_the_key_that_is_wrong {
+  read_manifest("{\"name\": \"a\", \"nam\": \"b\"}") == Err(error: "'nam' is no key of a manifest. The keys are $schema, name, version, libs and members")
+    and read_manifest("{\"name\": 3}") == Err(error: "'name' must be a string, and is a number")
+}
+test read_manifest_says_where_the_text_is_not_json {
+  read_manifest("{\n  \"name\": \"a\",\n}") == Err(error: "line 3, column 1 is not JSON")
+}
+
+fn check_manifest(self: ManifestText) -> Result[Manifest, string] {
+  let libs = self.libs.unwrap_or(default_libs);
+  if not libs.is_inner_path() { Err(error: path_problem("libs", &libs)) }
+  else {
+    match self.members {
+      Some(members) => if self.name != None() or self.version != None() {
+        Err(error: "a workspace has 'members' and no 'name' or 'version', so give each package its own qdx.json")
+      } else { check_members(members, libs) },
+      None() => match self.name {
+        None() => Err(error: "a manifest has a 'name' for a package or 'members' for a workspace"),
+        Some(name) => check_package(name, self.version, libs)
+      }
+    }
+  }
+}
+test check_manifest_refuses_a_package_that_is_also_a_workspace {
+  let both = ManifestText(schema: None(), name: Some(value: "a"), version: None(), libs: None(), members: Some(value: ["b"].to_vec()));
+  let neither = ManifestText(schema: None(), name: None(), version: None(), libs: None(), members: None());
+  both.check_manifest().is_err() and neither.check_manifest().is_err()
+}
+
+fn check_package(name: string, version: Option[string], libs: string) -> Result[Manifest, string] {
+  let wrong_version = match &version { Some(text) => text.version_numbers().is_empty(), None() => false };
+  if not name.is_module_name@compiler/lex() {
+    Err(error: "'" ++ name ++ "' cannot be the name of a package. Use lowercase letters, digits and underscores, starting with a letter")
+  }
+  else if wrong_version { Err(error: "'version' must be one to four numbers between dots, each at most 65535, as in 1.2.0") }
+  else { Ok(value: PackageManifest(name: name, version: version, libs: libs)) }
+}
+test check_package_refuses_a_name_no_address_could_have {
+  check_package("Engine", None(), "libs").is_err() and check_package("my-app", None(), "libs").is_err() and check_package("", None(), "libs").is_err()
+    and check_package("engine_2", Some(value: "1.0"), "libs").is_ok() and check_package("engine", Some(value: "1.x"), "libs").is_err()
+}
+
+fn check_members(members: Vec[string], libs: string) -> Result[Manifest, string] {
+  if members.is_empty() { Err(error: "'members' is empty, so the workspace has no packages") }
+  else {
+    match members.first_where(|member| not member.member_directory().is_inner_path()) {
+      Some(wrong) => Err(error: path_problem("members", wrong)),
+      None() => match members.first_twice() {
+        Some(twice) => Err(error: "'" ++ twice ++ "' is listed twice in 'members'"),
+        None() => Ok(value: WorkspaceManifest(members: members, libs: libs))
+      }
+    }
+  }
+}
+test check_members_takes_directories_inside_the_workspace {
+  check_members(["compiler/*", "examples/scores"].to_vec(), "libs").is_ok() and check_members(empty_vec(), "libs").is_err()
+    and check_members(["../other"].to_vec(), "libs").is_err() and check_members(["/home/x"].to_vec(), "libs").is_err()
+    and check_members(["a/*/b"].to_vec(), "libs").is_err() and check_members(["a", "a"].to_vec(), "libs").is_err()
+}
+
+pub fn lists_every_directory(self: &string) -> bool { self.ends_with(&member_wildcard) }
+
+pub fn member_directory(self: &string) -> string {
+  if self.lists_every_directory() { self.slice(0, self.len() - member_wildcard.len()) } else { self.clone() }
+}
+test member_directory_leaves_out_the_star {
+  "compiler/*".member_directory() == "compiler" and "tasks".member_directory() == "tasks"
+    and "compiler/*".lists_every_directory() and not "tasks".lists_every_directory()
+}
+
+fn first_twice(self: &Vec[string]) -> Option[string] {
+  let mut seen = empty_map();
+  let mut twice = None();
+  for item in self {
+    if twice == None() and seen.contains(&item) { twice = Some(value: item.clone()); }
+    seen = seen.with_entry(item.clone(), true);
+  }
+  twice
+}
+
+fn is_inner_path(self: &string) -> bool {
+  self.split("/").all(|part| part != "" and part != "." and part != ".." and not part.contains("*") and not part.contains("\\"))
+}
+test is_inner_path_stays_inside_the_project {
+  "a/b".is_inner_path() and not "".is_inner_path() and not "/a".is_inner_path() and not "a/../b".is_inner_path()
+    and not "./a".is_inner_path() and not "a/".is_inner_path() and not "a\\b".is_inner_path()
+}
+
+fn path_problem(key: &string, path: &string) -> string {
+  "'" ++ path ++ "' in '" ++ key ++ "' must be a path inside the project, written with '/' and without '.', '..' or a '/' at either end"
+}
+
+fn manifest_problem(self: &ReadError@std/encoding/json, text: &string) -> string {
+  match self {
+    NotJson(error) => error.json_problem(text),
+    DoesNotFit(path, problem) => match problem {
+      UnknownKey() => "'" ++ path ++ "' is no key of a manifest. The keys are $schema, name, version, libs and members",
+      WrongType(wanted, found) => "'" ++ path ++ "' must be " ++ wanted.with_article() ++ ", and is " ++ found.with_article(),
+      NotWhole(_) | OutOfRange(_) | MissingKey() | UnknownCase(_) => "'" ++ path ++ "' does not fit a manifest"
+    }
+  }
+}
+
+fn with_article(self: &string) -> string { (if self == "array" or self == "object" { "an " } else if self == "null" { "" } else { "a " }) ++ self }
+
+fn json_problem(self: &JsonError@std/encoding/json/scan, text: &string) -> string {
+  match self {
+    EndsEarly() => "it ends before the JSON is complete",
+    DuplicateKey(key, at) => "'" ++ key ++ "' is written twice, the second time on " ++ text.place_text(at),
+    UnexpectedCharacter(at) | InvalidNumber(at) | InvalidEscape(at) | LoneSurrogate(at) | ControlCharacter(at) | TextAfterValue(at) =>
+      text.place_text(at) ++ " is not JSON"
+  }
+}
+
+fn place_text(self: &string, at: i64) -> string {
+  let before = self.to_bytes().slice(0, at);
+  let mut line = 1;
+  let mut start = 0;
+  for index in 0..before.len() { if before.byte_at(index) == '\n' { line = line + 1; start = index + 1; } }
+  format("line {line}, column {}", at - start + 1)
+}
+test place_text_counts_lines_from_one { "ab\ncd".place_text(4) == "line 2, column 2" and "".place_text(0) == "line 1, column 1" }

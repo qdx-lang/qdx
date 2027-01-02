@@ -309,7 +309,42 @@ fn check_each_use(self: &Map[string, Vec[Use]], files: &Files@compiler/source, u
   0
 }
 
-pub opaque record Layers { edges: Map[string, Vec[Use]], tuple_sizes: Vec[i64] }
+fn package_of(self: &string) -> string { self.slice(0, self.index_of("/", 0).unwrap_or(self.len())) }
+test package_of_is_the_first_part_of_a_module { "qdx_abi/layout".package_of() == "qdx_abi" and "game".package_of() == "game" }
+
+fn between_packages(self: &Vec[Use]) -> Vec[Use] {
+  let mut seen = empty_map();
+  let mut found: Vec[Use] = empty_vec();
+  for use in self {
+    let from = use.from.package_of();
+    let to = use.to.package_of();
+    let pair = from ++ " " ++ to;
+    if from != to and not seen.contains(&pair) {
+      seen = seen.with_entry(pair, true);
+      found = found.push(Use(from: from, to: to, name: use.name.clone(), at: use.at));
+    }
+  }
+  found
+}
+test between_packages_keeps_one_use_for_each_pair {
+  let use: fn(string, string, string) -> Use = |from, to, name| Use(from: from, to: to, name: name, at: pos_at@compiler/source(1, 1, 1));
+  [use("a/x", "b/y", "f"), use("a", "b", "g"), use("a/x", "a/z", "h"), use("b/w", "a/z", "i")].to_vec().between_packages().map(|u| u.from ++ u.to ++ u.name)
+    == ["abf", "bai"].to_vec()
+}
+
+fn check_each_package(self: &Map[string, Vec[Use]], files: &Files@compiler/source, uses: &Vec[Use]) -> i64 {
+  for use in uses {
+    match self.route_from(&use.to, &use.from) {
+      NoPath(_) => {},
+      PathFound(back) => { fail@compiler/report(files, &use.at, &(packages_in_a_circle ++ ([use.clone()].to_vec() ++ back).steps_text(files))) }
+    }
+  }
+  0
+}
+
+const packages_in_a_circle: string = "packages cannot use each other in a circle, and these do"
+
+pub opaque record Layers { edges: Map[string, Vec[Use]], packages: Map[string, Vec[Use]], tuple_sizes: Vec[i64] }
 
 pub fn sizes_of_tuples(self: &Layers) -> Vec[i64] { self.tuple_sizes.clone() }
 
@@ -327,17 +362,29 @@ fn check_no_cycles(self: Resolver, prog: &Program@compiler/source) -> Layers {
   let all = found.uses.in_key_order(&empty_vec());
   let edges = all.clone().reverse().adjacency_of(empty_map());
   edges.check_each_use(found.r.types.files, &all);
-  Layers(edges: edges, tuple_sizes: found.tuple_sizes.entries().map(|e| e.key).sort())
+  let pairs = all.between_packages();
+  let packages = pairs.clone().reverse().adjacency_of(empty_map());
+  packages.check_each_package(found.r.types.files, &pairs);
+  Layers(edges: edges, packages: packages, tuple_sizes: found.tuple_sizes.entries().map(|e| e.key).sort())
 }
 
-pub fn no_layers() -> Layers { Layers(edges: empty_map(), tuple_sizes: [0].to_vec()) }
+pub fn no_layers() -> Layers { Layers(edges: empty_map(), packages: empty_map(), tuple_sizes: [0].to_vec()) }
 
 fn found_use_cycle(self: &Layers, files: &Files@compiler/source, from: string, to: string, name: string, at: &Pos@compiler/source) -> Option[string] {
   if from == to or to.len() == 0 or to.is_outside_the_rule()
     or from.may_use_each_other(&to) { None() }
   else {
     match self.edges.route_from(&to, &from) {
-      NoPath(_) => None(),
+      NoPath(_) => {
+        let (one, other) = (from.package_of(), to.package_of());
+        if one == other { None() }
+        else {
+          match self.packages.route_from(&other, &one) {
+            NoPath(_) => None(),
+            PathFound(back) => Some(value: packages_in_a_circle ++ ([Use(from: one, to: other, name: name, at: at)].to_vec() ++ back).steps_text(files))
+          }
+        }
+      },
       PathFound(back) => {
         let u = Use(from: from, to: to, name: name, at: at);
         Some(value: "directories depend on each other:" ++ ([u].to_vec() ++ back).steps_text(files))
@@ -354,7 +401,7 @@ test found_use_cycle_skips_same_empty_and_core_and_detects_cycle {
     .with_entry("<qdx>", [Use(from: "<qdx>", to: "app", name: "a", at: at)].to_vec())
     .with_entry("app", [Use(from: "app", to: "app", name: "a", at: at)].to_vec())
     .with_entry("", [Use(from: "", to: "app", name: "a", at: at)].to_vec());
-  let l = Layers(edges: edges, tuple_sizes: empty_vec());
+  let l = Layers(edges: edges, packages: empty_map(), tuple_sizes: empty_vec());
   l.found_use_cycle(&one_file@compiler/source("a.qdx"), "app", "app", "x", &at) == None()
     and l.found_use_cycle(&one_file@compiler/source("a.qdx"), "app", "", "x", &at) == None()
     and l.found_use_cycle(&one_file@compiler/source("a.qdx"), "app", "<qdx>", "x", &at) == None()

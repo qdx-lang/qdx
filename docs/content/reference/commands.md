@@ -191,6 +191,26 @@ A report's size depends on what differs, not on how large the values are. The sh
 
 The runner below builds this executable itself. It is shown here because its reports are what the runner prints.
 
+## Check a project
+
+```sh
+bootstrap/qdx check [<package or directory>] [--unused]
+```
+
+Checks all the code of a project without building or running it. `qdx build` checks only what `main` reaches outside its own directory, and `qdx test` only the directories that have tests, so a directory with neither can stay broken unseen. `qdx check` checks every declaration in every directory under `src/`, used or not. That includes generic functions, `impl`s, the bodies of tests and the branches for every OS. A `main` must also be one that `qdx build` accepts.
+
+- With no argument it checks the package the command runs in. At the root of a workspace it checks every member.
+- With the directory of a package, as in `qdx check compiler/abi`, it checks that package. With one source directory it checks only that directory.
+- Every directory reports all of its mistakes, in the order of the directories. A mistake that several directories meet is shown once. A mistake in the syntax or in a name stops the check of its directory at that point, and the other OSes of a directory are checked once the first has no mistakes.
+- It prints nothing and exits with 0 when everything is valid, and exits with 1 otherwise.
+- A pinned library is checked only as far as the project uses it.
+
+With `--unused`, it also lists each function that is not `pub` and that no `main`, `pub` function, `impl` or constant reaches on any OS. A function that only tests reach is listed too. The command exits with 1 when it lists any:
+
+```text
+src/main.qdx:3:1: 'spare' is never used
+```
+
 ## Run the tests
 
 ```sh

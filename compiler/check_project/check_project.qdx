@@ -1,0 +1,143 @@
+fn source_directories(directory: &string) -> Vec[string] using (io) {
+  let names = file_names@std/os(&(if directory == "" { "." } else { directory.clone() })).unwrap().sort();
+  let mut found: Vec[string] = if directory != "" and names.any(|name| name.ends_with(&source_ending@compiler/workspace)) { [directory.clone()].to_vec() } else { empty_vec() };
+  for name in names {
+    let path = if directory == "" { name.clone() } else { directory ++ "/" ++ name };
+    if name.is_module_name@compiler/lex() and is_directory@std/os(&path) and path != output_directory@compiler/test/run {
+      found = found ++ source_directories(&path);
+    }
+  }
+  found
+}
+
+fn chosen_sources(program: &Option[string]) -> Option[Vec[string]] using (roots@compiler/workspace) {
+  let known = roots@compiler/workspace;
+  match program {
+    Some(path) => known.source_of_package(&path).map(|source| [source].to_vec()),
+    None() =>
+      if not known.has_manifest { Some(value: [""].to_vec()) }
+      else {
+        match known.source_around_start() {
+          Some(source) => Some(value: [source].to_vec()),
+          None() => Some(value: known.package_sources())
+        }
+      }
+  }
+}
+
+const tests_function: string = "run_tests@std/test"
+
+fn check_directory(path: &string, unused: bool) -> i64 using (roots@compiler/workspace, io) {
+  let purpose = if unused { ForUnused@compiler/check() } else { ForErrors@compiler/check() };
+  let mut uses = no_uses@compiler/check/checked();
+  for os in target_oses@compiler/source() {
+    let found = region { check_validity@compiler/check(path.clone(), tests_function, os.clone(), purpose) };
+    if found.declares_main {
+      region { check_validity@compiler/check(path.clone(), main_function_name@compiler/check, os.clone(), ForErrors@compiler/check()); 0 };
+    };
+    uses = PrivateUses@compiler/check/checked(used: uses.used ++ found.uses.used, unused: uses.unused ++ found.uses.unused);
+  }
+  let never_used = uses.unused_everywhere();
+  for line in &never_used { print_error_part("{}\n", line); }
+  if never_used.len() == 0 { 0 } else { status_failure }
+}
+
+fn unused_everywhere(self: &PrivateUses@compiler/check/checked) -> Vec[string] {
+  let mut known = self.used.fold(empty_map(), |all, line| all.with_entry(line.clone(), true));
+  let mut found: Vec[string] = empty_vec();
+  for line in &self.unused {
+    if not known.contains(&line) {
+      known = known.with_entry(line.clone(), true);
+      found = found.push(line.clone());
+    }
+  }
+  found
+}
+test unused_everywhere_leaves_out_what_one_system_uses {
+  PrivateUses@compiler/check/checked(used: ["b"].to_vec(), unused: ["a", "b", "a", "c"].to_vec()).unused_everywhere() == ["a", "c"].to_vec()
+}
+
+fn separate_errors(self: &string) -> Vec[string] {
+  let mut errors: Vec[string] = empty_vec();
+  for line in self.lines() {
+    if line.starts_with(" ") and errors.len() > 0 {
+      let (before, last) = (errors.without_last().to_vec(), errors.at(errors.len() - 1).clone());
+      errors = before.push(last ++ "\n" ++ line);
+    } else { errors = errors.push(line.clone()); }
+  }
+  errors
+}
+test separate_errors_keeps_the_lines_below_an_error_with_it {
+  "a.qdx:1:1: error: one\n  more\nb.qdx:1:1: error: two\n".separate_errors() == ["a.qdx:1:1: error: one\n  more", "b.qdx:1:1: error: two"].to_vec()
+}
+
+const check_subcommand: string = "check"
+
+const unused_option: string = "--unused"
+
+fn directory_check_arguments(directory: string, unused: bool) -> Vec[string] {
+  [check_subcommand, directory].to_vec() ++ (if unused { [unused_option].to_vec() } else { empty_vec() })
+}
+test directory_check_arguments_ask_each_directory_the_same {
+  directory_check_arguments("std/os", true) == ["check", "std/os", "--unused"].to_vec() and directory_check_arguments("a", false) == ["check", "a"].to_vec()
+}
+
+const output_root: string = "build/check/"
+
+fn errors_of(self: &RunningDirectory@compiler/test/run, status: i64) -> Vec[string] using (io) {
+  let errors = read_file@std/os(&self.written_path).unwrap().readable@compiler/report().separate_errors();
+  if status == 0 { empty_vec() }
+  else if errors.len() == 0 { ["error: the check of '" ++ self.directory ++ "' ended with status " ++ status.to_text() ++ " and gave no reason"].to_vec() }
+  else { errors }
+}
+
+record Running { at: i64, directory: RunningDirectory@compiler/test/run }
+
+record Checked { at: i64, errors: Vec[string] }
+
+fn checked_directories(directories: &Vec[string], unused: bool) -> Vec[Checked] using (io) {
+  let runner = runner_image@compiler/test/run();
+  let width = available_cpus@std/os();
+  let mut next = 0;
+  let mut running: Vec[Running] = empty_vec();
+  let mut done: Vec[Checked] = empty_vec();
+  while next < directories.len() or running.len() > 0 {
+    if next < directories.len() and running.len() < width {
+      let directory = directories.at(next).clone();
+      let started = start_directory@compiler/test/run(&runner, &output_root, directory.clone(), &directory_check_arguments(directory, unused));
+      running = running.push(Running(at: next, directory: started));
+      next = next + 1;
+    } else {
+      let (at, status) = wait_any@std/os/exec(&running.map(|one| one.directory.child)).unwrap();
+      done = done.push(Checked(at: running.at(at).at, errors: running.at(at).directory.errors_of(status.code())));
+      running = running.slice(0, at) ++ running.slice(at + 1, running.len());
+    }
+  }
+  runner.close();
+  done.sort_by(|one| one.at)
+}
+
+fn check_directories(directories: &Vec[string], unused: bool) -> i64 using (io) {
+  let mut seen: Map[string, bool] = empty_map();
+  for checked in checked_directories(directories, unused) {
+    for error in checked.errors {
+      if not seen.contains(&error) {
+        print_error_part("{}\n", error);
+        seen = seen.with_entry(error.clone(), true);
+      }
+    }
+  }
+  if seen.len() == 0 { 0 } else { status_failure }
+}
+
+pub fn check_command(program: Option[string], unused: bool) -> i64 using (roots@compiler/workspace, io) {
+  let named = program.map(|path| path.from_start@compiler/workspace());
+  match chosen_sources(&named) {
+    None() => check_directory(&named.unwrap_or("."), unused),
+    Some(sources) => {
+      let mut directories: Vec[string] = empty_vec();
+      for source in sources { directories = directories ++ source_directories(&source); }
+      check_directories(&directories, unused)
+    }
+  }
+}

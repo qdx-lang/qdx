@@ -36,7 +36,7 @@ Seeded generated inputs with shrinking, in the style of Hypothesis and determini
 ## Order of work
 
 1. Tests after the functions of a `trait` or an `impl`. (Built.)
-2. `cases/` and `qdx test --cases`, in step 2 of the order of work in `manifest.md`.
+2. `cases/` and `qdx test --cases`, in step 5 of the order of work in `manifest.md`.
 3. Generated inputs, on the engine of `fuzzing.md`.
 
 ## Sources

@@ -1,0 +1,198 @@
+#[derive(Clone)]
+pub record Roots { beside: string, libs: string, packages: Map[string, string], has_manifest: bool, started_in: string }
+
+const libraries_without_manifest: string = "build/libs"
+
+pub fn plain_roots(beside: string) -> Roots {
+  Roots(beside: beside, libs: libraries_without_manifest, packages: empty_map(), has_manifest: false, started_in: "")
+}
+
+const source_directory: string = "src"
+
+const directory_above: string = ".."
+
+fn join(self: &string, name: &string) -> string { if self == "" { name.clone() } else if name == "" { self.clone() } else { self ++ "/" ++ name } }
+test join_leaves_out_an_empty_part { "a".join("b") == "a/b" and "".join("b") == "b" and "a".join("") == "a" }
+
+fn parent(self: &string) -> string { let end = self.after_last_slash@std/os(self.len()); if end == 0 { "" } else { self.slice(0, end - 1) } }
+test parent_ends_at_nothing { "/a/b".parent() == "/a" and "/a".parent() == "" and "a".parent() == "" }
+
+fn below(self: &string, root: &string) -> Option[string] {
+  if self == root { Some(value: "") }
+  else if root == "" { Some(value: self.clone()) }
+  else if self.starts_with(&(root ++ "/")) { Some(value: self.slice(root.len() + 1, self.len())) }
+  else { None() }
+}
+test below_gives_the_way_from_a_directory_to_one_inside_it {
+  "a/b/c".below("a") == Some(value: "b/c") and "a".below("a") == Some(value: "") and "ab".below("a") == None() and "a".below("") == Some(value: "a")
+}
+
+record Found { directory: string, manifest: Manifest@compiler/manifest }
+
+fn manifest_at(directory: &string, shown: &string) -> Option[Manifest@compiler/manifest] {
+  let path = directory ++ "/" ++ manifest_file@compiler/manifest;
+  if not is_file@std/os(&path) { None() }
+  else {
+    match read_manifest@compiler/manifest(source_text(&path)) {
+      Ok(manifest) => Some(value: manifest),
+      Err(problem) => fail_program@compiler/report("in " ++ shown.join(&manifest_file@compiler/manifest) ++ ", " ++ problem)
+    }
+  }
+}
+
+fn manifests_above(directory: string, shown: string, so_far: Vec[Found]) -> Vec[Found] {
+  if directory == "" { so_far }
+  else {
+    let found = match manifest_at(&directory, &shown) { Some(manifest) => so_far.push(Found(directory: directory.clone(), manifest: manifest)), None() => so_far };
+    manifests_above(directory.parent(), shown.join(&directory_above), found)
+  }
+}
+
+fn listed_directories(members: &Vec[string], root: &string) -> Vec[string] {
+  let mut listed: Vec[string] = empty_vec();
+  for member in members {
+    let base = member.member_directory@compiler/manifest();
+    if member.lists_every_directory@compiler/manifest() {
+      let full = root ++ "/" ++ base;
+      let names = if is_directory@std/os(&full) { file_names@std/os(&full).unwrap().sort() } else { empty_vec() };
+      for name in names { if is_file@std/os(&(full ++ "/" ++ name ++ "/" ++ manifest_file@compiler/manifest)) { listed = listed.push(base.join(&name)); } }
+    } else { listed = listed.push(base); }
+  }
+  listed
+}
+
+fn packages_in(root: &string, directories: &Vec[string]) -> Map[string, string] {
+  let mut packages: Map[string, string] = empty_map();
+  for directory in directories {
+    let place = root ++ "/" ++ directory;
+    match manifest_at(&place, &directory) {
+      None() => fail_program@compiler/report("the workspace lists '" ++ directory ++ "', which has no " ++ manifest_file@compiler/manifest),
+      Some(manifest) => match manifest {
+        WorkspaceManifest(..) => fail_program@compiler/report("the workspace lists '" ++ directory ++ "', which is a workspace itself"),
+        PackageManifest(name, _, _) => {
+          match packages.value_of(&name) {
+            Some(other) => fail_program@compiler/report("'" ++ other ++ "' and '" ++ directory ++ "' are both called '" ++ name ++ "', and a name is taken once"),
+            None() => {}
+          };
+          packages = packages.with_entry(name, directory.clone());
+        }
+      }
+    }
+  }
+  packages
+}
+
+pub record Place { root: string, roots: Roots }
+
+pub fn find_place(beside: string) -> Place using (io) {
+  let start = current_directory@std/os().unwrap();
+  let above = manifests_above(start.clone(), "", empty_vec());
+  let workspace = above.first_where(|found| match &found.manifest {
+    WorkspaceManifest(members, _) => found.directory == start or above.at(0).directory == found.directory
+      or listed_directories(&members, &found.directory).contains(&above.at(0).directory.below(&found.directory).unwrap()),
+    PackageManifest(..) => false
+  });
+  match workspace {
+    Some(found) => match &found.manifest {
+      WorkspaceManifest(members, libs) => place_of(beside, &start, &found.directory, packages_in(&found.directory, &listed_directories(&members, &found.directory)), libs.clone()),
+      PackageManifest(..) => panic("a package was taken for a workspace")
+    },
+    None() => match above.get(0) {
+      None() => Place(root: start, roots: plain_roots(beside)),
+      Some(found) => match &found.manifest {
+        PackageManifest(name, _, libs) => place_of(beside, &start, &found.directory, empty_map().with_entry(name.clone(), ""), libs.clone()),
+        WorkspaceManifest(..) => panic("a workspace was not found again")
+      }
+    }
+  }
+}
+
+fn place_of(beside: string, start: &string, root: &string, packages: Map[string, string], libs: string) -> Place {
+  match packages.value_of(&library_module@compiler/source) {
+    Some(directory) => if root.join(directory) ++ "/" != beside ++ library_module@compiler/source ++ "/" {
+      fail_program@compiler/report("no package can be called 'std', because that is the library of qdx")
+    },
+    None() => {}
+  };
+  for package in packages.entries() {
+    let source = package.value.join(&source_directory);
+    if not is_directory@std/os(&(root ++ "/" ++ source)) {
+      fail_program@compiler/report("the code of the package '" ++ package.key ++ "' belongs in '" ++ source ++ "', and there is no such directory")
+    };
+  }
+  Place(root: root.clone(), roots: Roots(beside: beside, libs: libs, packages: packages, has_manifest: true, started_in: start.below(root).unwrap()))
+}
+
+fn library_source(beside: &string) -> string {
+  let whole = beside ++ library_module@compiler/source;
+  if is_directory@std/os(&(whole ++ "/" ++ source_directory)) { whole ++ "/" ++ source_directory } else { whole }
+}
+
+fn with_rest(self: &string, module: &string) -> string { self.join(&module.slice((module.root_of().len() + 1).min(module.len()), module.len())) }
+test with_rest_puts_the_rest_of_a_module_below_its_root { "a/src".with_rest("qdx_abi/layout") == "a/src/layout" and "a/src".with_rest("qdx_abi") == "a/src" }
+
+pub fn directory_of(self: &string) -> string using (roots, io) {
+  let root = self.root_of();
+  if root == library_module@compiler/source { library_source(&roots.beside).with_rest(self) }
+  else {
+    match roots.packages.value_of(&root) {
+      Some(directory) => directory.join(&source_directory).with_rest(self),
+      None() =>
+        if roots.has_manifest { roots.libs ++ "/" ++ self }
+        else if is_directory@std/os(&root) { self.clone() }
+        else if is_directory@std/os(&(roots.libs ++ "/" ++ root)) { roots.libs ++ "/" ++ self }
+        else if is_directory@std/os(&(roots.beside ++ root)) { roots.beside ++ self }
+        else { self.clone() }
+    }
+  }
+}
+
+fn shown_directory(self: &string) -> string using (roots, io) {
+  if roots.packages.contains(&self.root_of()) { self.directory_of() } else { self.clone() }
+}
+
+#[derive(Equal, Show, Report)]
+pub record ProgramPlace { module: string, directory: string }
+
+fn place_in(self: &Map[string, string], path: &string) -> Option[ProgramPlace] {
+  let wanted = if path == "." { "" } else { path.clone() };
+  let mut found: Option[ProgramPlace] = None();
+  for package in self.entries() {
+    let source = package.value.join(&source_directory);
+    if wanted == package.value { found = Some(value: ProgramPlace(module: package.key.clone(), directory: source.clone())); }
+    match wanted.below(&source) {
+      Some(rest) => { found = Some(value: ProgramPlace(module: package.key.join(&rest), directory: wanted.clone())); },
+      None() => {}
+    }
+  }
+  found
+}
+test place_in_takes_a_package_or_a_directory_of_its_source {
+  let packages = empty_map().with_entry("qdx_abi", "compiler/abi").with_entry("tasks", "tasks");
+  packages.place_in("compiler/abi") == Some(value: ProgramPlace(module: "qdx_abi", directory: "compiler/abi/src"))
+    and packages.place_in("compiler/abi/src/layout") == Some(value: ProgramPlace(module: "qdx_abi/layout", directory: "compiler/abi/src/layout"))
+    and packages.place_in("compiler") == None() and empty_map().with_entry("game", "").place_in(".") == Some(value: ProgramPlace(module: "game", directory: "src"))
+}
+
+pub fn package_sources(self: &Roots) -> Vec[string] { self.packages.entries().map(|package| package.value.join(&source_directory)).sort() }
+
+pub fn source_of_package(self: &Roots, path: &string) -> Option[string] {
+  let wanted = if path == "." { "" } else { path.clone() };
+  self.packages.entries().first_where(|package| package.value == wanted).map(|package| package.value.join(&source_directory))
+}
+
+pub fn source_around_start(self: &Roots) -> Option[string] {
+  self.packages.entries().first_where(|package| package.value == "" or self.started_in.below(&package.value) != None())
+    .map(|package| package.value.join(&source_directory))
+}
+test source_around_start_is_the_package_the_command_began_in {
+  let started: fn(string) -> Roots = |directory| Roots(beside: "", libs: "", packages: empty_map().with_entry("qdx_abi", "compiler/abi").with_entry("tasks", "tasks"), has_manifest: true, started_in: directory);
+  started("compiler/abi/src/layout").source_around_start() == Some(value: "compiler/abi/src") and started("").source_around_start() == None()
+    and started("").package_sources() == ["compiler/abi/src", "tasks/src"].to_vec()
+    and started("").source_of_package("tasks") == Some(value: "tasks/src") and started("").source_of_package("compiler/abi/src") == None()
+}
+
+pub fn from_start(self: string) -> string using (roots) {
+  let clean = self.trim_program();
+  if roots.started_in == "" or clean.starts_with("/") { clean } else if clean == "." { roots.started_in.clone() } else { roots.started_in.join(&clean) }
+}

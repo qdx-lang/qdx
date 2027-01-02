@@ -39,6 +39,13 @@ union QdxCommand {
     #[after_dash, help = "Arguments passed to the program."]
     arguments: Vec[string]
   ),
+  #[about = "Check all the code of a project on every OS, without building it."]
+  Check(
+    #[positional, help = "A package or one source directory. [default: the package of this directory, or every package of the workspace]"]
+    program: Option[string],
+    #[help = "Also list the functions that no main, pub function, impl or constant uses."]
+    unused: bool
+  ),
   #[about = "Report where a program built with --profile spent its work."]
   Profile(
     #[positional, help = "The .profile file the program wrote."]
@@ -122,23 +129,27 @@ fn test_target(name: &Option[string], mutants: bool, coverage: bool) -> Target@c
 
 const profile_ending: string = ".profile"
 
+const default_output: string = "build/out"
+
 fn run_command(program: Option[string], profile: bool, layout_seed: Option[i64], target: &Option[string],
   arguments: &Vec[string]) -> i64 {
-  let program_name = program.unwrap_or(".").trim_program@compiler/workspace();
+  let program_name = program.unwrap_or(".").from_start@compiler/workspace();
   let chosen = chosen_target(target, "run");
-  let written = run_directory ++ own_id@std/os().to_text() ++ profile_ending;
+  let written = run_path(&profile_ending);
   let measure = if profile { WriteProfile@compiler/runtime/profile(path: written.clone()) } else { Unmeasured@compiler/runtime/profile() };
   let image = compile@compiler/link(program_name.clone(), chosen, measure, &None(), layout_seed, "main",
     quiet_ir_debug@compiler/link()).files.executable;
+  make_directories@std/os(&run_directory);
+  let place = run_path(&".exe");
+  return_to_start();
   if profile {
-    make_directories@std/os(&run_directory);
-    let status = if chosen.runs_from_memory() { ran_as_child(&image, arguments) } else { ran_from_file(&image, arguments) };
+    let status = if chosen.runs_from_memory() { ran_as_child(&image, arguments) } else { ran_from_file(&place, &image, arguments) };
     if is_file@std/os(&written) { print_error_part("{}", profile_of(&written).profile_text(false)); }
     remove_tree@std/os(&written);
     status
   }
   else if chosen.runs_from_memory() { ran_from_memory(&image, &([program_name].to_vec() ++ arguments.clone())) }
-  else { ran_from_file(&image, arguments) }
+  else { ran_from_file(&place, &image, arguments) }
 }
 
 fn profile_of(path: &string) -> Profile@compiler/profile {
@@ -177,15 +188,20 @@ fn ran_from_memory(image: &bytes,arguments: &Vec[string]) -> i64 {
 
 const run_directory: string = "build/run/"
 
-fn ran_from_file(image: &bytes,arguments: &Vec[string]) -> i64 {
-  let path = run_directory ++ own_id@std/os().to_text() ++ ".exe";
-  make_directories@std/os(&run_directory);
-  written_file@compiler/workspace(&path, image, mode_executable@std/os);
+fn run_path(ending: &string) -> string { current_directory@std/os().unwrap() ++ "/" ++ run_directory ++ own_id@std/os().to_text() ++ ending }
+
+fn return_to_start() -> i64 {
+  set_current_directory@std/os(&".".from_start@compiler/workspace()).unwrap();
+  0
+}
+
+fn ran_from_file(path: &string, image: &bytes, arguments: &Vec[string]) -> i64 {
+  written_file@compiler/workspace(path, image, mode_executable@std/os);
   let status = match command_of@std/os/exec(path.clone(), &arguments).spawn() {
     Err(e) => Err(error: e),
     Ok(ch) => ch.wait()
   };
-  remove_tree@std/os(&path);
+  remove_tree@std/os(path);
   match status {
     Err(_) => panic("cannot run the compiled program"),
     Ok(st) => st.code()
@@ -211,7 +227,7 @@ fn written_beside(self: &Vec[OutputFile@compiler/binary]) -> i64 {
 fn build_command(program: Option[string], output: string, profile: bool, symbols: bool, stats: bool,
   debug: IrDebug@compiler/link, layout_seed: Option[i64], target: &Option[string]) -> i64 {
   let measure = if profile { WriteProfile@compiler/runtime/profile(path: profile_beside(&output)) } else { Unmeasured@compiler/runtime/profile() };
-  let compiled = compile@compiler/link(program.unwrap_or(".").trim_program@compiler/workspace(),
+  let compiled = compile@compiler/link(program.unwrap_or(".").from_start@compiler/workspace(),
     chosen_target(target, "build"), measure, &(if symbols { Some(value: output.clone()) } else { None() }), layout_seed, "main", debug);
   ensure_parent_dir(&output);
   written_file@compiler/workspace(&output, &compiled.files.executable, mode_executable@std/os);
@@ -242,7 +258,11 @@ const fn command_names() -> Vec[string] {
 fn main() -> i64 {
   match ran_external@compiler/external(&args@std/os(), &$(command_names())) {
     Some(status) => status,
-    None() => with bundled_root@compiler/workspace = bundle_root_beside_compiler@compiler/workspace() { command() }
+    None() => {
+      let place = find_place@compiler/workspace(bundle_root_beside_compiler@compiler/workspace());
+      set_current_directory@std/os(&place.root).unwrap();
+      with roots@compiler/workspace = place.roots { command() }
+    }
   }
 }
 
@@ -250,7 +270,7 @@ fn command() -> i64 {
   match parse_command@std/cli[QdxCommand]("qdx") {
     Build(program, output, profile, symbols, stats, verify, dump_ir, print_after, only_function, layout_seed, target) => {
       libraries_ready@compiler/libs();
-      build_command(program, output, profile, symbols, stats,
+      build_command(program, if output == default_output { output } else { output.from_start@compiler/workspace() }, profile, symbols, stats,
         IrDebug@compiler/link(verify: verify, dump_ir: dump_ir, print_after: print_after, only_function: only_function),
         layout_seed, &target)
     },
@@ -258,7 +278,11 @@ fn command() -> i64 {
       libraries_ready@compiler/libs();
       run_command(program, profile, layout_seed, &target, &arguments)
     },
-    Profile(file, all) => { print_part("{}", profile_of(&file).profile_text(all)); 0 },
+    Check(program, unused) => {
+      libraries_ready@compiler/libs();
+      check_command@compiler/check_project(program, unused)
+    },
+    Profile(file, all) => { print_part("{}", profile_of(&file.from_start@compiler/workspace()).profile_text(all)); 0 },
     Test(program, filter, no_cache, mutants, coverage, target) => {
       libraries_ready@compiler/libs();
       test_command@compiler/test(program, filter, no_cache, mutants, coverage, test_target(&target, mutants, coverage))

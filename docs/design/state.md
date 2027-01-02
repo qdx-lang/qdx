@@ -52,6 +52,6 @@ body.splice_joins(pieces, &mut names)
 ```
 
 - **Why `ambient mut` goes.** It was added when a function had to return the state it changed, and passing an old counter by mistake was a silent bug. `&mut` parameters came later and solve both, and the call shows the change.
-- **Why the read-only ones go.** Apart from `io` and `arguments`, which become permissions, the repository has nine, and `std` has none of them. One of the nine, `bundled_root`, is already written in 21 `using` lists.
+- **Why the read-only ones go.** Apart from `io` and `arguments`, which become permissions, the repository has nine, and `std` has none of them. One of the nine, `roots`, is already written in 31 `using` lists.
 - **What it costs.** A value needed deep down is passed through every function on the way.
 - **When.** After `C2`, which replaces `io` and `arguments`, and after `O1`, whose closures can change a captured `&mut`. `const` waits for neither.
