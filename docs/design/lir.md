@@ -1,6 +1,6 @@
 # Target-independent SSA LIR (`B2`)
 
-Status: approved, 20 December 2026. Scheduled after `O1` (so `ir → lir` lowers directly from the final ownership and memory model), ahead of the remaining Stage 1 (`P10g`–`P10i`) and Stage 2 (`P12`–`P14`) performance passes.
+Status: approved, 20 December 2026. On 2 January 2027 it was moved before step 6 of `O1`, because it is now made from MIR (`packages.md`), and the steps of `O1` from there on are written for MIR. What `O1` changes in memory then changes how MIR is lowered, in one place. The text below still describes lowering from the nested form of `compiler/ir/`, and is brought up to MIR together with `mir.md`. It comes ahead of the remaining Stage 1 (`P10g`–`P10i`) and Stage 2 (`P12`–`P14`) performance passes.
 
 ## Problem
 

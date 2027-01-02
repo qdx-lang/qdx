@@ -1,6 +1,6 @@
 # The packages of the compiler
 
-Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_target` is built. `qdx_x86` is built. The others follow one at a time, from the lowest up.
+Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_target` is built. `qdx_x86` is built without `features.qdx`. `qdx_object` is designed. The others follow in the order under "The order".
 
 ## How a package is designed
 
@@ -19,6 +19,41 @@ Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possi
 parse                 uses span and lexer, and turns lengths into positions
 span   lexer   abi    use nothing of each other
 ```
+
+## The order
+
+A part moves into a package once, in the shape it keeps. So what is going to be rewritten is not made a package as it is. This matters for the middle of the compiler, which gets two new forms of a program.
+
+- **`qdx_mir`** has the job MIR has in `rustc`. It has flat blocks that jump to each other, variables with a number and a type, places such as `s.a.b`, and steps that say where a value is moved, borrowed or dropped. It takes the place of the nested form in `compiler/qdx/src/ir`. Its design is `mir.md`, which is not written yet.
+- **`qdx_lir`** has the job of the form of LLVM. It is SSA with numbers, addresses, loads and stores (`lir.md`).
+
+```
+now    checked tree -> ir -> codegen and x86
+new    checked tree -> qdx_mir -> qdx_lir -> qdx_codegen
+```
+
+The new way is built beside the old one. The tests and the fuzzer compare what the programs of both do. The old one goes when the programs of the new one are about as fast.
+
+1. The features in `qdx_x86` and the level in `qdx_target`, then `qdx_object`. Nothing below changes their shape.
+2. `mir.md`, and `lir.md` brought up to it. Both decide what the packages beside them look like.
+3. The syntax tree and types of `source`, then the checked tree with the builtins and the hashes.
+4. `qdx_mir`, and the check of moves and borrows on it.
+5. `qdx_lir`, made from it.
+6. `qdx_codegen` and `qdx_runtime`, made for `qdx_lir`. Picking the form of an instruction and the order of code, which are in `compiler/qdx/src/x86` today, are written again there.
+7. The folders `ir`, `codegen`, `places`, `destination`, `runtime` and `x86` are deleted.
+8. `O1` from step 6 of `ownership.md`, which places every drop on MIR.
+
+`parse` and `resolve` can follow at any time after 3, and the rest of `check` after 4.
+
+Counted on 2 January 2027, `ir`, `places`, `runtime` and `codegen` use only three parts of `check`, which are `checked`, `builtins` and `hash`. Those are about 4,500 of its 26,100 lines and use nothing else of it. So none of this waits for the parser, the names or the rest of the checker.
+
+`runtime` is two things. 1,103 of its lines are the same for every program, and those are `qdx_runtime`. The code in `regions` and `closures` is made from the types of one program, which `rustc` does in `rustc_mir_transform/shim.rs`, so it is not part of it. Parts of `qdx_runtime` can become ordinary `qdx` in `std` later. How much is not looked into yet.
+
+## Packages that others can use
+
+`qdx_x86` and `qdx_object` know nothing of `qdx`, so a compiler, a linker or a debugger written in `qdx` could use them. They stay in this repository and are published from it one by one, as `cranelift-assembler-x64` is from the repository of Wasmtime. A change to the language then still reaches them in the same commit as the compiler. `qdx add` of a workspace member (`manifest.md`) is what makes this possible, and it is not built yet.
+
+Such a package takes everything it needs from its caller, and has no name, text or limit in it that is a choice of the compiler.
 
 ## Where macros run
 
@@ -137,7 +172,7 @@ The compiler writes the same programs as before it was built.
 
 - **Job.** Say which targets there are and what each one needs.
 - **In.** The name of a target, as `x86_64-linux`.
-- **Out.** Its processor, its OS, the oldest version it runs on, and whether its programs can run from memory.
+- **Out.** Its processor and the level it needs, its OS, the oldest version it runs on, and whether its programs can run from memory.
 - **Must not know.** Registers, instructions, file formats, and the types of a program.
 - **Uses.** Nothing.
 
@@ -165,6 +200,7 @@ compiler/x86/src/
   rex.qdx             how most instructions begin, and how their operands are written
   vex.qdx             how vector instructions and some others begin
   encoding.qdx        the description of an instruction, and writing one from it
+  features.qdx        what a processor can have, and what each level has
   instructions/       the descriptions, a file for each kind, as mov.qdx, add.qdx, shift.qdx and jmp.qdx,
                       and the beginnings they share in forms.qdx
 compiler/x86/fuzz/    a program that has objdump read random instructions back
@@ -176,14 +212,66 @@ compiler/x86/fuzz/    a program that has objdump read random instructions back
 | `operands.qdx` | `mem.rs` |
 | `rex.qdx`, `vex.qdx` | `rex.rs`, `vex.rs` |
 | `encoding.qdx` | `meta/src/dsl/encoding.rs`, `meta/src/generate/format.rs` |
+| `features.qdx` | `features.rs`, `meta/src/dsl/features.rs`, and the levels in `codegen/meta/src/isa/x86.rs` |
 | `instructions/` | `meta/src/instructions/` |
 
 - **An instruction is described once, on one line,** close to how the manual of Intel writes it. Cranelift writes `rex(0x3).w().r()` for adding a register or memory of 64 bits to a register. Here the same line is a constant made by a `const fn`, so the compiler works it out and no build script is needed. Cranelift generates Rust code from its lines. What many lines share is a `const fn` of its own in `forms.qdx`, so `vector("\xFE")` is the whole description of `vpaddd`.
 - **Registers are operands.** `mov_rcx_rax` and 169 others like it had a register in their name and bytes of their own. Now there is one description for each form of an instruction.
 - **Each form has its own name.** Adding two registers can be written in two ways of the same length. Where the code generator used both, it now uses one.
 - **No other package writes the bytes of an instruction.** Before, 90 places in 23 files did. What is left outside is data, and the `int3` that fills the room between functions.
-- **A distance that is not known yet** is left to the code generator. `qdx_x86` writes the bytes before it. Labels, jumps to them and the order of code stay in the code generator, as in `machinst/buffer.rs` of Cranelift. The tree of code in `x86/code.qdx` goes there.
+- **A distance that is not known yet** is left to the caller. `qdx_x86` writes the bytes before it. Labels, jumps to them and the order of code are not in it, as in Cranelift, where they are in `machinst/buffer.rs`. The tree of code in `x86/code.qdx` is written again in the code generator.
 - **Tested against another program.** Cranelift writes random instructions and has a disassembler of Intel read them back. The fuzzer in `compiler/x86/fuzz` does the same with `objdump`, for every description. It is not part of `check`, which needs no other program, as `fuzz/windows` is not.
-- **Left out** are AVX-512 (`evex.rs`), since programs need only an x86-64-v3 processor, and the list of what a processor can do (`features.rs`), since every program needs the same. Registers that are not chosen yet (the trait `Registers`) are left out too, because instructions are written here after the registers are chosen.
+- **Each instruction says what processor it needs.** Its description names the feature, as in `vector("\xFE").needs(Avx2())`, and one without a name works on every x86-64 processor. In Cranelift each line of `meta/src/instructions/` ends the same way, as in `(_64b | compat) & avx`. The names are those of the manual of Intel, in `features.qdx`, which also says which of them the level x86-64-v3 has.
+- **What a program may use comes from its target.** `qdx_target` names the level, which is x86-64-v3 for both targets today. The code generator asks whether a level has the feature of an instruction. A test holds every description the compiler uses against that level, so an instruction that is too new is found before a program stops on someone's machine.
+- **AVX-512** comes as a third way to begin an instruction, in `evex.qdx` beside `rex.qdx` and `vex.qdx`, as in `evex.rs`. It needs features first, since x86-64-v3 does not have it.
+- **Left out** are registers that are not chosen yet (the trait `Registers`), because instructions are written here after the registers are chosen.
 
 Measured on 2 January 2027, writing the instructions of the compiler itself takes 1.47 s where it took 1.40 s, because an instruction is put together from several small pieces. The whole build takes as long as before, 17.8 s.
+
+## `qdx_object`
+
+- **Job.** Write a program in the file format of its OS.
+- **In.** Sections with their bytes, the symbols in them, the functions it takes from libraries of the OS, and the places that need an address.
+- **Out.** The bytes of the file, and on Windows the debug file (`.pdb`) too.
+- **Must not know.** Which compiler made the bytes, what the instructions are, and how to save or run a file.
+- **Uses.** Nothing.
+
+An object file here is any file of the ELF or PE family, and an executable is one of them. The model is the library `object` of Rust, read on 2 January 2027 at commit `410a041`. Its layout and the types for writing were read, and not every line. Cranelift and `rustc` both use it. They write one file for each part of a program and a linker joins them. `qdx` has the whole program at once, so it writes the executable itself and nobody has to install a linker.
+
+```
+compiler/object/src/
+  object.qdx          Program, Section, Symbol, Import and Fixup, and writing a program for one format
+  elf/
+    format.qdx        the numbers and sizes of ELF
+    elf.qdx           writing one
+  pe/
+    format.qdx        the numbers and sizes of PE
+    pe.qdx            writing one
+    imports.qdx       the functions taken from other libraries
+    relocations.qdx   the addresses Windows changes when it loads the program
+    resources.qdx     versions, icons and other resources
+    debug.qdx         the name of the debug file, and the hash that identifies the build
+  pdb/                the debug file, as it is today
+```
+
+| File | In `object` |
+| --- | --- |
+| `object.qdx` | `write/mod.rs` (`Object`, `Section`, `Symbol`, `Relocation`) |
+| `elf/format.qdx`, `pe/format.qdx` | `elf.rs`, `pe.rs` |
+| `elf/elf.qdx`, `pe/pe.qdx` | `write/elf/writer.rs`, `write/pe.rs` |
+| `pdb/` | Nothing was found in it that writes one |
+
+- **Sections are a list.** Today both writers have a fixed one. An ELF file has one part that is loaded, with the code in it, and every symbol is a function in that part. A PE file has `.idata`, `.text`, `.rsrc`, `.rdata`, `.data` and `.reloc` in that order. The caller gives its sections instead, each with a name, a kind, its bytes and its alignment. The kinds are code, constants and data that can change. The writer adds the ones the format needs.
+- **A symbol has a place or none.** One without a place is in another file. Today that is a function of a Windows library, and its library is part of the symbol.
+- **A fixup is a place, a kind and a symbol.** Today the writer takes a list of places that hold an address of 8 bytes. That is the first kind. The kinds of C compilers are added when there is a file that has them.
+- **First the places, then the bytes.** The code needs the addresses of imports before it is complete, so today `import_addresses` and `code_base` are asked first. They become one step that gives every section and import its address. `write/pe.rs` has the same two steps.
+- **The choices of the compiler leave.** These are the text about the package (`metadata_json`), the manifest of Windows (`manifest.xml`), the lowest release of Windows, the size of the stack, and the name of the program and its version. The caller gives them. So `qdx_target` is not used.
+- **`held_program` leaves.** It saves a program and makes it ready to run, which only `qdx run`, `test` and `bench` need. It goes to the code of those.
+- **The programs stay the same byte for byte,** on Linux and Windows, at every step.
+- **Tested against other programs.** A program in `compiler/object/check` has `readelf` and `objdump` read back what it wrote, as `compiler/x86/fuzz` does. It is not part of `check`.
+
+Using C libraries in a `qdx` program needs its own design. What it needs from here is reading `.o` and `.a` files and more kinds of fixups. Joining the files in `qdx` itself keeps the promise of `manifest.md` that every machine makes the same program, which a linker of the system does not. Sections, symbols without a place and fixups are in the design now because executables use them too, so they are tested before C does.
+
+**Later** come reading and writing `.o` files and reading `.a` files, in ELF and in COFF, with the design for C. Mach-O comes with a target for macOS. Each is added as a folder or a kind.
+
+The order is the move with the choices of the compiler taken out, then `format.qdx` for each format, then the lists of sections, symbols and fixups.
