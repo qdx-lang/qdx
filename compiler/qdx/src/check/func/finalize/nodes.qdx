@@ -1,0 +1,74 @@
+fn node(self: &mut Builder, at: Span@qdx_span, tree: &Ty@qdx_ty, kind: ExprKind@qdx_thir) -> Expr@qdx_thir {
+  Expr@qdx_thir(span: at, type: self.add_tree(tree), kind: box(kind))
+}
+
+fn number_node(self: &mut Builder, at: Span@qdx_span, value: i64) -> Expr@qdx_thir { self.node(at, &t_i64@qdx_ty(), ExprNumber(value: value)) }
+
+fn build_all(self: &mut Builder, from: &Solved, exprs: &Vec[PExpr@compiler/check/context]) -> Vec[Expr@qdx_thir] {
+  let mut built: Vec[Expr@qdx_thir] = vec_with_capacity(exprs.len());
+  for e in exprs { built = built.push(self.build(from, &e)); }
+  built
+}
+
+fn build_fields(self: &mut Builder, from: &Solved, fields: &Vec[PPlaced@compiler/check/context]) -> Vec[FieldExpr@qdx_thir] {
+  let mut built: Vec[FieldExpr@qdx_thir] = vec_with_capacity(fields.len());
+  for f in fields { built = built.push(FieldExpr@qdx_thir(index: f.slot, value: self.build(from, &f.value))); }
+  built
+}
+
+fn build_stmt(self: &mut Builder, from: &Solved, stmt: &PStmt@compiler/check/context) -> Stmt@qdx_thir {
+  match stmt {
+    PsBind(name, value) => {
+      let made = self.build(from, &value);
+      StmtLet@qdx_thir(local: self.bind(name.clone(), value.at, made.type, false), value: made)
+    },
+    PsRun(value) => StmtExpr@qdx_thir(value: self.build(from, &value))
+  }
+}
+
+pub fn build_block(self: &mut Builder, from: &Solved, b: &PBlock@compiler/check/context) -> Block@qdx_thir {
+  let depth = self.shadowed.len();
+  let mut stmts: Vec[Stmt@qdx_thir] = vec_with_capacity(b.stmts.len());
+  for s in &b.stmts { stmts = stmts.push(self.build_stmt(from, &s)); }
+  let result = self.build(from, &b.result);
+  self.leave_scope(depth);
+  Block@qdx_thir(stmts: stmts, result: result)
+}
+
+fn locals_read(self: &mut Builder, from: &Solved, span: Span@qdx_span, reads: &Vec[PNamedType@compiler/check/context]) -> Vec[LocalId@qdx_thir] {
+  let mut found: Vec[LocalId@qdx_thir] = vec_with_capacity(reads.len());
+  for v in reads { found = found.push(self.local_named(&v.name, span, &from.concrete(&v.type))); }
+  found
+}
+
+fn place_named(self: &mut Builder, name: &string, is_ambient: bool, span: Span@qdx_span, type: &Ty@qdx_ty) -> Place@qdx_thir {
+  if is_ambient { PlaceAmbient@qdx_thir(name: name.clone()) } else { PlaceLocal@qdx_thir(local: self.local_named(name, span, type)) }
+}
+
+fn case_field_types(self: &Builder, from: &Solved, of: &Ty@qdx_ty, case_index: i64) -> Vec[Ty@qdx_ty] {
+  match of {
+    TUnion(name, args) => from.tables.context().cases_of(&name, &args).at(case_index).fields.param_types@qdx_ty(),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TParam(_) | TFn(..) | TPolyFn(..)
+      | TVec(_) | TSimd(_) | TTuple(_) => panic("a match on a type without cases")
+  }
+}
+
+fn build_arm(self: &mut Builder, from: &Solved, arm: &PArm@compiler/check/context, of: &Ty@qdx_ty) -> Arm@qdx_thir {
+  let depth = self.shadowed.len();
+  let mut cases: Vec[CaseMatch@qdx_thir] = vec_with_capacity(arm.cases.len());
+  for c in &arm.cases {
+    let types = self.case_field_types(from, of, c.case_index);
+    let mut binders: Vec[Option[LocalId@qdx_thir]] = vec_with_capacity(c.binders.len());
+    for i in 0..c.binders.len() {
+      let name = &c.binders.at(i);
+      binders = binders.push(
+        if name == ignored_field@qdx_hir { None() }
+        else if cases.is_empty() { let type = self.add_tree(&types.at(i)); Some(value: self.bind(name.clone(), arm.body.at, type, false)) }
+        else { Some(value: self.local_named(name, arm.body.at, &types.at(i))) });
+    }
+    cases = cases.push(CaseMatch@qdx_thir(case_index: c.case_index, binders: binders));
+  }
+  let body = self.build(from, &arm.body);
+  self.leave_scope(depth);
+  Arm@qdx_thir(cases: cases, body: body)
+}

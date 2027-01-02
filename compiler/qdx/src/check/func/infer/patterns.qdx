@@ -405,7 +405,8 @@ record DtCol {
 
 record DtBind {
   name: string,
-  from: string
+  from: string,
+  type: Itype@compiler/check/context
 }
 
 record DtRow {
@@ -467,7 +468,7 @@ fn collect_leaf_binds(row: DtRow, cols: &Vec[DtCol]) -> Vec[DtBind] {
   for p in row.pats {
     let from = cols.at(col).var_name;
     match p {
-      TpVar(name) => { if name != from { binds = binds.push(DtBind(name: name, from: from)); } },
+      TpVar(name) => { if name != from { binds = binds.push(DtBind(name: name, from: from, type: cols.at(col).col_ty)); } },
       TpWild() | TpCase(..) | TpTuple(..) | TpOr(_) => {}
     }
     col = col + 1;
@@ -475,24 +476,24 @@ fn collect_leaf_binds(row: DtRow, cols: &Vec[DtCol]) -> Vec[DtBind] {
   binds
 }
 
-fn plain_var(at: Span@qdx_span, name: string) -> PExpr@compiler/check/context { PExpr@compiler/check/context(at: at, kind: box(PeVar@compiler/check/context(name: name))) }
+fn plain_var(at: Span@qdx_span, name: string, type: Itype@compiler/check/context) -> PExpr@compiler/check/context { PExpr@compiler/check/context(at: at, type: type, kind: box(PeVar@compiler/check/context(name: name))) }
 
 fn bind_stmts(at: &Span@qdx_span, binds: &Vec[DtBind]) -> Vec[PStmt@compiler/check/context] {
-  binds.filter(|b| b.name != b.from).map(|b| PsBind@compiler/check/context(name: b.name, value: plain_var(at, b.from)))
+  binds.filter(|b| b.name != b.from).map(|b| PsBind@compiler/check/context(name: b.name, value: plain_var(at, b.from, b.type)))
 }
 
 fn behind_stmts(self: PExpr@compiler/check/context, at: Span@qdx_span, stmts: Vec[PStmt@compiler/check/context], made: Itype@compiler/check/context) -> PExpr@compiler/check/context {
-  if stmts.is_empty() { self } else { PExpr@compiler/check/context(at: at, kind: box(PeBlock@compiler/check/context(body: PBlock@compiler/check/context(stmts: stmts, result: self), made: made))) }
+  if stmts.is_empty() { self } else { PExpr@compiler/check/context(at: at, type: made, kind: box(PeBlock@compiler/check/context(body: PBlock@compiler/check/context(stmts: stmts, result: self), made: made))) }
 }
 
-fn dt_specialize(rows: &Vec[DtRow], scrut_var: string, open: fn(Tpat) -> Option[Vec[Tpat]]) -> Vec[DtRow] {
+fn dt_specialize(rows: &Vec[DtRow], scrut_var: string, held: Itype@compiler/check/context, open: fn(Tpat) -> Option[Vec[Tpat]]) -> Vec[DtRow] {
   let mut opened = empty_vec();
   for row in rows {
     let first = row.pats.at(0);
     match open(first) {
       Some(fields) => {
         let binds = match first {
-          TpVar(name) => row.binds.push(DtBind(name: name, from: scrut_var)),
+          TpVar(name) => row.binds.push(DtBind(name: name, from: scrut_var, type: held)),
           TpWild() | TpCase(..) | TpTuple(..) | TpOr(_) => row.binds
         };
         opened = opened.push(DtRow(pats: fields.append(row.pats.past_first()), arm_idx: row.arm_idx, binds: binds));
@@ -576,14 +577,14 @@ record CompiledBranchesRes {
   next_id: i64
 }
 
-fn compile_union_cases(ctx: Context@compiler/check/context, st: &Solver@compiler/check/context, at: Span@qdx_span, res_ty: Itype@compiler/check/context, scrut_var: string, rest_cols: &Vec[DtCol], rows: &Vec[DtRow],
+fn compile_union_cases(ctx: Context@compiler/check/context, st: &Solver@compiler/check/context, at: Span@qdx_span, res_ty: Itype@compiler/check/context, scrut_var: string, held: Itype@compiler/check/context, rest_cols: &Vec[DtCol], rows: &Vec[DtRow],
   cases: &Vec[Icase], bodies: &Vec[PExpr@compiler/check/context], kept: &Vec[string], next_id: i64) -> CompiledBranchesRes {
   let mut branches = empty_vec();
   let mut next = next_id;
   for c in cases {
     let index = branches.len();
     let field_types = c.fields.map(|f| f.type);
-    let sub_rows = dt_specialize(rows, scrut_var, |p| p.fields_in_case(index, c.fields.len()));
+    let sub_rows = dt_specialize(rows, scrut_var, held, |p| p.fields_in_case(index, c.fields.len()));
     let fields = make_field_cols(&sub_rows, &field_types, kept.append(live_dt_names(rest_cols, &sub_rows)), next);
     let sub = compile_dt(ctx, st, at, res_ty, fields.cols.append(rest_cols), &sub_rows, bodies, fields.next_id);
     let binders = fields.cols.map(|f| f.var_name);
@@ -598,7 +599,7 @@ fn project_tuple_cols(at: Span@qdx_span, tuple: PExpr@compiler/check/context, tu
   let mut index = 0;
   for c in cols {
     if c.var_name != ignored_field@qdx_hir {
-      stmts = stmts.push(PsBind@compiler/check/context(name: c.var_name, value: PExpr@compiler/check/context(at: at,
+      stmts = stmts.push(PsBind@compiler/check/context(name: c.var_name, value: PExpr@compiler/check/context(at: at, type: c.col_ty,
         kind: box(PeGet@compiler/check/context(target: tuple, index: index, of: tup_ty)))));
     }
     index = index + 1;
@@ -632,24 +633,24 @@ fn compile_dt(ctx: Context@compiler/check/context, st: &Solver@compiler/check/co
     let slice = ctx.slice_item_of(rt);
     let needs_name = c0.direct.map(|_| tuple != None() or slice != None() or col0_is_bound(&rows_now)).unwrap_or(false);
     let var = if needs_name { "%pat" ++ next_id.to_text() } else { c0.var_name };
-    let value = c0.direct.unwrap_or(plain_var(at, c0.var_name));
+    let value = c0.direct.unwrap_or(plain_var(at, c0.var_name, held));
     let named = if needs_name { [PsBind@compiler/check/context(name: var, value: value)].to_vec() } else { empty_vec() };
     let first_id = if needs_name { next_id + 1 } else { next_id };
     match tuple {
       Some(item_types) => {
-        let sub_rows = dt_specialize(&rows_now, var, |p| p.fields_in_tuple(item_types.len()));
+        let sub_rows = dt_specialize(&rows_now, var, held, |p| p.fields_in_tuple(item_types.len()));
         let fields = make_field_cols(&sub_rows, &item_types, [var].to_vec().append(live_dt_names(&rest_cols, &sub_rows)), first_id);
         let sub = compile_dt(ctx, st, at, res_ty, fields.cols.append(rest_cols), &sub_rows, bodies, fields.next_id);
-        let stmts = named.append(project_tuple_cols(at, ctx.opened_value(plain_var(at, var), held, st), rt, &fields.cols));
+        let stmts = named.append(project_tuple_cols(at, ctx.opened_value(plain_var(at, var, held), held, st), rt, &fields.cols));
         if stmts.is_empty() { sub } else { DtCompiled(expr: sub.expr.behind_stmts(at, stmts, res_ty), leaf_arm: None(), next_id: sub.next_id) }
       },
       None() => {
         let kept = if slice == None() { empty_vec() } else { [var].to_vec() };
-        let compiled = compile_union_cases(ctx, st, at, res_ty, var, &rest_cols, &rows_now, &ctx.cases_at(&at, st, rt), bodies, &kept, first_id);
-        let scrutinee = ctx.opened_value(if needs_name { plain_var(at, var) } else { value }, held, st);
+        let compiled = compile_union_cases(ctx, st, at, res_ty, var, held, &rest_cols, &rows_now, &ctx.cases_at(&at, st, rt), bodies, &kept, first_id);
+        let scrutinee = ctx.opened_value(if needs_name { plain_var(at, var, held) } else { value }, held, st);
         let switch = match slice {
           Some(item) => ctx.switch_on_slice(at, item, scrutinee, rt, compiled.branches, res_ty),
-          None() => PExpr@compiler/check/context(at: at, kind: box(PeSwitch@compiler/check/context(
+          None() => PExpr@compiler/check/context(at: at, type: res_ty, kind: box(PeSwitch@compiler/check/context(
             scrutinee: scrutinee, arms: merge_branches(&compiled.branches), of: rt, made: res_ty)))
         };
         DtCompiled(expr: switch.behind_stmts(at, named, res_ty), leaf_arm: None(), next_id: compiled.next_id)
@@ -701,7 +702,7 @@ fn type_tuple_match(self: Context@compiler/check/context, env: OrderedMap@std/co
   let made = typed_arms.state.resolve(typed_arms.result);
   self.check_covers(&e.at, rt, &typed_arms);
   let arity = cols.len();
-  let rows = dt_specialize(&expand_or_col0(&typed_arms.rows.start_rows()), "", |p| p.fields_in_tuple(arity));
+  let rows = dt_specialize(&expand_or_col0(&typed_arms.rows.start_rows()), "", IvTuple@compiler/check/context(items: empty_vec()), |p| p.fields_in_tuple(arity));
   let compiled = compile_dt(self, &typed_arms.state, e.at, made, cols, &rows, &typed_arms.bodies, stmts.len());
   Typed@compiler/check/context(type: made, value: compiled.expr.behind_stmts(e.at, stmts, made), state: typed_arms.state)
 }

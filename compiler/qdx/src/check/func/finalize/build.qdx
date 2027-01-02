@@ -1,0 +1,77 @@
+pub record Shadowed { name: string, before: Option[LocalId@qdx_thir] }
+
+pub record Solved['a] { solver: &'a Solver@compiler/check/context, tables: &'a ProgramTables@compiler/check/context }
+
+fn concrete(self: &Solved, type: &Itype@compiler/check/context) -> Ty@qdx_ty { self.solver.concrete_ty_ref(&self.tables.files, type) }
+
+pub record Builder { lists: Lists@qdx_thir, scope: Map[string, LocalId@qdx_thir], shadowed: Vec[Shadowed], outside: Vec[LocalId@qdx_thir] }
+
+pub fn builder() -> Builder { Builder(lists: no_lists@qdx_thir(), scope: empty_map(), shadowed: empty_vec(), outside: empty_vec()) }
+
+fn add_tree(self: &mut Builder, tree: &Ty@qdx_ty) -> Ty@qdx_ty/context {
+  let mut lists = self.lists;
+  self.lists = no_lists@qdx_thir();
+  let added = lists.add_type(tree);
+  self.lists = lists;
+  added
+}
+
+fn add_trees(self: &mut Builder, trees: &[Ty@qdx_ty]) -> Vec[Ty@qdx_ty/context] {
+  let mut added: Vec[Ty@qdx_ty/context] = vec_with_capacity(trees.len());
+  for t in trees { added = added.push(self.add_tree(&t)); }
+  added
+}
+
+fn add_types(self: &mut Builder, from: &Solved, types: &Vec[Itype@compiler/check/context]) -> Vec[Ty@qdx_ty/context] {
+  let mut added: Vec[Ty@qdx_ty/context] = vec_with_capacity(types.len());
+  for t in types { let tree = from.concrete(&t); added = added.push(self.add_tree(&tree)); }
+  added
+}
+
+fn callee(self: &mut Builder, name: string, type_args: &[Ty@qdx_ty]) -> CalleeId@qdx_thir {
+  let types = self.add_trees(type_args);
+  let mut lists = self.lists;
+  self.lists = no_lists@qdx_thir();
+  let added = lists.add_callee(Callee@qdx_thir(name: name, type_args: types));
+  self.lists = lists;
+  added
+}
+
+pub fn bind(self: &mut Builder, name: string, span: Span@qdx_span, type: Ty@qdx_ty/context, is_mut: bool) -> LocalId@qdx_thir {
+  let mut lists = self.lists;
+  self.lists = no_lists@qdx_thir();
+  let local = lists.add_local(LocalDecl@qdx_thir(name: name.clone(), span: span, type: type, is_mut: is_mut));
+  self.lists = lists;
+  self.shadowed = self.shadowed.push(Shadowed(name: name.clone(), before: self.scope.value_of(&name).copied()));
+  self.scope = self.scope.with_entry(name, local);
+  local
+}
+
+fn leave_scope(self: &mut Builder, depth: i64) -> () {
+  while self.shadowed.len() > depth {
+    let end = self.shadowed.len() - 1;
+    let name = self.shadowed.at(end).name.clone();
+    match self.shadowed.at(end).before {
+      Some(local) => { self.scope = self.scope.with_entry(name, local); },
+      None() => { self.scope = self.scope.without(&name); }
+    };
+    self.shadowed = self.shadowed.truncate(end);
+  }
+}
+
+fn local_named(self: &mut Builder, name: &string, span: Span@qdx_span, type: &Ty@qdx_ty) -> LocalId@qdx_thir {
+  match self.scope.value_of(name).copied() {
+    Some(local) => local,
+    None() => {
+      let added = self.add_tree(type);
+      let local = self.bind(name.clone(), span, added, false);
+      self.shadowed = self.shadowed.without_last();
+      self.outside = self.outside.push(local);
+      local
+    }
+  }
+}
+
+pub fn bind_params(self: &mut Builder, names: &[string], types: &[Ty@qdx_ty], span: Span@qdx_span) -> () {
+  for i in 0..names.len() { let type = self.add_tree(&types.at(i)); self.bind(names.at(i).clone(), span, type, false); }
+}

@@ -1,0 +1,308 @@
+fn machine(self: &mut Builder, at: Span@qdx_span, tree: &Ty@qdx_ty, op: MachineOp@qdx_ty, args: Vec[Expr@qdx_thir]) -> Expr@qdx_thir {
+  self.node(at, tree, ExprMachine@qdx_thir(op: op, args: args))
+}
+
+fn build_float(self: &mut Builder, from: &Solved, at: Span@qdx_span, tree: &Ty@qdx_ty, value: &WrittenFloat@qdx_hir, shown: &string) -> Expr@qdx_thir {
+  let files = &from.tables.files;
+  match tree.float_kind_of() {
+    None() => panic("a float literal has a type that is not a float"),
+    Some(kind) =>
+      if kind == FkF128@qdx_ty() {
+        let quad = value.read_as[f128](files, &at, shown, kind);
+        let words = [self.number_node(at, i64(quad.raw_high_word())), self.number_node(at, i64(quad.raw_low_word()))].to_vec();
+        self.machine(at, tree, MFloat@qdx_ty(op: FoFromWords@qdx_ty()), words)
+      } else {
+        let bits = float_bits(files, &at, value.clone(), shown, kind);
+        self.machine(at, tree, MFloat@qdx_ty(op: FoConstant@qdx_ty(kind: kind, bits: bits)), empty_vec())
+      }
+  }
+}
+
+fn build_cast(self: &mut Builder, at: Span@qdx_span, from: &Ty@qdx_ty, to: &Ty@qdx_ty, operand: Expr@qdx_thir) -> Expr@qdx_thir {
+  match to {
+    TInt(into) => match from.float_kind_of() {
+      Some(kind) => self.machine(at, to, MFloat@qdx_ty(op: FoToInt@qdx_ty(from: kind, to: into)), [operand].to_vec()),
+      None() => self.node(at, to, ExprCast@qdx_thir(operand: operand))
+    },
+    TFloat(into) => match from.float_kind_of() {
+      Some(kind) => if kind == into { self.node(at, to, operand.kind.inside) }
+        else { self.machine(at, to, MFloat@qdx_ty(op: FoResized@qdx_ty(from: kind, to: into)), [operand].to_vec()) },
+      None() => self.machine(at, to, MFloat@qdx_ty(op: FoFromInt@qdx_ty(from: from.int_kind_of().unwrap_or(IkI64@qdx_ty()), to: into)), [operand].to_vec())
+    },
+    TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
+      | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => panic("a conversion to a type that is not a number")
+  }
+}
+
+fn build_negated(self: &mut Builder, at: Span@qdx_span, tree: &Ty@qdx_ty, operand: Expr@qdx_thir) -> Expr@qdx_thir {
+  match (tree.float_kind_of(), tree.float_lanes_of()) {
+    (Some(kind), _) => self.machine(at, tree, MFloat@qdx_ty(op: FoNeg@qdx_ty(kind: kind)), [operand].to_vec()),
+    (None(), Some(lanes)) => self.machine(at, tree, MSimd@qdx_ty(op: SoFloat@qdx_ty(op: FvNeg@qdx_ty(), kind: lanes)), [operand].to_vec()),
+    (None(), None()) => self.node(at, tree, ExprUnary@qdx_thir(op: UnNeg@qdx_ast(), operand: operand))
+  }
+}
+
+fn build_binary(self: &mut Builder, from: &Solved, at: Span@qdx_span, op: BinOp@qdx_ast, of: &Ty@qdx_ty, made: &Ty@qdx_ty, left: &PExpr@compiler/check/context, right: &PExpr@compiler/check/context) -> Expr@qdx_thir {
+  match of {
+    TSimd(lane) => {
+      let args = [self.build(from, left), self.build(from, right)].to_vec();
+      self.machine(at, made, match lane {
+        LkFloat(kind) => MSimd@qdx_ty(op: SoFloat@qdx_ty(op: op.float_vector_op(), kind: kind)),
+        LkInt(elem) => op.int_vector_op(elem)
+      }, args)
+    },
+    TFloat(kind) => if kind == FkF128@qdx_ty() {
+      fail@compiler/report(&from.tables.files, &at, "these numbers become f128 only after they are calculated with, so give the name that holds them the type f128")
+    } else {
+      let args = [self.build(from, left), self.build(from, right)].to_vec();
+      self.machine(at, made, op.float_op(kind), args)
+    },
+    TInt(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..) | TUnion(..)
+      | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TTuple(_) => {
+      let l = self.build(from, left);
+      let r = self.build(from, right);
+      self.node(at, made, ExprBinary@qdx_thir(op: op, left: l, right: r))
+    }
+  }
+}
+
+fn lend_as(self: &mut Builder, value: Expr@qdx_thir, param: &Ty@qdx_ty, of: &Ty@qdx_ty) -> Expr@qdx_thir {
+  if &param.clone().read_type@compiler/check/context() == param { value } else {
+    let borrow = TRecord@qdx_ty(name: borrow_type@qdx_ty, args: [of.clone()].to_vec());
+    self.node(value.span, &borrow, ExprBorrow@qdx_thir(operand: value))
+  }
+}
+
+fn build_compare(self: &mut Builder, from: &Solved, at: Span@qdx_span, ctx: &Context@compiler/check/context, op: BinOp@qdx_ast, left_at: &Span@qdx_span, compared: &Ty@qdx_ty,
+  left: Expr@qdx_thir, right: Expr@qdx_thir) -> Expr@qdx_thir {
+  let truth = TBool@qdx_ty();
+  if compared.is_simd_type() and op.is_equality() { self.machine(at, &truth, compared.compare_vectors(op == BinEq@qdx_ast()), [left, right].to_vec()) }
+  else if compared.is_never@compiler/check/context() or (if op.is_equality() { compared.compared_by_machine@compiler/check/context() } else { compared.ordered_by_machine@compiler/check/context() }) {
+    self.node(at, &truth, ExprBinary@qdx_thir(op: op, left: left, right: right))
+  } else if compared.compared_by_machine@compiler/check/context() and not op.is_equality() {
+    fail@compiler/report(&from.tables.files, left_at, &("values of type '" ++ compared.type_name() ++ "' cannot be " ++ op.comparison_words@compiler/check/context()))
+  } else {
+    let usable = ctx.trait_function_for@compiler/check/impls(compared.clone(), ctx.find_operator(op.comparison_trait@qdx_hir().function));
+    if usable.reason.len() != 0 {
+      fail@compiler/report(&from.tables.files, left_at, &("values of type '" ++ compared.type_name() ++ "' cannot be "
+        ++ op.comparison_words@compiler/check/context() ++ usable.reason))
+    };
+    let shown = usable.chosen.unlabell@qdx_ty();
+    let sig = ctx.find_signature(&usable.chosen).unwrap();
+    let mut bindings: Map[string, Ty@qdx_ty] = empty_map();
+    for i in 0..sig.params.len().min(2) { bindings = sig.params.at(i).clone().read_type@compiler/check/context().unify@compiler/check/context(compared.clone(), bindings); }
+    let args = bound_args(&from.tables.files, &at, &shown, &sig.type_params, &bindings);
+    ctx.check_constrained_args(&at, &shown, sig, &sig.type_params, &args);
+    let lent = [self.lend_as(left.clone(), &sig.params.at(0), compared), self.lend_as(right.clone(), &sig.params.at(1), compared)].to_vec();
+    let function = self.callee(usable.chosen, &args);
+    let call = self.node(at, &(if op.is_equality() { TBool@qdx_ty() } else { t_i64@qdx_ty() }), ExprCall@qdx_thir(callee: function, args: lent));
+    let by_call =
+      if op == BinEq@qdx_ast() { call }
+      else if op == BinNe@qdx_ast() { self.node(at, &truth, ExprUnary@qdx_thir(op: UnNot@qdx_ast(), operand: call)) }
+      else { let zero = self.number_node(at, 0); self.node(at, &truth, ExprBinary@qdx_thir(op: op, left: call, right: zero)) };
+    let by_machine = self.node(at, &truth, ExprBinary@qdx_thir(op: op, left: left, right: right));
+    let of = self.add_tree(compared);
+    self.node(at, &truth, ExprByType@qdx_thir(of: of, machine: by_machine, other: by_call))
+  }
+}
+
+fn build_call(self: &mut Builder, from: &Solved, at: Span@qdx_span, tree: &Ty@qdx_ty, name: string, sig: &Signature@compiler/check/builtins, type_args: Vec[Ty@qdx_ty], args: Vec[Expr@qdx_thir]) -> Expr@qdx_thir {
+  match &sig.builtin {
+    None() => { let function = self.callee(name, &type_args); self.node(at, tree, ExprCall@qdx_thir(callee: function, args: args)) },
+    Some(which) => match which {
+      BCode(op) => self.machine(at, tree, op.clone().specialize_vec(&type_args), args),
+      BEmbed() => embed_outside_the_compiler@compiler/check/context(&from.tables.files, &at),
+      BSameValue() => self.node(at, tree, ExprCast@qdx_thir(operand: args.at(0).clone()))
+    }
+  }
+}
+
+fn plain_call(self: &mut Builder, at: Span@qdx_span, tree: &Ty@qdx_ty, name: &string) -> Expr@qdx_thir {
+  let function = self.callee(name.clone(), &empty_vec());
+  self.node(at, tree, ExprCall@qdx_thir(callee: function, args: empty_vec()))
+}
+
+fn is_borrow_type(self: &Ty@qdx_ty) -> bool {
+  match self { TRecord(name, _) => name == borrow_type@qdx_ty, others => self.not_a_borrow() }
+}
+
+fn not_a_borrow(self: &Ty@qdx_ty) -> bool { false }
+
+pub fn build(self: &mut Builder, from: &Solved, e: &PExpr@compiler/check/context) -> Expr@qdx_thir {
+  let at = e.at;
+  let files = &from.tables.files;
+  match &e.kind.inside {
+    PeHole(hole) => match from.solver.holes.value_of(&hole) {
+      Some(inner) => { let mut filled = self.build(from, inner); filled.span = at; filled },
+      None() => panic("missing deferred expression hole")
+    },
+    PeInt(value, hex, text, of) => {
+      let tree = from.concrete(&of);
+      self.node(at, &tree, ExprNumber@qdx_thir(value: literal_word(files, &at, &value, hex, &text, int_kind_from_ty(&tree))))
+    },
+    PeFloat(value, shown, of) => { let tree = from.concrete(&of); self.build_float(from, at, &tree, &value, &shown) },
+    PeBool(value) => { let tree = from.concrete(&e.type); self.node(at, &tree, ExprBool@qdx_thir(value: value)) },
+    PeBytes(text, of) => {
+      let tree = from.concrete(&of);
+      if tree == TString() { check_text@compiler/report(files, &at, text.clone()); };
+      self.node(at, &tree, ExprText@qdx_thir(text: text.clone()))
+    },
+    PeChar(value, written, of) => {
+      let tree = from.concrete(&of);
+      if tree != TChar() { check_ascii(files, &at, value, &written); };
+      self.node(at, &tree, ExprNumber@qdx_thir(value: value))
+    },
+    PeVar(name) => { let tree = from.concrete(&e.type); let local = self.local_named(&name, at, &tree); self.node(at, &tree, ExprLocal@qdx_thir(local: local)) },
+    PeConstant(name) => { let tree = from.concrete(&e.type); self.plain_call(at, &tree, &name) },
+    PeStatic(name, place, type) => {
+      let mention = self.plain_call(at, &TTuple@qdx_ty(items: empty_vec()), &place);
+      let read = self.plain_call(at, &type, &name);
+      self.node(at, &type, ExprBlock@qdx_thir(body: Block@qdx_thir(stmts: [StmtExpr@qdx_thir(value: mention)].to_vec(), result: read)))
+    },
+    PeFn(local, name, shown, sig, type_args, fn_type) => {
+      let ctx = local.clone().with_tables(from.tables);
+      let args = from.solver.all_concrete_ty_ref(files, &type_args);
+      ctx.check_constrained_args(&at, &shown, &sig, &sig.type_params, &args);
+      let function = self.callee(name.clone(), &args);
+      let tree = from.concrete(&fn_type);
+      self.node(at, &tree, ExprFn@qdx_thir(callee: function, captures: empty_vec()))
+    },
+    PeClosure(name, type_args, fn_type, captures) => {
+      let function = self.callee(name.clone(), &type_args);
+      let mut held: Vec[Expr@qdx_thir] = vec_with_capacity(captures.len());
+      for c in &captures { held = held.push(self.build(from, &c.value)); }
+      let tree = from.concrete(&fn_type);
+      self.node(at, &tree, ExprFn@qdx_thir(callee: function, captures: held))
+    },
+    PeNeg(operand, of) => { let tree = from.concrete(&of); let inside = self.build(from, &operand); self.build_negated(at, &tree, inside) },
+    PeComplement(operand, of) => {
+      let tree = from.concrete(&of);
+      let inside = self.build(from, &operand);
+      if tree.is_simd_type() { self.machine(at, &tree, MSimd@qdx_ty(op: SoNot@qdx_ty()), [inside].to_vec()) }
+      else { self.node(at, &tree, ExprUnary@qdx_thir(op: UnComplement@qdx_ast(), operand: inside)) }
+    },
+    PeNot(operand) => { let inside = self.build(from, &operand); self.node(at, &TBool@qdx_ty(), ExprUnary@qdx_thir(op: UnNot@qdx_ast(), operand: inside)) },
+    PeBinary(op, of, left, right) => { let tree = from.concrete(&of); let made = from.concrete(&e.type); self.build_binary(from, at, op, &tree, &made, &left, &right) },
+    PeCast(source, to, operand) => { let tree = from.concrete(&source); let inside = self.build(from, &operand); self.build_cast(at, &tree, &to, inside) },
+    PeCompare(local, op, left_at, _, compared, left, right) => {
+      let ctx = local.clone().with_tables(from.tables);
+      let tree = from.concrete(&compared);
+      let l = self.build(from, &left);
+      let r = self.build(from, &right);
+      self.build_compare(from, at, &ctx, op, &left_at, &tree, l, r)
+    },
+    PeIf(cond, then_block, else_block, made) => {
+      let c = self.build(from, &cond);
+      let first = self.build_block(from, &then_block);
+      let second = self.build_block(from, &else_block);
+      let tree = from.concrete(&made);
+      self.node(at, &tree, ExprIf@qdx_thir(cond: c, then_block: first, else_block: second))
+    },
+    PeCall(local, name, shown, sig, type_args, args) => {
+      let ctx = local.clone().with_tables(from.tables);
+      let types = from.solver.all_concrete_ty_ref(files, &type_args);
+      ctx.check_constrained_args(&at, &shown, &sig, &sig.type_params, &types);
+      ctx.check_clone@compiler/check/traits(&at, &name, &types);
+      let given = self.build_all(from, &args);
+      let tree = from.concrete(&e.type);
+      self.build_call(from, at, &tree, name.clone(), &sig, types, given)
+    },
+    PeCallIndirect(callee, args, taken, ret) => {
+      let called = self.build(from, &callee);
+      let given = self.build_all(from, &args);
+      let takes = self.add_types(from, &taken);
+      let tree = from.concrete(&ret);
+      self.node(at, &tree, ExprCallValue@qdx_thir(callee: called, type_args: empty_vec(), args: given, taken: takes))
+    },
+    PeCallPoly(local, callee, fn_type, type_args, args, ret) => {
+      let ctx = local.clone().with_tables(from.tables);
+      let of = from.concrete(&fn_type);
+      let types = from.solver.all_concrete_ty_ref(files, &type_args);
+      match &of {
+        TPolyFn(params, needs, _, _, _) => ctx.check_poly_fn_args(&at, &of.type_name(), &params, &types, &needs),
+        TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
+          | TUnion(..) | TParam(_) | TFn(..) | TVec(_) | TSimd(_) | TTuple(_) => 0
+      };
+      let called = self.build(from, &callee);
+      let given = self.build_all(from, &args);
+      let added = self.add_trees(&types);
+      let tree = from.concrete(&ret);
+      self.node(at, &tree, ExprCallValue@qdx_thir(callee: called, type_args: added, args: given, taken: empty_vec()))
+    },
+    PeMake(of, case_index, fields) => {
+      let tree = from.concrete(&of);
+      let built = self.build_fields(from, &fields);
+      if tree.is_borrow_type() { self.node(at, &tree, ExprBorrow@qdx_thir(operand: built.at(0).value.clone())) }
+      else { self.node(at, &tree, ExprMake@qdx_thir(case_index: case_index, fields: built)) }
+    },
+    PeGet(target, index, of) => {
+      let tree = from.concrete(&e.type);
+      let inside = self.build(from, &target);
+      if from.concrete(&of).is_borrow_type() { self.node(at, &tree, ExprDeref@qdx_thir(operand: inside)) }
+      else { self.node(at, &tree, ExprField@qdx_thir(target: inside, index: index)) }
+    },
+    PeBlock(body, made) => { let inside = self.build_block(from, &body); let tree = from.concrete(&made); self.node(at, &tree, ExprBlock@qdx_thir(body: inside)) },
+    PeRegion(body, kept) => { let inside = self.build_block(from, &body); let tree = from.concrete(&kept); self.node(at, &tree, ExprRegion@qdx_thir(body: inside)) },
+    PeSwitch(scrutinee, arms, of, made) => {
+      let held = self.build(from, &scrutinee);
+      let matched = from.concrete(&of);
+      let mut built: Vec[Arm@qdx_thir] = vec_with_capacity(arms.len());
+      for arm in &arms { built = built.push(self.build_arm(from, &arm, &matched)); }
+      let tree = from.concrete(&made);
+      self.node(at, &tree, ExprMatch@qdx_thir(scrutinee: held, arms: built))
+    },
+    PeShape(name, types, args) => {
+      let added = self.add_types(from, &types);
+      let given = self.build_all(from, &args);
+      let tree = from.concrete(&e.type);
+      self.node(at, &tree, ExprShape@qdx_thir(shape: name.clone(), types: added, args: given))
+    },
+    PeTry(local, operand, is_result, ok_index, err_index, ret_union, _, err_in, err_out, returned) => {
+      let ctx = local.clone().with_tables(from.tables);
+      let inside = self.build(from, &operand);
+      let wrap = if is_result { ctx.wrap_error_case(&at, &from.concrete(&err_in), &err_out) } else { None() };
+      let left = TryReturn@qdx_thir(ok_index: ok_index, err_index: err_index, has_error: is_result, wrap_case: wrap, returned_union: ret_union.clone(),
+        returned: self.add_tree(&returned), error: self.add_tree(&err_out));
+      let tree = from.concrete(&e.type);
+      self.node(at, &tree, ExprTry@qdx_thir(operand: inside, returned: left))
+    },
+    PeAmbient(name) => { let tree = from.concrete(&e.type); self.node(at, &tree, ExprAmbient@qdx_thir(name: name.clone())) },
+    PeWith(bindings, body) => {
+      let mut built: Vec[AmbientBind@qdx_thir] = vec_with_capacity(bindings.len());
+      for b in &bindings { built = built.push(AmbientBind@qdx_thir(name: b.name.clone(), value: self.build(from, &b.value))); }
+      let inside = self.build_block(from, &body);
+      let tree = from.concrete(&e.type);
+      self.node(at, &tree, ExprWith@qdx_thir(bindings: built, body: inside))
+    },
+    PeSet(name, is_ambient, value) => {
+      let inside = self.build(from, &value);
+      let tree = from.concrete(&e.type);
+      let place = self.place_named(&name, is_ambient, at, &from.concrete(&value.type));
+      self.node(at, &tree, ExprAssign@qdx_thir(place: place, value: inside))
+    },
+    PeMutArg(name, is_ambient, type) => { let tree = from.concrete(&type); let place = self.place_named(&name, is_ambient, at, &tree); self.node(at, &tree, ExprBorrowMut@qdx_thir(place: place)) },
+    PeWhile(cond, body, next, reads) => {
+      let c = self.build(from, &cond);
+      let first = self.build_block(from, &body);
+      let second = self.build_block(from, &next);
+      let tree = from.concrete(&e.type);
+      let read = self.locals_read(from, at, &reads);
+      self.node(at, &tree, ExprLoop@qdx_thir(cond: c, body: first, next: second, reads: read))
+    },
+    PeLeave(again) => { let tree = from.concrete(&e.type); self.node(at, &tree, ExprLeave@qdx_thir(again: again)) },
+    PeCode(body, made, reads) => {
+      let inside = self.build_block(from, &body);
+      let held = from.concrete(&made);
+      let added = self.add_tree(&held);
+      let tree = from.concrete(&e.type);
+      let read = self.locals_read(from, at, &reads);
+      self.node(at, &tree, ExprCode@qdx_thir(body: inside, made: added, reads: read))
+    },
+    PePut(value, type, is_code) => {
+      let tree = from.concrete(&type);
+      if not is_code { tree.check_can_be_put(files, &at); };
+      let inside = self.build(from, &value);
+      self.node(at, &tree, ExprPut@qdx_thir(value: inside))
+    }
+  }
+}

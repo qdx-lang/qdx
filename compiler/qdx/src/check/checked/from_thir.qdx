@@ -1,0 +1,135 @@
+fn tree(self: &Lists@qdx_thir, type: Ty@qdx_ty/context) -> Ty@qdx_ty { self.types.tree_of(type) }
+
+fn trees(self: &Lists@qdx_thir, types: &[Ty@qdx_ty/context]) -> Vec[Ty@qdx_ty] { types.map(|t| self.tree(t)) }
+
+fn name_of(self: &Lists@qdx_thir, local: LocalId@qdx_thir) -> string { self.locals.at(local.index).name.clone() }
+
+fn named_types(self: &Lists@qdx_thir, reads: &[LocalId@qdx_thir]) -> Vec[NamedType] {
+  reads.map(|v| NamedType(name: self.name_of(v), type: self.tree(self.locals.at(v.index).type)))
+}
+
+fn old_exprs(self: &Lists@qdx_thir, exprs: &[Expr@qdx_thir]) -> Vec[Expr] { exprs.map(|e| self.old_expr(&e)) }
+
+fn old_captures(self: &Lists@qdx_thir, captures: &[Expr@qdx_thir]) -> Vec[Captured] {
+  captures.map(|c| {
+    let value = self.old_expr(&c);
+    Captured(name: value.kind.var_name(), type: self.tree(c.type), value: value)
+  })
+}
+
+fn old_arm(self: &Lists@qdx_thir, arm: &Arm@qdx_thir) -> Arm {
+  Arm(cases: arm.cases.map(|c| CaseMatch(case_index: c.case_index, binders: c.binders.map(|b| match b { Some(local) => self.name_of(local), None() => ignored_field@qdx_hir }))),
+    body: self.old_expr(&arm.body))
+}
+
+pub fn old_block(self: &Lists@qdx_thir, b: &Block@qdx_thir) -> Block {
+  Block(stmts: b.stmts.map(|s| match s {
+    StmtLet(local, value) => SBind(name: self.name_of(local), value: self.old_expr(&value)),
+    StmtExpr(value) => SRun(value: self.old_expr(&value))
+  }), result: self.old_expr(&b.result))
+}
+
+fn int_kind(self: &Lists@qdx_thir, type: Ty@qdx_ty/context) -> IntKind@qdx_ty { self.types.kind_of(type).kind_or_word() }
+
+fn kind_or_word(self: &TyKind@qdx_ty/context) -> IntKind@qdx_ty {
+  match self { TyInt(kind) => kind, others => self.word_kind() }
+}
+
+fn is_whole(self: &TyKind@qdx_ty/context) -> bool {
+  match self { TyInt(_) => true, others => self.not_whole() }
+}
+
+fn not_whole(self: &TyKind@qdx_ty/context) -> bool { false }
+
+fn word_kind(self: &TyKind@qdx_ty/context) -> IntKind@qdx_ty { IkI64@qdx_ty() }
+
+fn old_binary(self: &Lists@qdx_thir, e: &Expr@qdx_thir, op: BinOp@qdx_ast, left: &Expr@qdx_thir, right: &Expr@qdx_thir) -> ExprKind {
+  let l = self.old_expr(left);
+  let r = self.old_expr(right);
+  let compared = if self.types.kind_of(left.type) == TyNever@qdx_ty/context() { self.tree(right.type) } else { self.tree(left.type) };
+  let calculated: fn(ArithOp) -> ExprKind = |arith| KBinary(op: arith, kind: self.int_kind(e.type), left: l, right: r);
+  let compares: fn(CompareOp) -> ExprKind = |by| KCompare(op: by, compared: compared, left: l, right: r);
+  match op {
+    BinAdd() => calculated(ArithAdd()), BinSub() => calculated(ArithSub()), BinMul() => calculated(ArithMul()), BinDiv() => calculated(ArithDiv()),
+    BinRem() => calculated(ArithMod()), BinAppend() => calculated(ArithAppend()), BinAnd() => calculated(ArithAnd()), BinOr() => calculated(ArithOr()),
+    BinBitXor() => calculated(ArithBitXor()), BinBitAnd() => calculated(ArithBitAnd()), BinBitOr() => calculated(ArithBitOr()),
+    BinShl() => calculated(ArithShiftLeft()), BinShr() => calculated(ArithShiftRight()), BinShrZero() => calculated(ArithShiftRightZero()),
+    BinEq() => compares(CmpEq()), BinNe() => compares(CmpNe()), BinLt() => compares(CmpLt()), BinLe() => compares(CmpLe()), BinGt() => compares(CmpGt()), BinGe() => compares(CmpGe())
+  }
+}
+
+fn old_unary(self: &Lists@qdx_thir, e: &Expr@qdx_thir, op: UnOp@qdx_ast, operand: Expr) -> ExprKind {
+  let kind = self.int_kind(e.type);
+  match op {
+    UnNot() => KNot(operand: operand),
+    UnNeg() => KNeg(kind: kind, operand: operand),
+    UnComplement() => KBinary(op: ArithBitXor(), kind: kind, left: operand, right: mk_expr(e.span, KInt(value: kind.complement_mask())))
+  }
+}
+
+fn old_call_of_value(self: &Lists@qdx_thir, e: &Expr@qdx_thir, callee: &Expr@qdx_thir, type_args: &[Ty@qdx_ty/context], args: &[Expr@qdx_thir],
+  taken: &[Ty@qdx_ty/context]) -> ExprKind {
+  let of = self.tree(callee.type);
+  let called = self.old_expr(callee);
+  let given = self.old_exprs(args);
+  let ret = self.tree(e.type);
+  match of {
+    TFn(..) => KCallIndirect(callee: called, args: given, taken: self.trees(taken), ret: ret),
+    TPolyFn(..) | TRecord(..) | TParam(_) => KCallPoly(callee: called, fn_type: of, type_args: self.trees(type_args), args: given, ret: ret),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TUnion(..) | TVec(_) | TSimd(_) | TTuple(_) =>
+      KCallIndirect(callee: called, args: given, taken: self.trees(taken), ret: ret)
+  }
+}
+
+pub fn old_expr(self: &Lists@qdx_thir, e: &Expr@qdx_thir) -> Expr {
+  mk_expr(e.span, match &e.kind.inside {
+    ExprNumber(value) => KInt(value: value),
+    ExprBool(value) => KBool(value: value),
+    ExprText(text) => KBytes(text: text.clone()),
+    ExprLocal(local) => KVar(name: self.name_of(local)),
+    ExprAmbient(name) => KAmbient(name: name.clone()),
+    ExprFn(callee, captures) => {
+      let f = &self.callees.at(callee.index);
+      KFn(name: f.name.clone(), type_args: self.trees(&f.type_args), fn_type: self.tree(e.type), captures: self.old_captures(&captures))
+    },
+    ExprUnary(op, operand) => self.old_unary(e, op, self.old_expr(&operand)),
+    ExprBinary(op, left, right) => self.old_binary(e, op, &left, &right),
+    ExprCast(operand) => if self.types.kind_of(operand.type) == TyChar@qdx_ty/context() or not self.types.kind_of(e.type).is_whole() { self.old_expr(&operand).kind.inside }
+      else { KCast(from: self.int_kind(operand.type), to: self.int_kind(e.type), operand: self.old_expr(&operand)) },
+    ExprBorrow(operand) => KMake(of: self.tree(e.type), case_index: 0, fields: [Placed(slot: 0, value: self.old_expr(&operand))].to_vec()),
+    ExprDeref(operand) => KGet(target: self.old_expr(&operand), index: 0, of: self.tree(operand.type)),
+    ExprBorrowMut(place) => match &place {
+      PlaceLocal(local) => KMutArg(name: self.name_of(local), is_ambient: false, type: self.tree(e.type)),
+      PlaceAmbient(name) => KMutArg(name: name.clone(), is_ambient: true, type: self.tree(e.type))
+    },
+    ExprAssign(place, value) => match &place {
+      PlaceLocal(local) => KSet(name: self.name_of(local), is_ambient: false, value: self.old_expr(&value)),
+      PlaceAmbient(name) => KSet(name: name.clone(), is_ambient: true, value: self.old_expr(&value))
+    },
+    ExprIf(cond, then_block, else_block) =>
+      KIf(cond: self.old_expr(&cond), then_block: self.old_block(&then_block), else_block: self.old_block(&else_block), made: self.tree(e.type)),
+    ExprCall(callee, args) => {
+      let f = &self.callees.at(callee.index);
+      KCall(name: f.name.clone(), type_args: self.trees(&f.type_args), args: self.old_exprs(&args))
+    },
+    ExprCallValue(callee, type_args, args, taken) => self.old_call_of_value(e, &callee, &type_args, &args, &taken),
+    ExprMachine(op, args) => KBuiltin(which: op.clone(), args: self.old_exprs(&args)),
+    ExprMake(case_index, fields) =>
+      KMake(of: self.tree(e.type), case_index: case_index, fields: fields.map(|f| Placed(slot: f.index, value: self.old_expr(&f.value)))),
+    ExprField(target, index) => KGet(target: self.old_expr(&target), index: index, of: self.tree(target.type)),
+    ExprBlock(body) => KBlock(body: self.old_block(&body), made: self.tree(e.type)),
+    ExprRegion(body) => KRegion(body: self.old_block(&body), kept: self.tree(e.type)),
+    ExprMatch(scrutinee, arms) => KSwitch(scrutinee: self.old_expr(&scrutinee), arms: arms.map(|a| self.old_arm(&a)), of: self.tree(scrutinee.type), made: self.tree(e.type)),
+    ExprTry(operand, left) => KTry(operand: self.old_expr(&operand), shape: TryShape(ok_index: left.ok_index, err_index: left.err_index, has_error: left.has_error,
+      wrap_case: left.wrap_case, ret_union: left.returned_union.clone(), operand_type: self.tree(operand.type), made_type: self.tree(left.returned),
+      returned_type: self.tree(left.returned), error_type: self.tree(left.error), kept: empty_vec(), kept_types: empty_vec())),
+    ExprWith(bindings, body) => KWith(bindings: bindings.map(|b| AmbientBind(name: b.name.clone(), value: self.old_expr(&b.value))), body: self.old_block(&body)),
+    ExprLoop(cond, body, next, reads) =>
+      KLoop(cond: self.old_expr(&cond), body: self.old_block(&body), next: self.old_block(&next), reads: self.named_types(&reads)),
+    ExprLeave(again) => KLeave(again: again),
+    ExprShape(shape, types, args) => KShape(name: shape.clone(), types: self.trees(&types), args: self.old_exprs(&args)),
+    ExprByType(of, machine, other) => KByType(of: self.tree(of), machine: self.old_expr(&machine), other: self.old_expr(&other)),
+    ExprCode(body, made, reads) => KCode(body: self.old_block(&body), made: self.tree(made), reads: self.named_types(&reads)),
+    ExprPut(value) => KPut(value: self.old_expr(&value), made: self.tree(e.type))
+  })
+}
