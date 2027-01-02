@@ -1,0 +1,83 @@
+pub record StringTable { strings: Vec[bytes], numbers: Map[bytes, i64] }
+
+pub fn string_table() -> StringTable { StringTable(strings: empty_vec(), numbers: empty_map()) }
+
+pub fn add(self: &mut StringTable, text: &bytes) -> i64 {
+  let next = self.strings.len();
+  self.numbers = self.numbers.with_first_entry(text.clone(), next);
+  let number = self.numbers.value_of(text).copied().unwrap();
+  if number == next { self.strings = self.strings.push(text.clone()); };
+  number
+}
+test add_gives_a_repeated_string_the_same_number {
+  let mut table = string_table();
+  let numbers = (table.add("main"), table.add("exit"), table.add("main"));
+  numbers == (0, 1, 0) and table.strings.len() == 2
+}
+
+const read_at_once: i64 = 8
+
+record ByEnding { text: bytes, number: i64 }
+
+const fn compare_from(a: &bytes, b: &bytes, past: i64) -> i64 {
+  let left_a = a.len() - past;
+  let left_b = b.len() - past;
+  if left_a >= read_at_once and left_b >= read_at_once {
+    let last_a = a.u64_le_at(left_a - read_at_once);
+    let last_b = b.u64_le_at(left_b - read_at_once);
+    if last_a == last_b { compare_from(a, b, past + read_at_once) } else if last_a > last_b { -1 } else { 1 }
+  }
+  else if left_a == 0 or left_b == 0 { left_b.compare_with(left_a) }
+  else {
+    let last_a = a.byte_at(left_a - 1);
+    let last_b = b.byte_at(left_b - 1);
+    if last_a == last_b { compare_from(a, b, past + 1) } else if last_a > last_b { -1 } else { 1 }
+  }
+}
+test compare_from_puts_an_ending_after_the_longer_strings_that_have_it {
+  compare_from("foobar", "bar", 0) < 0 and compare_from("bar", "foobar", 0) > 0 and compare_from("bar", "bar", 0) == 0 and compare_from("z", "a", 0) < 0
+    and compare_from("one@std/collections/vec", "@std/collections/vec", 0) < 0 and compare_from("a_long_name_one", "b_long_name_one", 0) > 0
+}
+
+impl Order for ByEnding {
+  const fn order(self: &ByEnding, other: &ByEnding) -> i64 { compare_from(&self.text, &other.text, 0) }
+}
+
+#[derive(Clone, Equal, Show, Report)]
+pub record PlacedStrings { data: bytes, places: Vec[i64] }
+
+pub fn place(self: &StringTable) -> PlacedStrings {
+  let mut by_ending = vec_with_capacity(self.strings.len());
+  for number in 0..self.strings.len() { by_ending = by_ending.push(ByEnding(text: self.strings.at(number).clone(), number: number)); }
+  let mut pieces = ["\x00".to_bytes()].to_vec();
+  let mut places = vec_repeat(0, self.strings.len());
+  let mut last = "".to_bytes();
+  let mut end = 1;
+  for one in by_ending.sort().into_iter() {
+    let size = one.text.len() + 1;
+    if last.len() >= one.text.len() and last.starts_at(&one.text, last.len() - one.text.len()) { places = places.with_at(one.number, end - size); }
+    else {
+      places = places.with_at(one.number, end);
+      pieces = pieces.push(one.text.clone()).push("\x00");
+      end = end + size;
+      last = one.text;
+    }
+  }
+  PlacedStrings(data: pieces.join(""), places: places)
+}
+test place_writes_a_string_that_ends_another_inside_it {
+  let texts = ["foo", "bar", "foobar", "ar", ""].to_vec();
+  let mut table = string_table();
+  for text in &texts { table.add(&text.to_bytes()); }
+  let placed = table.place();
+  let mut found = 0;
+  for number in 0..texts.len() { if placed.data.starts_at(&(texts.at(number) ++ "\x00").to_bytes(), placed.places.at(number)) { found = found + 1; }; }
+  placed.data.len() == 12 and found == texts.len()
+}
+test place_finds_endings_longer_than_what_is_read_at_once {
+  let full = "abcdefghijklmnopqrstuvwxyz".to_bytes();
+  let mut table = string_table();
+  for start in 0..full.len() { table.add(&full.slice(start, full.len())); }
+  let placed = table.place();
+  placed.data == "\x00" ++ full ++ "\x00" and placed.places.at(0) == 1 and placed.places.at(20) == 21
+}

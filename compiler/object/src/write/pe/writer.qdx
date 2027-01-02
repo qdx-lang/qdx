@@ -1,0 +1,141 @@
+#[derive(Clone, Copy, Equal, Show, Report)]
+pub record SectionRange { address: i64, size: i64, file_at: i64, file_size: i64 }
+
+record SectionHeader { name: string, flags: i64, range: SectionRange }
+
+#[derive(Clone, Copy)]
+record DataDirectory { address: i64, size: i64 }
+
+pub record NtHeaders {
+  entry: i64, image_base: i64, file_flags: i64, subsystem: i64, program_flags: i64, release_major: i64, release_minor: i64,
+  stack_reserve: i64, stack_commit: i64, heap_reserve: i64, heap_commit: i64
+}
+
+pub opaque record Writer {
+  section_alignment: i64, file_alignment: i64, reserved: i64, reserved_address: i64, headers_size: i64, section_count: i64,
+  directories: Vec[DataDirectory], sections: Vec[SectionHeader], relocations: Vec[i64], pieces: Vec[bytes], written: i64
+}
+
+pub fn writer(section_alignment: i64, file_alignment: i64, section_count: i64) -> Writer {
+  let headers = optional_header_at@qdx_object/pe + optional_header_size@qdx_object/pe + section_count * section_header_size@qdx_object/pe;
+  let headers_size = headers.round_up(file_alignment);
+  Writer(section_alignment: section_alignment, file_alignment: file_alignment, reserved: headers_size, reserved_address: headers_size.round_up(section_alignment),
+    headers_size: headers_size, section_count: section_count, directories: vec_repeat(DataDirectory(address: 0, size: 0), directory_count@qdx_object/pe),
+    sections: empty_vec(), relocations: empty_vec(), pieces: empty_vec(), written: 0)
+}
+
+pub fn next_address(self: &Writer) -> i64 { self.reserved_address }
+
+pub fn next_file_place(self: &Writer) -> i64 { self.reserved }
+
+pub fn reserve_section(self: &mut Writer, name: string, flags: i64, size: i64) -> SectionRange {
+  if name.len() > section_name_size@qdx_object/pe { panic("a section of a Windows program has a name of at most 8 bytes, but '{}' has {}", name.clone(), name.len()) };
+  let range = SectionRange(address: self.reserved_address, size: size, file_at: self.reserved, file_size: size.round_up(self.file_alignment));
+  self.sections = self.sections.push(SectionHeader(name: name, flags: flags, range: range));
+  self.reserved = self.reserved + range.file_size;
+  self.reserved_address = self.reserved_address + size.round_up(self.section_alignment);
+  range
+}
+test reserve_section_starts_each_section_on_a_page_and_a_block_of_the_file {
+  let mut w = writer(4096, 512, 2);
+  let first = w.reserve_section(".text", contains_code@qdx_object/pe, 5000);
+  let second = w.reserve_section(".data", contains_initialized_data@qdx_object/pe, 8);
+  first == SectionRange(address: 4096, size: 5000, file_at: 512, file_size: 5120) and second == SectionRange(address: 12288, size: 8, file_at: 5632, file_size: 512)
+}
+
+pub fn reserve_text_section(self: &mut Writer, size: i64) -> SectionRange {
+  self.reserve_section(".text", contains_code@qdx_object/pe | memory_execute@qdx_object/pe | memory_read@qdx_object/pe, size)
+}
+
+pub fn reserve_rdata_section(self: &mut Writer, size: i64) -> SectionRange { self.reserve_section(".rdata", read_only_data@qdx_object/pe, size) }
+
+pub fn reserve_data_section(self: &mut Writer, size: i64) -> SectionRange { self.reserve_section(".data", read_only_data@qdx_object/pe | memory_write@qdx_object/pe, size) }
+
+pub fn reserve_idata_section(self: &mut Writer, table: &ImportTable) -> SectionRange {
+  let range = self.reserve_section(".idata", read_only_data@qdx_object/pe, table.data.len());
+  self.set_directory(import_directory@qdx_object/pe, range.address, table.directory_size);
+  self.set_directory(import_address_directory@qdx_object/pe, range.address + table.slots_at, table.slots_size);
+  range
+}
+
+pub fn reserve_rsrc_section(self: &mut Writer, size: i64) -> SectionRange {
+  let range = self.reserve_section(".rsrc", read_only_data@qdx_object/pe, size);
+  self.set_directory(resource_directory@qdx_object/pe, range.address, size);
+  range
+}
+
+pub fn set_directory(self: &mut Writer, index: i64, address: i64, size: i64) -> () {
+  self.directories = self.directories.with_at(index, DataDirectory(address: address, size: size));
+}
+
+pub fn add_relocation(self: &mut Writer, address: i64) -> () { self.relocations = self.relocations.push(address); }
+
+pub fn reserve_reloc_section(self: &mut Writer) -> SectionRange {
+  let size = self.relocations.relocation_blocks().len();
+  let range = self.reserve_section(".reloc", read_only_data@qdx_object/pe | memory_discardable@qdx_object/pe, size);
+  self.set_directory(base_relocation_directory@qdx_object/pe, range.address, size);
+  range
+}
+
+pub fn section_table(self: &Writer) -> bytes {
+  self.sections.map(|section| section.name.to_bytes() ++ zeros(section_name_size@qdx_object/pe - section.name.len()) ++ section.range.size.le32() ++ section.range.address.le32()
+    ++ section.range.file_size.le32() ++ section.range.file_at.le32() ++ 0.le32() ++ 0.le32() ++ 0.le16() ++ 0.le16() ++ section.flags.le32()).join("")
+}
+
+fn size_with(self: &Writer, flag: i64) -> i64 {
+  self.sections.fold(0, |size, section| if (section.flags & flag) != 0 { size + section.range.file_size } else { size })
+}
+
+fn code_address(self: &Writer) -> i64 {
+  match self.sections.first_where(|section| (section.flags & contains_code@qdx_object/pe) != 0) {
+    None() => 0,
+    Some(section) => section.range.address
+  }
+}
+
+fn optional_header(self: &Writer, headers: &NtHeaders) -> bytes {
+  let release = headers.release_major.le16() ++ headers.release_minor.le16();
+  pe32_plus@qdx_object/pe.le16() ++ 0.le16() ++ self.size_with(contains_code@qdx_object/pe).le32() ++ self.size_with(contains_initialized_data@qdx_object/pe).le32() ++ 0.le32()
+    ++ headers.entry.le32() ++ self.code_address().le32() ++ headers.image_base.le64() ++ self.section_alignment.le32() ++ self.file_alignment.le32()
+    ++ release ++ 0.le32() ++ release ++ 0.le32() ++ self.reserved_address.le32() ++ self.headers_size.le32() ++ 0.le32()
+    ++ headers.subsystem.le16() ++ headers.program_flags.le16() ++ headers.stack_reserve.le64() ++ headers.stack_commit.le64()
+    ++ headers.heap_reserve.le64() ++ headers.heap_commit.le64() ++ 0.le32() ++ directory_count@qdx_object/pe.le32()
+    ++ self.directories.map(|directory| directory.address.le32() ++ directory.size.le32()).join("")
+}
+
+pub fn write_headers(self: &mut Writer, headers: &NtHeaders) -> () {
+  if self.sections.len() != self.section_count { panic("the headers have room for {} sections, but {} were reserved", self.section_count, self.sections.len()) };
+  let written = dos_magic@qdx_object/pe ++ zeros(new_header_offset_at@qdx_object/pe - dos_magic@qdx_object/pe.len()) ++ dos_header_size@qdx_object/pe.le32() ++ signature@qdx_object/pe
+    ++ machine_x86_64@qdx_object/pe.le16() ++ self.sections.len().le16() ++ 0.le32() ++ 0.le32() ++ 0.le32() ++ optional_header_size@qdx_object/pe.le16() ++ headers.file_flags.le16()
+    ++ self.optional_header(headers) ++ self.section_table();
+  let padding = self.headers_size - written.len();
+  self.write(written);
+  self.write(zeros(padding));
+}
+
+fn write(self: &mut Writer, data: bytes) -> () {
+  self.written = self.written + data.len();
+  self.pieces = self.pieces.push(data);
+}
+
+pub fn write_section(self: &mut Writer, range: &SectionRange, data: bytes) -> () {
+  if self.written != range.file_at or data.len() != range.size { panic("sections are written in the order they were reserved, with the size that was reserved") };
+  let padding = range.file_size - data.len();
+  self.write(data);
+  self.write(zeros(padding));
+}
+
+pub fn write_reloc_section(self: &mut Writer, range: &SectionRange) -> () { self.write_section(range, self.relocations.relocation_blocks()); }
+
+pub fn finish(self: Writer) -> bytes { self.pieces.join("") }
+test finish_gives_a_file_that_states_what_windows_reads_first {
+  let mut w = writer(4096, 512, 1);
+  let code = w.reserve_text_section(1);
+  w.write_headers(&NtHeaders(entry: code.address, image_base: 0x140000000, file_flags: executable_image@qdx_object/pe, subsystem: subsystem_console@qdx_object/pe, program_flags: 0,
+    release_major: 10, release_minor: 1, stack_reserve: 1 << 20, stack_commit: 4096, heap_reserve: 1 << 20, heap_commit: 4096));
+  w.write_section(&code, "\xC3");
+  let image = w.finish();
+  let at: fn(i64) -> i64 = |place| i64(image.u16_le_at(place));
+  image.len() == 1024 and image.byte_at(512) == 0xC3 and i64(image.u32_le_at(entry_at@qdx_object/pe)) == 4096 and at(os_version_at@qdx_object/pe) == 10
+    and at(os_version_at@qdx_object/pe + 2) == 1 and at(subsystem_version_at@qdx_object/pe) == 10
+}

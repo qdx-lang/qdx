@@ -1,0 +1,117 @@
+pub opaque record Writer {
+  segment_count: i64, program_headers: Vec[bytes], section_headers: Vec[bytes], section_names: StringTable@qdx_object/write, strings: StringTable@qdx_object/write,
+  name_places: Vec[i64], names_size: i64, string_places: Vec[i64], strings_size: i64, symbols: Vec[Symbol], sections_at: i64, names_section: i64, pieces: Vec[bytes], written: i64
+}
+
+pub fn writer(segment_count: i64) -> Writer {
+  Writer(segment_count: segment_count, program_headers: empty_vec(), section_headers: empty_vec(), section_names: string_table@qdx_object/write(), strings: string_table@qdx_object/write(),
+    name_places: empty_vec(), names_size: 0, string_places: empty_vec(), strings_size: 0, symbols: empty_vec(), sections_at: 0, names_section: 0, pieces: empty_vec(), written: file_header_size@qdx_object/elf + segment_count * program_header_size@qdx_object/elf)
+}
+
+pub fn offset(self: &Writer) -> i64 { self.written }
+
+pub fn write(self: &mut Writer, data: bytes) -> () {
+  self.written = self.written + data.len();
+  self.pieces = self.pieces.push(data);
+}
+
+pub fn write_align(self: &mut Writer, alignment: i64) -> i64 {
+  self.write(zeros(self.written.round_up(alignment) - self.written));
+  self.written
+}
+
+pub fn add_program_header(self: &mut Writer, header: &ProgramHeader) -> () { self.program_headers = self.program_headers.push(header.program_header_bytes()); }
+
+pub fn add_section_name(self: &mut Writer, name: &string) -> i64 {
+  if self.names_size > 0 { panic("the names of the sections are written already, so '{}' comes too late", name) };
+  self.section_names.add(&name.to_bytes())
+}
+
+pub fn add_string(self: &mut Writer, text: &string) -> i64 {
+  if self.strings_size > 0 { panic("the strings are written already, so '{}' comes too late", text) };
+  self.strings.add(&text.to_bytes())
+}
+
+pub fn add_symbol(self: &mut Writer, symbol: &Symbol) -> () { self.symbols = self.symbols.push(symbol); }
+
+fn place_of(places: &Vec[i64], number: i64) -> i64 {
+  if number >= places.len() { panic("a name has a place only once the table it is in is written") };
+  places.at(number)
+}
+
+pub fn write_strtab(self: &mut Writer) -> i64 {
+  let at = self.written;
+  let placed = self.strings.place();
+  self.strings_size = placed.data.len();
+  self.string_places = placed.places;
+  self.write(placed.data);
+  at
+}
+
+pub fn write_shstrtab(self: &mut Writer) -> i64 {
+  let at = self.written;
+  let placed = self.section_names.place();
+  self.names_size = placed.data.len();
+  self.name_places = placed.places;
+  self.write(placed.data);
+  at
+}
+
+fn symbol_entries(symbols: &Vec[Symbol], places: &Vec[i64]) -> bytes { symbols.map(|symbol| symbol.symbol_bytes(place_of(places, symbol.name))).join("") }
+
+pub fn write_symtab(self: &mut Writer) -> i64 {
+  let at = self.write_align(word_alignment@qdx_object/elf);
+  let entries = symbol_entries(&self.symbols, &self.string_places);
+  self.write(zeros(symbol_size@qdx_object/elf));
+  self.write(entries);
+  at
+}
+
+pub fn write_null_section_header(self: &mut Writer) -> () {
+  self.sections_at = self.write_align(word_alignment@qdx_object/elf);
+  self.section_headers = self.section_headers.push(zeros(section_header_size@qdx_object/elf));
+}
+
+pub fn write_section_header(self: &mut Writer, header: &SectionHeader) -> i64 {
+  let index = self.section_headers.len();
+  self.section_headers = self.section_headers.push(header.section_header_bytes(place_of(&self.name_places, header.name)));
+  index
+}
+
+fn strings_header(name: i64, at: i64, size: i64) -> SectionHeader {
+  SectionHeader(name: name, kind: section_strtab@qdx_object/elf, flags: 0, address: 0, offset: at, size: size, link: 0, info: 0, alignment: 1, entry_size: 0)
+}
+
+pub fn write_symtab_section_header(self: &mut Writer, name: i64, at: i64, first_global: i64) -> i64 {
+  let strings_section = self.section_headers.len() + 1;
+  self.write_section_header(&SectionHeader(name: name, kind: section_symtab@qdx_object/elf, flags: 0, address: 0, offset: at,
+    size: (self.symbols.len() + 1) * symbol_size@qdx_object/elf, link: strings_section, info: first_global, alignment: word_alignment@qdx_object/elf, entry_size: symbol_size@qdx_object/elf))
+}
+
+pub fn write_strtab_section_header(self: &mut Writer, name: i64, at: i64) -> i64 { self.write_section_header(&strings_header(name, at, self.strings_size)) }
+
+pub fn write_shstrtab_section_header(self: &mut Writer, name: i64, at: i64) -> i64 {
+  self.names_section = self.write_section_header(&strings_header(name, at, self.names_size));
+  self.names_section
+}
+
+pub fn finish(self: Writer, entry: i64) -> bytes {
+  if self.program_headers.len() != self.segment_count { panic("the headers have room for {} segments, but {} were added", self.segment_count, self.program_headers.len()) };
+  let header = FileHeader(entry: entry, segments: self.segment_count, sections_at: self.sections_at, sections: self.section_headers.len(), names_section: self.names_section);
+  header.file_header_bytes() ++ self.program_headers.join("") ++ self.pieces.join("") ++ self.section_headers.join("")
+}
+test finish_puts_the_headers_before_and_the_sections_after_what_was_written {
+  let mut w = writer(1);
+  let start = w.write_align(128);
+  w.write("\xC3");
+  w.add_program_header(&ProgramHeader(kind: segment_load@qdx_object/elf, flags: segment_read@qdx_object/elf, offset: 0, address: 0, size: w.offset(), alignment: 4096));
+  let text = w.add_section_name(".text");
+  let names = w.add_section_name(".shstrtab");
+  let names_at = w.write_shstrtab();
+  w.write_null_section_header();
+  let code = w.write_section_header(&SectionHeader(name: text, kind: section_progbits@qdx_object/elf, flags: section_alloc@qdx_object/elf, address: start, offset: start, size: 1, link: 0, info: 0, alignment: 1, entry_size: 0));
+  let last = w.write_shstrtab_section_header(names, names_at);
+  let file = w.finish(start);
+  start == 128 and code == 1 and last == 2 and file.byte_at(128) == 0xC3 and i64(file.u64_le_at(24)) == 128 and i64(file.u16_le_at(60)) == 3
+    and i64(file.u64_le_at(40)) + 3 * section_header_size@qdx_object/elf == file.len() and file.slice(names_at, names_at + 6) == "\x00.text"
+}

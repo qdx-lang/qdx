@@ -1,0 +1,77 @@
+const package_note_owner: string = "FDO"
+
+const package_note_kind: i64 = 0xcafe1a7e
+
+const headers_before_global_symbols: i64 = 1
+
+fn load_segment(end: i64) -> ProgramHeader@qdx_object/write/elf {
+  ProgramHeader@qdx_object/write/elf(kind: segment_load@qdx_object/elf, flags: segment_read@qdx_object/elf | segment_execute@qdx_object/elf, offset: 0, address: 0, size: end,
+    alignment: page_size@std/arch)
+}
+
+fn section_at(name: i64, kind: i64, flags: i64, at: i64, size: i64, alignment: i64) -> SectionHeader@qdx_object/write/elf {
+  SectionHeader@qdx_object/write/elf(name: name, kind: kind, flags: flags, address: at, offset: at, size: size, link: 0, info: 0, alignment: alignment, entry_size: 0)
+}
+
+fn add_symbols(writer: &mut Writer@qdx_object/write/elf, symbols: &Vec[Symbol@compiler/link/layout], code_at: i64) -> () {
+  for symbol in symbols {
+    let name = writer.add_string(&symbol.name);
+    writer.add_symbol(&Symbol@qdx_object/write/elf(name: name, info: symbol_global_function@qdx_object/elf, section: 1, value: code_at + symbol.start, size: symbol.size));
+  }
+}
+
+pub fn linux_program(code: &bytes, symbols: &Vec[Symbol@compiler/link/layout], package: &Option[string]) -> bytes {
+  let note = match package {
+    None() => "",
+    Some(text) => note_bytes@qdx_object/write/elf(&package_note_owner, package_note_kind, &text)
+  };
+  let has_note = note.len() > 0;
+  let has_symbols = not symbols.is_empty();
+  let mut file = writer@qdx_object/write/elf(if has_note { 2 } else { 1 });
+  let code_at = file.write_align(cache_line_size@std/arch);
+  file.write(code.clone());
+  let note_at = if has_note { file.write_align(note_alignment@qdx_object/elf) } else { 0 };
+  file.write(note.clone());
+  file.add_program_header(&load_segment(file.offset()));
+  if has_note {
+    file.add_program_header(&ProgramHeader@qdx_object/write/elf(kind: segment_note@qdx_object/elf, flags: segment_read@qdx_object/elf, offset: note_at, address: note_at, size: note.len(),
+      alignment: note_alignment@qdx_object/elf));
+  };
+  if has_note or has_symbols {
+    let text_name = file.add_section_name(".text");
+    let note_name = if has_note { file.add_section_name(".note.package") } else { 0 };
+    let symtab_name = if has_symbols { file.add_section_name(".symtab") } else { 0 };
+    let strtab_name = if has_symbols { file.add_section_name(".strtab") } else { 0 };
+    let names_name = file.add_section_name(".shstrtab");
+    add_symbols(&mut file, symbols, code_at);
+    let strings_at = if has_symbols { file.write_strtab() } else { 0 };
+    let names_at = file.write_shstrtab();
+    let symbols_at = if has_symbols { file.write_symtab() } else { 0 };
+    file.write_null_section_header();
+    file.write_section_header(&section_at(text_name, section_progbits@qdx_object/elf, section_alloc@qdx_object/elf | section_execute@qdx_object/elf, code_at, code.len(), 1));
+    if has_note { file.write_section_header(&section_at(note_name, section_note@qdx_object/elf, section_alloc@qdx_object/elf, note_at, note.len(), note_alignment@qdx_object/elf)); };
+    if has_symbols {
+      file.write_symtab_section_header(symtab_name, symbols_at, headers_before_global_symbols);
+      file.write_strtab_section_header(strtab_name, strings_at);
+    };
+    file.write_shstrtab_section_header(names_name, names_at);
+  };
+  file.finish(code_at)
+}
+test linux_program_with_symbols_names_each_function_after_the_code {
+  let program = linux_program("\xc3\xc3", &[Symbol@compiler/link/layout(name: "main", start: 1, size: 1)].to_vec(), &None());
+  let start = i64(program.u64_le_at(24));
+  program.slice(start, start + 2) == "\xc3\xc3" and program.slice(start + 2, start + 7) == "\x00main" and i64(program.u16_le_at(60)) == 5
+}
+test linux_program_starts_machine_code_on_a_cache_line {
+  let program = linux_program("\xc3", &empty_vec(), &None());
+  let start = i64(program.u64_le_at(24));
+  program.len() == start + 1 and start % cache_line_size@std/arch == 0 and program.byte_at(start) == 0xc3 and i64(program.u16_le_at(60)) == 0
+}
+test linux_program_loads_the_package_note_where_its_program_header_says {
+  let program = linux_program("\xc3", &empty_vec(), &Some(value: "{}"));
+  let note_header = file_header_size@qdx_object/elf + program_header_size@qdx_object/elf;
+  let note_at = i64(program.u64_le_at(note_header + 8));
+  i64(program.u16_le_at(56)) == 2 and i64(program.u32_le_at(note_header)) == segment_note@qdx_object/elf and i64(program.u32_le_at(note_at + 8)) == package_note_kind
+    and program.slice(note_at + 12, note_at + 20) == "FDO\x00{}\x00\x00" and i64(program.u64_le_at(file_header_size@qdx_object/elf + 32)) >= note_at + 20
+}

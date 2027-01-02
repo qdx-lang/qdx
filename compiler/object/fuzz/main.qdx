@@ -1,0 +1,110 @@
+const most_sections: i64 = 12
+
+const most_names: i64 = 40
+
+const most_bytes: i64 = 9000
+
+const file_block: i64 = 512
+
+#[derive(Clone, Equal, Show)]
+record Part { name: string, size: i64, flags: i64 }
+
+#[derive(Clone, Equal, Show)]
+record Made { parts: Vec[Part], names: Vec[string] }
+
+fn part(random: &mut Random@std/test/fuzz) -> Part {
+  Part(name: ".s" ++ random.number(0, 99_999).to_text(), size: random.number(1, most_bytes), flags: random.number(0, 2))
+}
+
+fn name(random: &mut Random@std/test/fuzz) -> string {
+  let ending = random.one_of(&["add@maths", "@maths", "maths", "main", "a_name_longer_than_eight"].to_vec()).clone();
+  if random.chance(1, 2) { ending } else { "n" ++ random.number(0, 99).to_text() ++ ending }
+}
+
+fn made(random: &mut Random@std/test/fuzz) -> Made {
+  let first = part(&mut random);
+  let parts = [first].to_vec() ++ random.vec_of(most_sections, |one| part(&mut one));
+  Made(parts: parts, names: random.vec_of(most_names, |one| name(&mut one)))
+}
+
+fn zeros(count: i64) -> bytes { "\x00".repeat(count).to_bytes() }
+
+fn hex_digits(value: i64) -> string { if value < 16 { "0123456789abcdef".slice(value, value + 1) } else { hex_digits(value >> 4) ++ hex_digits(value & 15) } }
+
+fn hex_wide(value: i64, width: i64) -> string { let digits = hex_digits(value); "0".repeat(width - digits.len()) ++ digits }
+
+fn read_by(tool: string, flags: string, file: &bytes) -> Vec[Vec[string]] using (io) {
+  let path = "build/fuzz/object-" ++ own_id@std/os().to_text();
+  make_directories@std/os("build/fuzz").unwrap();
+  write_file@std/os(&path, file, mode_plain@std/os).unwrap();
+  let shown = command_of@std/os/exec(tool, &[flags, path.clone()]).output().unwrap();
+  remove_tree@std/os(&path).unwrap();
+  if shown.stderr.len() > 0 { print_error_part("{}", shown.stderr.to_string().unwrap()); };
+  shown.stdout.to_string().unwrap().lines().map(|line| line.replace("[ ", "[").split(" ").retain(|word| word != ""))
+}
+
+fn holds_line(shown: &Vec[Vec[string]], wanted: &Vec[string]) -> bool { shown.any(|line| wanted.all(|word| line.contains(&word))) }
+
+fn all_are_read(tool: &string, shown: &Vec[Vec[string]], wanted: &Vec[Vec[string]]) -> bool using (io) {
+  match wanted.first_where(|line| not holds_line(shown, line)) {
+    None() => true,
+    Some(line) => { print_error_part("{} shows no line with {}\n", tool, line.join(" ")); false }
+  }
+}
+
+fn windows_file_is_read(parts: &Vec[Part]) -> bool using (io) {
+  let mut file = writer@qdx_object/write/pe(page_size@std/arch, file_block, parts.len());
+  let kinds = [contains_code@qdx_object/pe | memory_execute@qdx_object/pe | memory_read@qdx_object/pe, read_only_data@qdx_object/pe, read_only_data@qdx_object/pe | memory_write@qdx_object/pe].to_vec();
+  let mut ranges = empty_vec();
+  for one in parts { ranges = ranges.push(file.reserve_section(one.name.clone(), kinds.at(one.flags), one.size)); }
+  file.write_headers(&NtHeaders@qdx_object/write/pe(entry: page_size@std/arch, image_base: 0, file_flags: executable_image@qdx_object/pe, subsystem: subsystem_console@qdx_object/pe, program_flags: 0,
+    release_major: 10, release_minor: 0, stack_reserve: 1 << 20, stack_commit: 4096, heap_reserve: 1 << 20, heap_commit: 4096));
+  for range in &ranges { file.write_section(&range, zeros(range.size)); }
+  let mut wanted = empty_vec();
+  for index in 0..parts.len() {
+    let range = ranges.at(index);
+    wanted = wanted.push([parts.at(index).name.clone(), hex_wide(range.size, 8), hex_wide(range.address, 16), hex_wide(range.file_at, 8)].to_vec());
+  }
+  all_are_read("objdump", &read_by("/usr/bin/objdump", "-h", &file.finish()), &wanted)
+}
+
+fn linux_file_is_read(made: &Made) -> bool using (io) {
+  let mut file = writer@qdx_object/write/elf(1);
+  let mut starts = empty_vec();
+  let mut names = empty_vec();
+  let mut symbol_names = empty_vec();
+  for one in &made.parts {
+    starts = starts.push(file.write_align(16));
+    file.write(zeros(one.size));
+    names = names.push(file.add_section_name(&one.name));
+  }
+  file.add_program_header(&ProgramHeader@qdx_object/write/elf(kind: segment_load@qdx_object/elf, flags: segment_read@qdx_object/elf, offset: 0, address: 0, size: file.offset(), alignment: page_size@std/arch));
+  let symtab_name = file.add_section_name(".symtab");
+  let strtab_name = file.add_section_name(".strtab");
+  let names_name = file.add_section_name(".shstrtab");
+  for index in 0..made.names.len() {
+    symbol_names = symbol_names.push(file.add_string(&made.names.at(index)));
+    file.add_symbol(&Symbol@qdx_object/write/elf(name: symbol_names.at(index), info: symbol_global_function@qdx_object/elf, section: 1, value: index, size: 1));
+  }
+  let strings_at = file.write_strtab();
+  let names_at = file.write_shstrtab();
+  let symbols_at = file.write_symtab();
+  file.write_null_section_header();
+  let mut wanted = empty_vec();
+  for index in 0..made.parts.len() {
+    let one = made.parts.at(index);
+    let start = starts.at(index);
+    file.write_section_header(&SectionHeader@qdx_object/write/elf(name: names.at(index), kind: section_progbits@qdx_object/elf, flags: section_alloc@qdx_object/elf, address: start, offset: start, size: one.size,
+      link: 0, info: 0, alignment: 16, entry_size: 0));
+    wanted = wanted.push([one.name.clone(), "PROGBITS", hex_wide(start, 16), hex_wide(start, 6), hex_wide(one.size, 6)].to_vec());
+  }
+  file.write_symtab_section_header(symtab_name, symbols_at, 1);
+  file.write_strtab_section_header(strtab_name, strings_at);
+  file.write_shstrtab_section_header(names_name, names_at);
+  for index in 0..made.names.len() { wanted = wanted.push([(index + 1).to_text() ++ ":", hex_wide(index, 16), "FUNC", made.names.at(index).clone()].to_vec()); }
+  all_are_read("readelf", &read_by("/usr/bin/readelf", "-SsW", &file.finish(starts.at(0))), &wanted)
+}
+
+fn main() -> i64 {
+  fuzz@std/test/fuzz("objdump and readelf read back every section and symbol", 100, |random| made(&mut random), |one| linux_file_is_read(&one) and windows_file_is_read(&one.parts))
+}

@@ -1,6 +1,6 @@
 # The packages of the compiler
 
-Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_target` is built. `qdx_x86` is built. `qdx_object` is designed. The others follow in the order under "The order".
+Status: 2 January 2027. The manifest (`manifest.md`), which makes packages possible, is built as far as they need. `qdx_span` is built with `span.qdx` and `source_map.qdx`. Its other files are added with the packages that use them. `qdx_lexer` is built. `qdx_abi` is built without `conventions.qdx` and `callconv/registers.qdx`, which come with the code generator. `qdx_target` is built. `qdx_x86` and `qdx_object` are built. The others follow in the order under "The order".
 
 ## How a package is designed
 
@@ -230,48 +230,35 @@ Measured on 2 January 2027, writing the instructions of the compiler itself take
 
 ## `qdx_object`
 
-- **Job.** Write a program in the file format of its OS.
-- **In.** Sections with their bytes, the symbols in them, the functions it takes from libraries of the OS, and the places that need an address.
-- **Out.** The bytes of the file, and on Windows the debug file (`.pdb`) too.
-- **Must not know.** Which compiler made the bytes, what the instructions are, and how to save or run a file.
+- **Job.** Write files in the formats of ELF and PE, and the debug file of Windows.
+- **In.** What the caller wants in the file, section by section.
+- **Out.** The bytes of the file, and where each section is.
+- **Must not know.** Which compiler made the bytes, which sections a program of `qdx` has, and how to save or run a file.
 - **Uses.** Nothing.
 
-An object file here is any file of the ELF or PE family, and an executable is one of them. The model is the library `object` of Rust, read on 2 January 2027 at commit `410a041`. Its layout and the types for writing were read, and not every line. Cranelift and `rustc` both use it. They write one file for each part of a program and a linker joins them. `qdx` has the whole program at once, so it writes the executable itself and nobody has to install a linker.
+An object file here is any file of the ELF or PE family, and an executable is one of them. The model is the library `object` of Rust, read on 2 January 2027 at commit `410a041`. Cranelift and `rustc` use it. They write one file for each part of a program and a linker joins them. `qdx` has the whole program at once, so it writes the executable itself and nobody has to install a linker.
 
 ```
 compiler/object/src/
-  object.qdx          Program, Section, Symbol, Import and Fixup, and writing a program for one format
-  elf/
-    format.qdx        the numbers and sizes of ELF
-    elf.qdx           writing one
-  pe/
-    format.qdx        the numbers and sizes of PE
-    pe.qdx            writing one
-    imports.qdx       the functions taken from other libraries
-    relocations.qdx   the addresses Windows changes when it loads the program
-    resources.qdx     versions, icons and other resources
-    debug.qdx         the name of the debug file, and the hash that identifies the build
-  pdb/                the debug file, as it is today
+  elf/                the numbers and sizes of ELF
+  pe/                 the numbers and sizes of PE
+  write/              the table of names
+    elf/              Writer, and the records of the format as bytes
+    pe/               Writer, imports, relocations, resources, icons, versions, the debug directory and the checksum
+    pdb/              the debug file
+compiler/object/fuzz/ a program that has readelf and objdump read random files back
 ```
 
-| File | In `object` |
+| Folder | In `object` |
 | --- | --- |
-| `object.qdx` | `write/mod.rs` (`Object`, `Section`, `Symbol`, `Relocation`) |
-| `elf/format.qdx`, `pe/format.qdx` | `elf.rs`, `pe.rs` |
-| `elf/elf.qdx`, `pe/pe.qdx` | `write/elf/writer.rs`, `write/pe.rs` |
-| `pdb/` | Nothing was found in it that writes one |
+| `elf/`, `pe/` | `elf.rs`, `pe.rs` |
+| `write/write.qdx` | `write/string.rs` |
+| `write/elf/` | `write/elf/writer.rs`, `write/elf/encoder.rs` |
+| `write/pe/writer.qdx` | `write/pe.rs` |
+| The rest of `write/pe/`, and `write/pdb/` | Nothing that writes these was found in it |
 
-- **Sections are a list.** Today both writers have a fixed one. An ELF file has one part that is loaded, with the code in it, and every symbol is a function in that part. A PE file has `.idata`, `.text`, `.rsrc`, `.rdata`, `.data` and `.reloc` in that order. The caller gives its sections instead, each with a name, a kind, its bytes and its alignment. The kinds are code, constants and data that can change. The writer adds the ones the format needs.
-- **A symbol has a place or none.** One without a place is in another file. Today that is a function of a Windows library, and its library is part of the symbol.
-- **A fixup is a place, a kind and a symbol.** Today the writer takes a list of places that hold an address of 8 bytes. That is the first kind. The kinds of C compilers are added when there is a file that has them.
-- **First the places, then the bytes.** The code needs the addresses of imports before it is complete, so today `import_addresses` and `code_base` are asked first. They become one step that gives every section and import its address. `write/pe.rs` has the same two steps.
-- **The choices of the compiler leave.** These are the text about the package (`metadata_json`), the manifest of Windows (`manifest.xml`), the lowest release of Windows, the size of the stack, and the name of the program and its version. The caller gives them. So `qdx_target` is not used.
-- **`held_program` leaves.** It saves a program and makes it ready to run, which only `qdx run`, `test` and `bench` need. It goes to the code of those.
-- **The programs stay the same byte for byte,** on Linux and Windows, at every step.
-- **Tested against other programs.** A program in `compiler/object/check` has `readelf` and `objdump` read back what it wrote, as `compiler/x86/fuzz` does. It is not part of `check`.
-
-Using C libraries in a `qdx` program needs its own design. What it needs from here is reading `.o` and `.a` files and more kinds of fixups. Joining the files in `qdx` itself keeps the promise of `manifest.md` that every machine makes the same program, which a linker of the system does not. Sections, symbols without a place and fixups are in the design now because executables use them too, so they are tested before C does.
-
-**Later** come reading and writing `.o` files and reading `.a` files, in ELF and in COFF, with the design for C. Mach-O comes with a target for macOS. Each is added as a folder or a kind.
-
-The order is the move with the choices of the compiler taken out, then `format.qdx` for each format, then the lists of sections, symbols and fixups.
+- **The caller decides what is in the file.** It reserves a section in a `Writer`, gets its place, and writes its bytes later. The size of a page, of a block of the file, of the stack and the address of the program are all given by the caller. So the sections of a `qdx` program and their order are in the compiler, in `link/files/linux` and `link/files/windows`.
+- **First the places, then the bytes,** as in `write/pe.rs`, since code needs the addresses of imports before it is complete. An ELF file is written in one go and its headers are put before it at the end, as `SinglePhase` does.
+- **Names are written once.** A name that is the end of another is found inside it, as in `write/string.rs`. So a name gets a number first and a place when all are known.
+- **Not taken over** is the record `Object`, which lays out a `.o` file by itself. `object` does not use it for executables either.
+- **Later** comes reading, as a folder `read/` beside `write/`, and writing `.o` files with their symbols and relocations. Both are for C, which needs its own design. Joining files in `qdx` itself keeps the promise of `manifest.md` that every machine makes the same program, which a linker of the system does not. Mach-O comes with a target for macOS.

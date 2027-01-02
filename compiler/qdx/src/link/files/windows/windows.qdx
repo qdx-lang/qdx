@@ -1,0 +1,144 @@
+const file_block: i64 = 512
+
+const image_base: i64 = 0x140000000
+
+const start_stack_reserve: i64 = 1 << 20
+
+const process_heap_reserve: i64 = 1 << 20
+
+const first_section: i64 = page_size@std/arch
+
+const section_count: i64 = 6
+
+const database_age: i64 = 1
+
+const hash_size: i64 = 32
+
+const hash_length_size: i64 = 4
+
+const build_hash_size: i64 = hash_length_size + hash_size
+
+const guid_size: i64 = 16
+
+const stamp_size: i64 = 4
+
+const manifest: string = embed("compiler/link/files/windows/manifest.xml")
+
+pub record FirstAddresses { code: i64, imports: Map[Import@qdx_object/write/pe, i64] }
+
+fn round_up(self: i64, alignment: i64) -> i64 { (self + alignment - 1) / alignment * alignment }
+
+pub fn first_addresses(imports: &Vec[Import@qdx_object/write/pe]) -> FirstAddresses {
+  let table = import_table@qdx_object/write/pe(imports, first_section);
+  let code = first_section + table.data.len().round_up(page_size@std/arch);
+  let mut from_code = empty_map();
+  for function in imports { from_code = from_code.with_entry(function.clone(), first_section + table.slots.value_of(&function).copied().unwrap() - code); }
+  FirstAddresses(code: image_base + code, imports: from_code)
+}
+
+pub fn resources_of(package: &Option[Package@compiler/check/checked], icon: &Vec[IconImage@qdx_object/write/pe]) -> Vec[Resource@qdx_object/write/pe] {
+  let versions = match package {
+    None() => empty_vec(),
+    Some(p) => VersionInfo@qdx_object/write/pe(name: p.name.clone(), version: p.version.clone(), numbers: p.numbers.clone()).version_resources()
+  };
+  [Resource@qdx_object/write/pe(kind: manifest_kind@qdx_object/write/pe, number: manifest_number@qdx_object/write/pe, data: manifest.to_bytes())].to_vec() ++ versions ++ icon.icon_resources@qdx_object/write/pe()
+}
+test resources_of_gives_the_manifest_where_windows_looks_for_it {
+  let windows_10 = "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}";
+  let found = resources_of(&None(), &empty_vec());
+  found.len() == 1 and found.at(0).kind == 24 and found.at(0).number == 1 and manifest.contains(&windows_10)
+}
+
+fn with_bytes_at(self: &bytes, at: i64, value: &bytes) -> bytes { self.slice(0, at) ++ value ++ self.slice(at + value.len(), self.len()) }
+
+record Identity { stamps_at: Vec[i64], hash_at: i64, guid_at: Option[i64] }
+
+fn identify(self: &bytes, places: &Identity) -> bytes {
+  let hash = self.blake3@std/crypto/blake3();
+  let stamp = hash.slice(hash_size - stamp_size, hash_size);
+  let mut marked = self.with_bytes_at(places.hash_at, &hash);
+  for at in &places.stamps_at { marked = marked.with_bytes_at(at, &stamp); }
+  match places.guid_at {
+    None() => (),
+    Some(at) => { marked = marked.with_bytes_at(at, &hash.slice(0, guid_size)); }
+  };
+  let sum = u32(marked.checksum@qdx_object/write/pe()).to_le_bytes();
+  marked.with_bytes_at(checksum_at@qdx_object/pe, &sum)
+}
+test identify_stamps_the_program_with_the_end_of_its_own_hash_and_names_the_database_by_its_start {
+  let program = "\x00".repeat(400).to_bytes();
+  let hash = program.blake3@std/crypto/blake3();
+  let marked = program.identify(&Identity(stamps_at: [timestamp_at@qdx_object/pe, 300].to_vec(), hash_at: 320, guid_at: Some(value: 360)));
+  marked.slice(320, 352) == hash and marked.slice(360, 376) == hash.slice(0, guid_size) and marked.slice(300, 304) == hash.slice(28, 32)
+    and marked.slice(timestamp_at@qdx_object/pe, timestamp_at@qdx_object/pe + stamp_size) == hash.slice(28, 32)
+    and i64(marked.u32_le_at(checksum_at@qdx_object/pe)) == marked.with_bytes_at(checksum_at@qdx_object/pe, "\x00\x00\x00\x00").checksum@qdx_object/write/pe()
+}
+
+pub record WindowsProgram { image: bytes, database: Option[DatabaseLink@qdx_object/write/pdb] }
+
+fn headers_for(entry: i64) -> NtHeaders@qdx_object/write/pe {
+  NtHeaders@qdx_object/write/pe(entry: entry, image_base: image_base, file_flags: executable_image@qdx_object/pe | large_address_aware@qdx_object/pe, subsystem: subsystem_console@qdx_object/pe,
+    program_flags: high_entropy_addresses@qdx_object/pe | dynamic_base@qdx_object/pe | no_execute_compatible@qdx_object/pe | terminal_server_aware@qdx_object/pe,
+    release_major: windows_minimum_major@qdx_target, release_minor: windows_minimum_minor@qdx_target, stack_reserve: start_stack_reserve, stack_commit: page_size@std/arch,
+    heap_reserve: process_heap_reserve, heap_commit: page_size@std/arch)
+}
+
+pub fn windows_program(code: &bytes, links: &Vec[i64], imports: &Vec[Import@qdx_object/write/pe], resources: Vec[Resource@qdx_object/write/pe], package: &Option[string],
+  database_name: &Option[string]) -> WindowsProgram {
+  let mut file = writer@qdx_object/write/pe(page_size@std/arch, file_block, if package == None() { section_count } else { section_count + 1 });
+  let import_data = import_table@qdx_object/write/pe(imports, file.next_address());
+  let import_section = file.reserve_idata_section(&import_data);
+  let code_section = file.reserve_text_section(code.len());
+  let resource_data = resources.resource_section@qdx_object/write/pe(file.next_address());
+  let resource_section = file.reserve_rsrc_section(resource_data.len());
+  let codeview = match database_name {
+    None() => "",
+    Some(name) => codeview_data@qdx_object/write/pe(&name, database_age)
+  };
+  let config_at = file.next_address();
+  let config_file_at = file.next_file_place();
+  let entries = if codeview.len() == 0 { 1 } else { 2 };
+  let entries_at = load_config_size@qdx_object/pe;
+  let hash_entry_at = entries_at + (entries - 1) * debug_entry_size@qdx_object/pe;
+  let build_hash_at = entries_at + entries * debug_entry_size@qdx_object/pe;
+  let codeview_at = build_hash_at + build_hash_size;
+  let config_section = file.reserve_rdata_section(codeview_at + codeview.len());
+  let cookie_section = file.reserve_data_section(cookie_size@qdx_object/pe);
+  file.set_directory(debug_directory@qdx_object/pe, config_at + entries_at, entries * debug_entry_size@qdx_object/pe);
+  file.set_directory(load_config_directory@qdx_object/pe, config_at, load_config_size@qdx_object/pe);
+  for at in links { file.add_relocation(code_section.address + at); }
+  file.add_relocation(config_at + security_cookie_at@qdx_object/pe);
+  let relocation_section = file.reserve_reloc_section();
+  let codeview_entry = if codeview.len() == 0 { "" } else {
+    debug_entry@qdx_object/write/pe(codeview_type@qdx_object/pe, codeview.len(), config_at + codeview_at, config_file_at + codeview_at)
+  };
+  let config = load_config_table@qdx_object/write/pe(image_base + cookie_section.address) ++ codeview_entry
+    ++ debug_entry@qdx_object/write/pe(repro_type@qdx_object/pe, build_hash_size, config_at + build_hash_at, config_file_at + build_hash_at)
+    ++ u32(hash_size).to_le_bytes() ++ "\x00".repeat(hash_size).to_bytes() ++ codeview;
+  let note = match package {
+    None() => "",
+    Some(text) => text.to_bytes() ++ "\x00"
+  };
+  let note_section = if package == None() { None() } else { Some(value: file.reserve_section(".pkgnote", read_only_data@qdx_object/pe, note.len())) };
+  file.write_headers(&headers_for(code_section.address));
+  file.write_section(&import_section, import_data.data);
+  file.write_section(&code_section, code.clone());
+  file.write_section(&resource_section, resource_data);
+  file.write_section(&config_section, config);
+  file.write_section(&cookie_section, cookie_data@qdx_object/write/pe());
+  file.write_reloc_section(&relocation_section);
+  match &note_section {
+    None() => (),
+    Some(range) => file.write_section(&range, note)
+  };
+  let section_table = file.section_table();
+  let first_stamp = config_file_at + entries_at + debug_entry_stamp_at@qdx_object/pe;
+  let guid_at = config_file_at + codeview_at + codeview_guid_at@qdx_object/pe;
+  let image = file.finish().identify(&Identity(stamps_at: if entries == 1 { [timestamp_at@qdx_object/pe, first_stamp].to_vec() } else {
+      [timestamp_at@qdx_object/pe, first_stamp, config_file_at + hash_entry_at + debug_entry_stamp_at@qdx_object/pe].to_vec() },
+    hash_at: config_file_at + build_hash_at + hash_length_size, guid_at: if entries == 1 { None() } else { Some(value: guid_at) }));
+  let database = if entries == 1 { None() } else {
+    Some(value: DatabaseLink@qdx_object/write/pdb(guid: image.slice(guid_at, guid_at + guid_size), age: database_age, stamp: i64(image.u32_le_at(timestamp_at@qdx_object/pe)), section_table: section_table))
+  };
+  WindowsProgram(image: image, database: database)
+}

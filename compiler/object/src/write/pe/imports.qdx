@@ -1,0 +1,104 @@
+#[derive(Clone, Equal, Hash, Show, Report)]
+pub record Import { library: string, name: string }
+
+record LibraryImports { library: string, names: Vec[string] }
+
+fn by_library(self: &Vec[Import]) -> Vec[LibraryImports] {
+  let mut libraries: Vec[LibraryImports] = empty_vec();
+  for function in self {
+    if not libraries.any(|l| l.library == function.library) {
+      let mut names: Vec[string] = empty_vec();
+      for f in self {
+        if f.library == function.library { names = names.push(f.name.clone()); }
+      }
+      libraries = libraries.push(LibraryImports(library: function.library.clone(), names: names));
+    }
+  }
+  libraries
+}
+
+fn thunk_words(self: &LibraryImports) -> i64 { self.names.len() + 1 }
+
+fn hint_entry(name: &string) -> bytes { (0.le16() ++ name.to_bytes() ++ "\x00").pad_to(hint_size@qdx_object/pe) }
+
+record ImportsLayout { addresses_at: i64, lookups_at: i64, hints_at: i64, libraries_at: i64, size: i64 }
+
+fn layout_of(self: &Vec[LibraryImports]) -> ImportsLayout {
+  let thunks = self.fold(0, |size, l| size + l.thunk_words() * thunk_size@qdx_object/pe);
+  let hints = self.fold(0, |size, l| l.names.fold(size, |s, n| s + hint_entry(n).len()));
+  let libraries = self.fold(0, |size, l| size + l.library.len() + 1);
+  let addresses_at = (self.len() + 1) * import_entry_size@qdx_object/pe;
+  let hints_at = addresses_at + 2 * thunks;
+  ImportsLayout(addresses_at: addresses_at, lookups_at: addresses_at + thunks, hints_at: hints_at,
+    libraries_at: hints_at + hints, size: hints_at + hints + libraries)
+}
+
+record HintWords { text: bytes, next: i64 }
+
+fn with_hint(self: &HintWords, address: i64, name: &string) -> HintWords {
+  HintWords(text: self.text ++ (address + self.next).le64(), next: self.next + hint_entry(name).len())
+}
+
+fn thunks(self: &Vec[LibraryImports], address: i64, hint_at: i64) -> bytes {
+  let mut words = HintWords(text: "", next: hint_at);
+  for library in self {
+    let named = library.names.fold(words, |done, n| done.with_hint(address, n));
+    words = HintWords(text: named.text ++ 0.le64(), next: named.next);
+  }
+  words.text
+}
+
+fn directory(self: &Vec[LibraryImports], address: i64, layout: &ImportsLayout, thunk_at: i64, library_at: i64) -> bytes {
+  let mut thunk = thunk_at;
+  let mut name = library_at;
+  let mut entries = "";
+  for library in self {
+    entries = entries ++ (address + layout.lookups_at + thunk).le32() ++ 0.le32() ++ 0.le32()
+      ++ (address + name).le32() ++ (address + layout.addresses_at + thunk).le32();
+    thunk = thunk + library.thunk_words() * thunk_size@qdx_object/pe;
+    name = name + library.library.len() + 1;
+  }
+  entries ++ zeros(import_entry_size@qdx_object/pe)
+}
+
+fn imports_section(self: &Vec[LibraryImports], address: i64, layout: &ImportsLayout) -> bytes {
+  let thunk_words = self.thunks(address, layout.hints_at);
+  self.directory(address, layout, 0, layout.libraries_at) ++ thunk_words ++ thunk_words
+    ++ self.fold("", |done, l| l.names.fold(done, |d, n| d ++ hint_entry(n)))
+    ++ self.fold("", |done, l| done ++ l.library.to_bytes() ++ "\x00")
+}
+
+fn place_names(self: &[string], library: &string, at: i64, table: Map[Import, i64]) -> Map[Import, i64] {
+  match self {
+    [] => table,
+    [head, ..tail] => tail.place_names(library, at + thunk_size@qdx_object/pe, table.with_entry(Import(library: library.clone(), name: head.clone()), at))
+  }
+}
+
+fn slot_addresses(self: &Vec[LibraryImports], at: i64, table: Map[Import, i64]) -> Map[Import, i64] {
+  let mut slots = table;
+  let mut slot = at;
+  for library in self {
+    slots = library.names.place_names(&library.library, slot, slots);
+    slot = slot + library.thunk_words() * thunk_size@qdx_object/pe;
+  }
+  slots
+}
+
+pub record ImportTable { data: bytes, directory_size: i64, slots_at: i64, slots_size: i64, slots: Map[Import, i64] }
+
+pub fn import_table(imports: &Vec[Import], address: i64) -> ImportTable {
+  let libraries = imports.by_library();
+  let layout = libraries.layout_of();
+  ImportTable(data: libraries.imports_section(address, &layout), directory_size: layout.addresses_at, slots_at: layout.addresses_at,
+    slots_size: layout.lookups_at - layout.addresses_at, slots: libraries.slot_addresses(layout.addresses_at, empty_map()))
+}
+test import_table_gives_each_function_a_slot_in_the_order_of_its_library {
+  let of: fn(string, string) -> Import = |library, name| Import(library: library, name: name);
+  let imports = [of("a.dll", "One"), of("a.dll", "Two"), of("b.dll", "Exit")].to_vec();
+  let table = import_table(&imports, 0x1000);
+  let slot: fn(i64) -> i64 = |index| table.slots.value_of(&imports.at(index)).copied().unwrap_or(0);
+  let library_slots: fn(i64) -> i64 = |index| i64(table.data.u32_le_at(index * import_entry_size@qdx_object/pe + first_thunk_at@qdx_object/pe)) - 0x1000;
+  slot(0) == library_slots(0) and slot(1) == slot(0) + thunk_size@qdx_object/pe and slot(2) == library_slots(1) and slot(0) == table.slots_at
+    and table.slots_size == 5 * thunk_size@qdx_object/pe
+}
