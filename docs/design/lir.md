@@ -1,6 +1,6 @@
 # Target-independent SSA LIR (`B2`)
 
-Status: approved, 20 December 2026. On 2 January 2027 it was moved before step 6 of `O1`, because it is now made from MIR (`packages.md`), and the steps of `O1` from there on are written for MIR. What `O1` changes in memory then changes how MIR is lowered, in one place. The text below still describes lowering from the nested form of `compiler/ir/`, and is brought up to MIR together with `mir.md`. It comes ahead of the remaining Stage 1 (`P10g`–`P10i`) and Stage 2 (`P12`–`P14`) performance passes.
+Status: approved, 20 December 2026. On 2 January 2027 it was moved before step 6 of `O1` and made to start from MIR (`mir.md`) in place of the nested form in `compiler/qdx/src/ir`. What `O1` changes in memory then changes how MIR is lowered, in one place. It comes ahead of the remaining Stage 1 (`P10g`–`P10i`) and Stage 2 (`P12`–`P14`) performance passes.
 
 ## Problem
 
@@ -13,23 +13,23 @@ Today `compiler/codegen/function/` (~6,000 lines) translates high-level A-normal
 
 ## Goal
 
-Introduce **`compiler/lir/`** as a **pure, target-independent, LLVM-style typed SSA IR** between `compiler/ir/` (high-level ANF) and `compiler/codegen/` (target ISel + regalloc + encoding):
+Introduce **`qdx_lir`** as a **pure, target-independent, LLVM-style typed SSA IR** between `qdx_mir` and `qdx_codegen` (target ISel + regalloc + encoding). Where the text below says `compiler/ir/`, `compiler/lir/` and `compiler/codegen/`, it means these packages:
 
 ```text
-compiler/ir/       High-level ANF (inline, unbox, trmc, unions, unique, known, unroll, rotate)
+qdx_mir            Blocks, places and owners (inline, unbox, trmc, unions, unique, known, unroll)
     │
-    ▼  (ir → lir lowering: records/unions/vecs/regions → load/store + ptr + runtime calls)
-compiler/lir/      Pure LLVM-style typed SSA (flat CFG + phi + low-level SSA passes)
+    ▼  (mir → lir lowering: records/unions/vecs/regions → load/store + ptr + runtime calls)
+qdx_lir            Pure LLVM-style typed SSA (flat CFG + phi + low-level SSA passes)
     │
     ▼  (ISel + critical-edge split + SSA destruction + unified linear-scan regalloc + IPRA)
-compiler/codegen/  Target machine code (structured x86_inst → bytes)
+qdx_codegen        Target machine code (structured x86_inst → bytes)
 ```
 
 ## Design
 
 ### Split of responsibilities: `compiler/ir/` vs `compiler/lir/`
 
-- **`compiler/ir/` stays high-level and semantic.** It keeps passes that rely on qdx types, records, unions, closures, and static uniqueness: `reach`, `known`, `trmc`, `inline`, `unroll`, `unbox`, `unions`, `unique`, `rotate`.
+- **`compiler/ir/` stays high-level and semantic.** It keeps passes that rely on qdx types, records, unions, closures, and static uniqueness: `reach`, `known`, `trmc`, `inline`, `unroll`, `unbox`, `unions`, `unique`. `rotate` is expected to go, since MIR keeps loops (`mir.md`).
 - **`compiler/lir/` takes over classic low-level optimisations.** Passes that operate on values, control flow, and memory move into `compiler/lir/`: constant propagation / SCCP (replacing `ir/constants`), copy propagation (replacing late `ir/copies`), CSE / GVN (replacing `ir/common`), LICM / redundant check elimination (replacing `ir/checks`), DCE, CFG simplification, and `cold` block placement (replacing `ir/cold`), plus future `P14` loop auto-vectorisation.
 
 ### Representation (Pure LLVM-style SSA in immutable qdx)
@@ -54,9 +54,9 @@ Everything high-level is eliminated once at the `ir → lir` boundary using `com
 - **Records & unions:** Allocation becomes `call @qdx_alloc(size)` + explicit `store` at packed field byte offsets; field reads become `load` at offset; `match` becomes `switch` on tag/range with explicit field loads. Packed and nested union representations lower to shifts, masks, and range checks here.
 - **`Vec[T]`:** `len`, `at`, `with_at`, `push`, `truncate` lower to explicit `[ptr + 0]` (`len`), `[ptr + 8]` (`cap`), `[ptr + 16 + idx * item_size]` loads/stores, bounds traps, and `@qdx_vec_grow` calls.
 - **`region` and `loop_regions`:** A flat-result region lowers to `m = heap_ptr(); ...; set_heap_ptr(m)`. A pointer-result region lowers to `m = heap_ptr(); ...; res = call @qdx_evacuate(m, val, @copy_T)`. Loop-region marks are hoisted to the function entry block before the loop header during `ir → lir` lowering.
-- **Loops:** `for` and `while` are known to the checker and become self-calling functions before `compiler/ir/`. Once `lir/` is built, a loop is kept as a loop down to it and becomes a header block with `phi` nodes in the function it was written in. A loop inside a loop then keeps the outer loop's values in registers, which a call to a function of its own does not, and one that uses more than eleven names no longer passes the others on the stack. The language does not change.
+- **Loops:** a loop is blocks in MIR already, in the function it was written in, and becomes a header block with `phi` nodes here. A loop inside a loop then keeps the outer loop's values in registers, which a call to a function of its own does not, and one that uses more than eleven names no longer passes the others on the stack. The language does not change.
 - **Closures & function values:** Descriptor loads, closure block allocations, and indirect calls lower to explicit `load` + `call_indirect`.
-- **Direct SSA construction without dominance frontiers:** Because `compiler/ir/` is structured ANF with no arbitrary `goto`, `ir → lir` emits `phi` nodes directly at `if`/`match` join blocks and self-tail-call loop headers in a single pass. A lightweight dominator tree (Cooper–Harvey–Kennedy) is computed on demand only by passes that need it (GVN, LICM).
+- **SSA from numbered variables:** a variable of MIR can be set in several blocks, and here each value is set once. Every loop and `if` of MIR comes from one in the source, so the blocks have no jump into the middle of a loop. Two ways are open. One makes each `phi` while it goes through the blocks, as Braun and others describe (2013), and needs no dominator tree. The other makes the tree first. The first is the plan, and the verifier checks the result. Passes that need the dominator tree (GVN, LICM) make it when they run.
 
 ### Verifier and text printer (`compiler/lir/verify/`, `compiler/lir/print/`)
 
@@ -94,7 +94,7 @@ A name bound in more than one branch lives in a stack slot today, so a small fun
 ## Order of work
 
 1. **Core `compiler/lir/tree/`, `verify/`, and `print/`:** Define `lir_type`, `lir_inst`, `lir_term`, `lir_block`, `lir_func`, `lir_program`, SSA verifier, and readable text printer.
-2. **`compiler/lir/lower/` (`ir → lir`):** Lower `IrProgram` (post-`O1` memory model) to verified SSA `lir_program` with pure `load`/`store`/runtime calls.
+2. **`compiler/lir/lower/` (`mir → lir`):** Lower MIR, with the memory model of its day, to verified SSA `lir_program` with pure `load`/`store`/runtime calls.
 3. **Initial `codegen/` backend consuming `lir`:** Structured `x86_inst` ISel, critical-edge splitting, unified `GPR`+`YMM` linear-scan regalloc, parallel-move SSA destruction, and byte encoding. Gate: full test suite green and `build/qdx2 == build/qdx3`.
 4. **Migrate low-level passes into `compiler/lir/`:** Move `constants` (SCCP), `copies`, `common` (GVN/CSE), `checks` (LICM), DCE, CFG simplify, and `cold` into `compiler/lir/` passes; measure every pass against `qdx bench --compare` (`performance.md`).
    - LICM should put the setup of a loop behind the test that the loop runs at all. Today a loop over an empty `Vec` still pays for it. Counted on 26 December 2026, moving the checked tree from `List` to `Vec` left the compiler about 0.6% more instructions, most of it from walks over a `Vec` of no items or a few.

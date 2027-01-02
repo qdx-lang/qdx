@@ -24,7 +24,7 @@ span   lexer   abi    use nothing of each other
 
 A part moves into a package once, in the shape it keeps. So what is going to be rewritten is not made a package as it is. This matters for the middle of the compiler, which gets two new forms of a program.
 
-- **`qdx_mir`** has the job MIR has in `rustc`. It has flat blocks that jump to each other, variables with a number and a type, places such as `s.a.b`, and steps that say where a value is moved, borrowed or dropped. It takes the place of the nested form in `compiler/qdx/src/ir`. Its design is `mir.md`, which is not written yet.
+- **`qdx_mir`** has the job MIR has in `rustc`. It has flat blocks that jump to each other, variables with a number and a type, places such as `s.a.b`, and steps that say where a value is moved, borrowed or dropped. It takes the place of the nested form in `compiler/qdx/src/ir`. Its design is `mir.md`, a draft.
 - **`qdx_lir`** has the job of the form of LLVM. It is SSA with numbers, addresses, loads and stores (`lir.md`).
 
 ```
